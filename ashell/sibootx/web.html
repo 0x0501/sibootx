@@ -165,6 +165,9 @@ a { color: var(--accent); text-decoration: none; }
 .field { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 10px 16px;
          border-radius: var(--r-control); background: var(--control); border: 1px solid var(--hairline); text-align: left; }
 .field.picker { padding-left: 10px; }
+.field select { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: 17px; outline: none;
+                -webkit-appearance: none; appearance: none; }
+.linkish.small { font-size: 13px; }
 .field:disabled { opacity: .5; }
 .input { font-size: 17px; outline: none; -webkit-appearance: none; appearance: none; }
 a.btn { text-decoration: none; color: inherit; }
@@ -323,7 +326,58 @@ code.cmd { display: block; font: 13px/1.35 var(--mono); color: var(--text); word
 
 /* The tab bar, as BariStore draws it (baristore/page.html, MIT): Liquid Glass, as iOS 26 draws it, a pill that
    floats over the page, and a glass lens that slides under the tab that's on, and can be held and slid to
-   another tab. */
+   another tab. *//* Tools › Location: the map under a pin that stays in its middle (`map`). OpenStreetMap's pictures are drawn for the day,
+   so they're turned over for the night: light and dark swapped, each hue kept. */
+.map { position: relative; height: 280px; border-radius: var(--r-control); overflow: hidden; background: #1c1013;
+       touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.map-in, .map-in > canvas, .map .tiles { position: absolute; inset: 0; width: 100%; height: 100%; }
+.map .tiles { filter: invert(1) hue-rotate(180deg) saturate(.65) brightness(.95) contrast(.88); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .map .tiles { filter: none; } }
+:root[data-theme="light"] .map .tiles { filter: none; }
+.map .tiles > div { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+/* A pixel over the next one: no seams between them at any size. */
+.map .tiles img { position: absolute; width: 257px; height: 257px; opacity: 0; transition: opacity .2s; }
+.map .tiles img.in { opacity: 1; }
+.map .tiles, .map canvas, .map .pin, .map .said { pointer-events: none; }
+.map .pin { position: absolute; left: calc(50% - 15px); top: calc(50% - 15px); width: 30px; height: 30px; border-radius: 50%;
+            display: grid; place-items: center; color: var(--on-blue); background: var(--blue); box-shadow: 0 2px 6px rgb(0 0 0 / .5); }
+.map .pin .icon { width: 19px; height: 19px; }
+.map .zoom { position: absolute; top: 8px; right: 8px; border-radius: 10px; overflow: hidden; background: color-mix(in srgb, var(--raised) 92%, transparent);
+             border: 1px solid var(--hairline2); }
+.map .zoom button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; background: none; }
+.map .zoom button + button { border-top: 1px solid var(--hairline2); }
+.map .osm { position: absolute; right: 0; bottom: 0; border: 0; padding: 3px 7px; font-size: 10px; border-top-left-radius: 8px;
+            background: color-mix(in srgb, var(--card) 82%, transparent); color: var(--secondary); }
+.map .said { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 68px); padding: 6px 10px; border-radius: 10px;
+             background: color-mix(in srgb, var(--raised) 92%, transparent); }
+.map .said:empty { display: none; }
+.pinned { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.at { font: 12px/1.4 var(--mono); color: var(--secondary); }
+.pinned .at { flex: 1 0 auto; }
+.num { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600;
+       color: #fff; background: #b8741b; }
+.num.here { background: #2a8a5d; } .num .icon { width: 14px; height: 14px; }
+.more { flex: none; width: 36px; height: 36px; margin: -4px -8px -4px 0; border: 0; padding: 0; background: none; color: var(--muted);
+        display: grid; place-items: center; }
+.more .icon { stroke-width: 3; } .more .icon.thin { stroke-width: 1.8; }
+.more:disabled { opacity: .4; }
+.spot { display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; text-align: left; }
+.spot:disabled { opacity: .5; }
+.field > .k { color: var(--secondary); flex: none; }
+.field > .k + select { text-align: right; text-align-last: right; }
+/* A limit as its sign shows it: a red ring, grey when it's an estimate, struck through where there's none. */
+.sign { flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: #fff; color: #000;
+        border: 4.5px solid #d8232a; font: 800 17px/1 ui-rounded, var(--sans); font-variant-numeric: tabular-nums; }
+.sign.guess { border-color: #8e8e93; } .sign.long { font-size: 13px; }
+.sign.none { border: 1px solid #cfcfd4; background: repeating-linear-gradient(135deg, #0000 0 3.6px, #000 3.6px 5.2px) center / 26px 26px no-repeat #fff; }
+.sign.off { border: 1px solid var(--hairline); background: var(--control); color: var(--secondary); }
+.road { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: var(--r-control); background: var(--control);
+        border: 1px solid var(--hairline); }
+.clock { font-variant-numeric: tabular-nums; }
+/* What the page has to say, wherever it's scrolled to. */
+.slot > .task.stuck { position: sticky; z-index: 5; top: calc(env(safe-area-inset-top) + 8px); background: var(--raised);
+                      box-shadow: 0 10px 28px rgb(0 0 0 / .4); }
+
 #tabbar { position: fixed; z-index: 20; display: flex; left: 50%; right: auto; bottom: calc(10px + env(safe-area-inset-bottom));
           transform: translateX(-50%); width: min(420px, calc(100% - 32px)); padding: 6px; border: 0; border-radius: 999px;
           background: var(--glass); backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%);
@@ -509,6 +563,23 @@ const ICONS = {
   warn: 'M12 4 2.8 19.5h18.4zM12 10v4.5M12 17v.01',
   seal: 'M12 3l2.2 1.6 2.7-.1.8 2.6 2.2 1.6-.9 2.6.9 2.6-2.2 1.6-.8 2.6-2.7-.1L12 21l-2.2-1.6-2.7.1-.8-2.6-2.2-1.6.9-2.6-.9-2.6 2.2-1.6.8-2.6 2.7.1zM8.6 12l2.4 2.4 4.4-4.5',
   plus: 'M12 5v14M5 12h14',
+  search: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20',
+  minus: 'M5 12h14',
+  arrow: 'M20 4 4 11.2l7 1.8 1.8 7z',
+  down: 'M12 5v13.5M6.5 13l5.5 5.5 5.5-5.5',
+  pin: 'M12 21s-6.5-5.7-6.5-11a6.5 6.5 0 0 1 13 0c0 5.3-6.5 11-6.5 11zM12 12.3a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z',
+  bookmark: 'M7 4.5h10V20l-5-4-5 4z',
+  signs: 'M12 3.5v17M12 5h6l2 2.25-2 2.25h-6M12 11.5H6l-2 2.25L6 16h6',
+  route: 'M6 19.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 8.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 17.5h6.25a2.75 2.75 0 0 0 0-5.5h-4.5a2.75 2.75 0 0 1 0-5.5H16',
+  map: 'M3.5 6.5l5.5-2 6 2 5.5-2v13l-5.5 2-6-2-5.5 2zM9 4.5v13M15 6.5v13',
+  play: 'M8 5.5v13L18.5 12z',
+  pause: 'M9 6v12M15 6v12',
+  stop: 'M7 7h10v10H7z',
+  more: 'M6 12h.01M12 12h.01M18 12h.01',
+  car: 'M4.5 16.5v-3.7L6.6 8a1.6 1.6 0 0 1 1.5-1h7.8a1.6 1.6 0 0 1 1.5 1l2.1 4.8v3.7zM4.5 12.5h15M6.5 16.5V19M17.5 16.5V19M7.8 14.5h.01M16.2 14.5h.01',
+  bike: 'M6.5 18.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM17.5 18.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM6.5 15l3-6h5l3 6M9.5 9l3 6h-6M8.3 6.5h2.4M14.5 9l1-3h1.7',
+  walk: 'M13 5.6A1.3 1.3 0 1 0 13 3a1.3 1.3 0 0 0 0 2.6zM9 21l2.2-5.5M15.3 21l-1.6-4-2.5-1.5 1-6.5-3 1.8L8 14M12.2 9l2 2.8 2.8.7',
+  pencil: 'M4.5 19.5l1-4.2L16.2 4.6l3.2 3.2L8.7 18.5zM13.8 7l3.2 3.2',
   up: 'M12 19V5.5M6.5 11 12 5.5l5.5 5.5',
   out: 'M8 16 16 8M9.5 8H16v6.5',
   lock: 'M6.5 11h11v9h-11zM9 11V8a3 3 0 0 1 6 0v3',
@@ -748,6 +819,7 @@ function morph(parent, next) {
 }
 
 function update(o, n) {
+  if (n._own) return;             // something else draws in it (the map)
   if (o.nodeType !== 1) {
     if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue;
     return;
@@ -873,6 +945,7 @@ const TOOLS = [
   {id: 'pairing', title: 'Pairing', art: 'PairingLogo'},
   {id: 'devices', title: 'Devices', art: 'DevicesLogo'},
   {id: 'jit', title: 'JIT', art: 'JITLogo'},
+  {id: 'location', title: 'Location', art: 'LocationLogo'},
   {id: 'certs', title: 'Certificates', art: 'CertsLogo'},
   {id: 'entitlements', title: 'Entitlements', art: 'EntitlementsLogo'},
   {id: 'portal', title: 'Developer portal', art: 'PortalLogo'},
@@ -903,6 +976,8 @@ let quit = false;      // quit from this page
 const ui = {
   route: 'install', settings: false, picker: false, advanced: false,
   link: '', sourceUrl: '', anisetteUrl: '', custom: null, tweak: null, open: {},
+  // Tools › Location: what's typed in its search, what that found, and which way its map shows
+  place: {text: '', asking: false, found: null, match: null, way: 0},
   caps: new Set(RECOMMENDED), appId: null, versionsAsked: null,
   log: null, local: null, localId: 0, upload: null, runPopup: false, loaded: {}, importing: false,
 };
@@ -943,7 +1018,7 @@ async function poll() {
   }
   render();
   pipFollow();
-  const quick = S && (busy() || S.question || S.pairing);
+  const quick = S && (busy() || S.question || S.pairing || (S.location.playing && ui.route === 'tools/location'));
   pollTimer = setTimeout(poll, pipWanted ? 600 : document.hidden ? 5000 : quick ? 600 : 1500);
 }
 /** The screen stays on while siboot X works, where WebKit lets a page ask: a locked iPhone stops a-Shell, and a first sign-in
@@ -1311,6 +1386,11 @@ function render() {
     fill('top', 'back' + targetSig(), () => topBar('Sources', 'tools/sources'));
     fill('header', J([key, S.catalog.some(a => a.key === key)]), () => sourceAppHeader(key));
     fill('body', J([key, S.catalog, S.installed, S.task, S.device.ios, S.this_ios, busy()]), () => sourceAppBody(key));
+  } else if (r === 'tools/location') {
+    const l = S.location, p = ui.place;
+    fill('top', 'back' + targetSig(), () => topBar('Tools', 'tools'));
+    fill('header', J([l.at, l.playing]), locationHeader);
+    fill('body', J([l, taskFor('location'), busy(), ui.importing, p.asking, p.found]), locationBody);
   } else if (r === CLIENT_ROUTE) {
     fill('top', 'back' + targetSig(), () => topBar('Developer portal', 'tools/portal'));
     fill('header', 'client', () => brand('PortalLogo', 'Client configuration'));
@@ -1329,6 +1409,7 @@ function render() {
     for (const [el, sig, build] of dirty) patch(el, sig, build);
     flip(at);
   }
+  if (r === 'tools/location') mapSync();
   drawSheet();
 }
 
@@ -2285,7 +2366,7 @@ function taskBox(tool) {
   if (!t || (!t.running && !t.error && !t.result)) return null;
   const dismiss = () => { S.task = null; render(); act('dismiss'); };
   if (t.running) {
-    const stoppable = ['pairing', 'jit', 'install', 'about', 'lc', 'devices'].includes(tool);
+    const stoppable = ['pairing', 'jit', 'location', 'install', 'about', 'lc', 'devices'].includes(tool);
     return h('div', {class: 'task', 'data-k': 'task'}, h('div', {class: 'line'}, spinner(), h('div', {class: 'grow text'},
       h('div', {class: 'strong'}, t.title), t.status && h('div', {class: 'meta'}, t.status)),
       stoppable && secondary('Cancel', () => act('cancel_task'), {small: true})), t.progress != null && bar(t.progress));
@@ -3129,6 +3210,538 @@ function sourceAppBody(key) {
   ];
 }
 
+// ------------------------------------------------------------ Tools › Location
+// SideInstaller's Location page: where this iPhone is told it is (location.py). The place is the one under the pin.
+
+/** A color of the theme on now, for a canvas. */
+const shade = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#ac1a32';
+const unit = (n, name, own, digits = 0) => n.toFixed(digits) + ' ' + own;
+function segment(label, options, now, pick, off) {
+  const at = Math.max(0, options.findIndex(o => o[0] === now));
+  return h('div', {class: 'seg', role: 'radiogroup', 'aria-label': label, style: `--n:${options.length};--i:${at}`},
+    h('span', {class: 'thumb', 'aria-hidden': 'true'}),
+    options.map(([value, text], i) => h('button', {type: 'button', role: 'radio', disabled: off, 'aria-checked': i === at ? 'true' : 'false',
+      onclick: () => { if (i !== at) pick(value); }}, text)));
+}
+function entryPopup(ic, title, rows, actions) {
+  localPopup({build: () => popup({icon: ic, title, body: h('div', {class: 'rows'}, rows), actions: [actions, secondary('Close', closeLocal)]})});
+}
+
+/** Roads go in miles where this iPhone's region drives in them. */
+const MILES = /-(US|GB|LR|MM)\b/i.test(navigator.language || '');
+const fmtPlace = at => at[0].toFixed(5) + ', ' + at[1].toFixed(5);
+const fmtSpeed = (n, miles) => miles ? unit(n, 'mile-per-hour', 'mph') : unit(n, 'kilometer-per-hour', 'km/h');
+const fmtPace = speed => fmtSpeed(speed * (MILES ? 2.236936 : 3.6), MILES);        // from m/s
+function fmtLength(m) {
+  const far = m / (MILES ? 1609.344 : 1000);
+  if (far < (MILES ? .1 : 1)) return MILES ? unit(Math.round(m * 3.28084 / 10) * 10, 'foot', 'ft') : unit(Math.round(m / 10) * 10, 'meter', 'm');
+  return MILES ? unit(far, 'mile', 'mi', far < 100 ? 1 : 0) : unit(far, 'kilometer', 'km', far < 100 ? 1 : 0);
+}
+/** The two largest parts of a length of time. */
+function fmtTime(s) {
+  s = Math.round(s);
+  const parts = [[Math.floor(s / 3600), 'hour', 'h'], [Math.floor(s / 60) % 60, 'minute', 'min'], [s % 60, 'second', 's']];
+  const first = Math.max(0, parts.findIndex(([n]) => n));
+  return parts.slice(s ? first : 2, first + 2).filter(([n], i) => n || !i).map(p => unit(...p)).join(' ');
+}
+function fmtClock(s, whole) {
+  s = Math.round(s);
+  const two = n => String(n).padStart(2, '0');
+  return whole >= 3600 ? Math.floor(s / 3600) + ':' + two(Math.floor(s / 60) % 60) + ':' + two(s % 60) : Math.floor(s / 60) + ':' + two(s % 60);
+}
+
+/** A place as shares of the world's width, on the square map every web map uses (Mercator's), and back. */
+const toMap = ([lat, lon]) => {
+  const s = Math.sin(Math.max(-85.05, Math.min(85.05, lat)) * Math.PI / 180);
+  return [(lon + 180) / 360, .5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)];
+};
+const fromMap = (x, y) => [Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI, (x - Math.floor(x)) * 360 - 180];
+
+/** The map: OpenStreetMap's pictures, which siboot X gets and keeps (maps.py), and on them the way, its stops and where the
+ *  iPhone is told it is. Moved with a finger, zoomed with two, a double tap or its buttons, always under the pin. Only
+ *  what's in sight is asked for, four pictures at a time: siboot X's state needs the browser's other connections. */
+const OSM = 'https://www.openstreetmap.org/copyright';
+const map = (() => {
+  const TILE = 256, DEEPEST = 19, AT_ONCE = 4, AGAIN = 6000;
+  const tiles = h('div', {class: 'tiles', 'aria-hidden': 'true'}), lines = h('canvas', {'aria-hidden': 'true'});
+  const said = h('p', {class: 'said meta'});
+  const key = (label, ic, by) => h('button', {type: 'button', 'aria-label': label, onclick: () => zoomBy(by, W / 2, H / 2)}, icon(ic));
+  const root = h('div', {class: 'map-in', role: 'group', 'aria-label': 'Map'}, tiles, lines,
+    h('div', {class: 'pin', 'aria-hidden': 'true'}, icon('pin')), said,
+    h('div', {class: 'zoom'}, key('Zoom in', 'plus', 1), key('Zoom out', 'minus', -1)),
+    h('button', {class: 'osm', type: 'button', onclick: () => openLink(OSM)}, '© OpenStreetMap contributors'));
+  let [x, y] = toMap([37.3349, -122.009]), z = 10;      // the middle and the zoom, SideInstaller's to begin with
+  let W = 0, H = 0, host = null, loading = 0, frame = 0, gliding = 0, soon = 0, onIt = '';
+  let way = [], stops = [], told = null;
+  const levels = new Map();      // the pictures, by zoom: {el, c, r: the one at its corner, tiles: 'column/row' → picture}
+
+  const world = () => TILE * 2 ** z;
+  const zooms = v => Math.max(1, Math.min(DEEPEST, v));
+  const at = () => fromMap(x, y).map(v => +v.toFixed(6));
+  const redraw = () => { frame = frame || requestAnimationFrame(draw); };
+  const loadSoon = () => { soon = soon || setTimeout(() => { soon = 0; load(); }, 120); };
+  const halt = () => { cancelAnimationFrame(gliding); gliding = 0; };
+
+  function size() {
+    W = root.clientWidth; H = root.clientHeight;
+    draw(); load();
+  }
+  new ResizeObserver(size).observe(root);
+
+  function draw() {
+    cancelAnimationFrame(frame); frame = 0;
+    if (!W) return;
+    const all = world();
+    for (const [lz, v] of levels) {
+      const n = 2 ** lz;
+      v.el.style.transform = `translate(${W / 2 + (v.c / n - x) * all}px, ${H / 2 + (v.r / n - y) * all}px) scale(${all / (TILE * n)})`;
+    }
+    drawLines(all);
+    const label = document.getElementById('pin-at');
+    if (label) label.textContent = fmtPlace(at());
+  }
+
+  function drawLines(all) {
+    const s = window.devicePixelRatio || 1, c = lines.getContext('2d');
+    const w = Math.round(W * s), t = Math.round(H * s);
+    if (lines.width !== w || lines.height !== t) { lines.width = w; lines.height = t; }
+    c.setTransform(s, 0, 0, s, 0, 0);
+    c.clearRect(0, 0, W, H);
+    const by = X => -Math.round(X - x);          // to the copy of the world nearest to the middle
+    const px = X => W / 2 + (X - x) * all, py = Y => H / 2 + (Y - y) * all;
+    if (way.length > 1) {
+      const turn = by(way[way.length >> 1][0]), p = way.map(([X, Y]) => [px(X + turn), py(Y)]);
+      const beyond = (a, b, most) => (a < -9 && b < -9) || (a > most + 9 && b > most + 9);
+      c.beginPath();
+      p.forEach((b, i) => {
+        const a = p[i - 1];
+        if (!a || beyond(a[0], b[0], W) || beyond(a[1], b[1], H)) c.moveTo(...b); else c.lineTo(...b);
+      });
+      c.lineWidth = 5; c.lineJoin = c.lineCap = 'round'; c.strokeStyle = shade('--accent'); c.globalAlpha = .85;
+      c.stroke(); c.globalAlpha = 1;
+    }
+    const dot = (X, Y, r, fill, text) => {
+      X = px(X + by(X)); Y = py(Y);
+      c.beginPath(); c.arc(X, Y, r, 0, 7); c.fillStyle = fill; c.fill();
+      c.lineWidth = 2.5; c.strokeStyle = '#fff'; c.stroke();
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      if (r > 9) { c.font = `600 12px ${PIP_FONT}`; c.fillStyle = '#fff'; c.fillText(text, X, Y + .5); return; }
+      c.font = `600 11px ${PIP_FONT}`; c.lineWidth = 3; c.strokeStyle = '#0b1322'; c.lineJoin = 'round';
+      c.strokeText(text, X, Y + 21); c.fillStyle = '#fff'; c.fillText(text, X, Y + 21);
+    };
+    stops.forEach(([X, Y], i) => dot(X, Y, 11, '#b8741b', String(i + 1)));
+    if (told) dot(...told, 8, shade('--blue'), 'Simulated');
+  }
+
+  function drop(v, name) {
+    const t = v.tiles.get(name);
+    if (t.state === 'asked') loading--;
+    t.state = 'gone';
+    t.img.onload = t.img.onerror = null;
+    t.img.removeAttribute('src');
+    t.img.remove();
+    v.tiles.delete(name);
+  }
+
+  function ask(v, lz, c, r) {
+    const n = 2 ** lz, img = h('img', {alt: '', style: `left:${(c - v.c) * TILE}px;top:${(r - v.r) * TILE}px`});
+    const t = {img, state: 'asked', when: Date.now()};
+    const done = state => () => {
+      t.state = state; t.when = Date.now(); loading--;
+      img.onload = img.onerror = null;
+      if (state === 'shown') img.className = 'in';
+      load();
+    };
+    img.onload = done('shown'); img.onerror = done('failed');
+    v.tiles.set(c + '/' + r, t);
+    v.el.append(img);
+    loading++;
+    img.src = `map/${lz}/${((c % n) + n) % n}/${r}.png`;
+  }
+
+  /** Asks for the pictures in sight that aren't there yet, the middle first. Those of another zoom stay under them until
+   *  they are. Each is drawn at 0.55 to 1.1 of its size, sharper on an iPhone's screen than at its own. */
+  function load() {
+    if (!W || !host || !host.isConnected) return;
+    const lz = Math.max(0, Math.min(DEEPEST, Math.ceil(z - .15))), n = 2 ** lz, side = world() / n;
+    if (!levels.has(lz)) levels.set(lz, {c: Math.floor(x * n), r: Math.floor(y * n), el: h('div'), tiles: new Map()});
+    const v = levels.get(lz), cx = x * n, cy = y * n, wide = W / 2 / side, tall = H / 2 / side, seen = [];
+    if (tiles.lastChild !== v.el) { tiles.append(v.el); draw(); }
+    for (let r = Math.max(0, Math.floor(cy - tall)); r <= Math.min(n - 1, Math.floor(cy + tall)); r++) {
+      for (let c = Math.floor(cx - wide); c <= Math.floor(cx + wide); c++) {
+        seen.push([Math.hypot(c + .5 - cx, r + .5 - cy), c, r, c + '/' + r]);
+      }
+    }
+    const names = new Set(seen.map(s => s[3])), now = Date.now();
+    for (const [k, l] of levels) {
+      for (const [name, t] of Array.from(l.tiles)) if (t.state === 'asked' && (k !== lz || !names.has(name))) drop(l, name);
+    }
+    for (const [, c, r, name] of seen.sort((a, b) => a[0] - b[0])) {
+      const t = v.tiles.get(name);
+      if (loading >= AT_ONCE) break;
+      if (t && !(t.state === 'failed' && now - t.when > AGAIN)) continue;
+      if (t) drop(v, name);
+      ask(v, lz, c, r);
+    }
+    const here = seen.map(s => (v.tiles.get(s[3]) || {}).state);
+    if (here.every(s => s === 'shown')) {
+      for (const [k, l] of Array.from(levels)) if (k !== lz) { l.el.remove(); levels.delete(k); }
+      if (v.tiles.size > 80) for (const name of Array.from(v.tiles.keys())) if (!names.has(name)) drop(v, name);
+    }
+    const none = here.includes('failed') && !here.includes('shown');
+    said.textContent = none ? 'The map couldn’t be loaded. It needs the internet.' : '';
+  }
+
+  /** Runs `step` from 0 to 1 over `ms`, then loads what came into sight. */
+  function glide(ms, step) {
+    halt();
+    const from = performance.now();
+    const next = now => {
+      const t = Math.max(0, Math.min(1, (now - from) / ms));
+      gliding = t < 1 ? requestAnimationFrame(next) : 0;
+      step(1 - (1 - t) ** 3);
+      draw();
+      if (t < 1) loadSoon(); else load();
+    };
+    if (reduced) next(from + ms); else gliding = requestAnimationFrame(next);
+  }
+
+  /** Zooms to `to` with what's at (px, py) staying there. */
+  function zoomAt(px, py, to) {
+    const before = world();
+    z = zooms(to);
+    const by = 1 / before - 1 / world();
+    x += (px - W / 2) * by;
+    y = Math.max(0, Math.min(1, y + (py - H / 2) * by));
+  }
+  function zoomBy(by, px, py) {
+    const from = z, to = zooms(Math.round((z + by) * 100) / 100);
+    glide(250, t => zoomAt(px, py, from + (to - from) * t));
+  }
+
+  /** Moves to a place on the map, gliding there when it's near. */
+  function aim(X, Y, to) {
+    X -= Math.round(X - x);
+    to = zooms(to);
+    const from = z, dx = (X - x) * world(), dy = (Y - y) * world();
+    if (Math.hypot(dx, dy) > 2 * (W + H) || Math.abs(to - from) > 4) {
+      halt();
+      x = X; y = Y; z = to;
+      draw(); load();
+      return;
+    }
+    glide(400, t => { z = from + (to - from) * t; x = X - dx * (1 - t) / world(); y = Y - dy * (1 - t) / world(); });
+  }
+  /** So close that `span` degrees fit across. */
+  const go = (place, span = .05) => aim(...toMap(place), Math.log2(360 * (W || 300) / (TILE * span)));
+  function fit() {
+    if (!way.length) return;
+    const xs = way.map(p => p[0]), ys = way.map(p => p[1]);
+    const left = Math.min(...xs), top = Math.min(...ys), w = Math.max(...xs) - left, t = Math.max(...ys) - top;
+    const margin = Math.max(w, t) * .15 + 7.5e-7;
+    const room = Math.min((W || 300) / (w + 2 * margin), (H || 280) / (t + 2 * margin));
+    aim(left + w / 2, top + t / 2, Math.min(17, Math.log2(room / TILE)));
+  }
+
+  const held = new Map();        // the fingers on it: where each is
+  let trail = [], down = null, last = null;
+  const where = e => { const r = root.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const hand = () => {
+    const [a, b] = held.values();
+    return b ? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1]))] : [...a, 0];
+  };
+  root.addEventListener('pointerdown', e => {
+    if (e.target.closest('button') || held.size > 1) return;
+    halt();
+    held.set(e.pointerId, where(e));
+    root.setPointerCapture(e.pointerId);
+    trail = [];
+    down = held.size === 1 ? {at: where(e), when: e.timeStamp} : null;
+  });
+  root.addEventListener('pointermove', e => {
+    if (!held.has(e.pointerId)) return;
+    const [ax, ay, a] = hand();
+    held.set(e.pointerId, where(e));
+    const [bx, by, b] = hand(), all = world();
+    x -= (bx - ax) / all;
+    y = Math.max(0, Math.min(1, y - (by - ay) / all));
+    if (a) zoomAt(bx, by, z + Math.log2(b / a)); else trail.push([e.timeStamp, bx, by]);
+    redraw(); loadSoon();
+  });
+  const up = e => {
+    if (!held.delete(e.pointerId) || held.size) { trail = []; return; }
+    const [px, py] = where(e), near = p => Math.hypot(p[0] - px, p[1] - py);
+    if (e.type === 'pointerup' && down && e.timeStamp - down.when < 300 && near(down.at) < 10) {
+      if (last && e.timeStamp - last.when < 350 && near(last.at) < 30) { last = null; return zoomBy(1, px, py); }
+      last = {at: [px, py], when: e.timeStamp};
+      return load();
+    }
+    // Let go of on the move, it runs on a little.
+    const recent = trail.filter(p => e.timeStamp - p[0] < 100), first = recent[0], end = recent[recent.length - 1];
+    if (reduced || !first || end[0] - first[0] < 10) return load();
+    const ms = end[0] - first[0], vx = (end[1] - first[1]) / ms, vy = (end[2] - first[2]) / ms, speed = Math.hypot(vx, vy);
+    if (speed < .15) return load();
+    const reach = 300 * Math.min(1, 4 / speed), X = x, Y = y;
+    glide(900, t => { x = X - vx * reach * t / world(); y = Math.max(0, Math.min(1, Y - vy * reach * t / world())); });
+  };
+  root.addEventListener('pointerup', up);
+  root.addEventListener('pointercancel', up);
+
+  return {
+    at, go, fit,
+    /** Puts the map in its card. True when that's a new one: the page was opened. */
+    place(box) {
+      if (host === box) return false;
+      host = box;
+      box.append(root);
+      size();
+      return true;
+    },
+    /** The way's points, each next to the one before it even where a way crosses the date line. */
+    way(points) {
+      way = points.map(toMap);
+      way.forEach((p, i) => { if (i) p[0] -= Math.round(p[0] - way[i - 1][0]); });
+      draw();
+    },
+    sync(places, now) {
+      const sig = JSON.stringify([places, now, shade('--blue')]);
+      if (sig !== onIt) { onIt = sig; stops = places.map(toMap); told = now && toMap(now); draw(); }
+      load();
+    },
+  };
+})();
+
+const PACES = {recorded: ['As recorded'], walk: ['Walk', 1.4], cycle: ['Cycle', 5.5], drive: ['Drive', 13.4]};
+const MODES = {
+  drive: ['Drive', 'car', 'Goes along each street at its speed limit, from OpenStreetMap. A street without one mapped gets the usual ' +
+                          'limit for its kind of road.'],
+  cycle: ['Cycle', 'bike', 'Rides streets and paths a bike can take, at a cycling pace.'],
+  walk: ['Walk', 'walk', 'Walks streets and paths at a walking pace.'],
+};
+const ENDS = {stay: 'Stay there', again: 'Start again', reset: 'Go back to the real location'};
+const paceOf = s => PACES[s][0] + (PACES[s][1] ? ' · ' + fmtPace(PACES[s][1]) : '');
+
+/** A tap on the Location page, and what siboot X has to say about it. */
+const locate = async (what, args, quiet) => {
+  const j = await act('location', Object.assign({do: what}, args), quiet);
+  if (j.ok && j.message) toast(j.message);
+  return j;
+};
+
+function locationHeader() {
+  const l = S.location, p = l.playing, pct = p && Math.floor(p.duration ? p.elapsed * 100 / p.duration : 100);
+  return brand('LocationLogo', 'Location spoofing', p ? dotLine(`${p.paused ? 'Route paused' : 'Playing route'} · ${pct}%`, 'positive')
+    : l.at ? dotLine(fmtPlace(l.at), 'positive') : dotLine('Not simulating', 'muted'));
+}
+
+/** After the page is drawn: the map goes into its card, and what's on it follows siboot X's state. */
+function mapSync() {
+  const box = view.querySelector('.map'), l = S.location, p = ui.place;
+  if (!box) return;
+  const opened = map.place(box);
+  if (opened && l.at) map.go(l.at);
+  map.sync(l.stops.map(s => s.at), l.at);
+  if (p.way === l.way) return;
+  const fresh = !opened || !l.at;
+  p.way = l.way;
+  locate('way', null, true).then(j => { if (j.ok) { map.way(j.points); if (fresh) map.fit(); } });
+}
+function toTheMap() {
+  const c = view.querySelector('.map');
+  if (c) c.closest('.card').scrollIntoView({behavior: reduced ? 'auto' : 'smooth', block: 'start'});
+}
+const showOnMap = at => { map.go(at); toTheMap(); };
+
+const setPlace = (at, name) => locate('set', {at, name});
+/** What was just found by name, while the pin is still on it. */
+function nameOfPin() {
+  const f = ui.place.match;
+  if (!f) return '';
+  const [a, b] = [f.at, map.at()], k = 111195;
+  return Math.hypot((a[0] - b[0]) * k, (a[1] - b[1]) * k * Math.cos(a[0] * Math.PI / 180)) < 15 ? f.name : '';
+}
+const addStop = () => locate('stop_add', {at: map.at(), name: nameOfPin()});
+
+async function searchPlace() {
+  const p = ui.place, text = p.text.trim();
+  if (!text || p.asking) return;
+  if (document.activeElement) document.activeElement.blur();
+  p.asking = true; p.found = null;
+  render();
+  const j = await locate('search', {text});
+  p.asking = false;
+  if (j.ok && !j.found.length) toast('Nothing found for “' + text + '”.', true);
+  if (j.ok && j.found.length === 1) foundPlace(j.found[0]);
+  else if (j.ok && j.found.length) p.found = j.found;
+  render();
+}
+function foundPlace(f) {
+  ui.place.match = f; ui.place.found = null;
+  map.go(f.at);
+  render();
+}
+
+function mapCard() {
+  const l = S.location, p = ui.place, t = taskFor('location'), setting = t && t.running && t.title !== 'Plan a route';
+  const box = h('div', {class: 'map', 'data-k': 'map'});
+  box._own = true;            // `map` draws what's in it
+  return card(sectionTitle('pin', 'Pick a place'),
+    h('div', {class: 'linkrow'},
+      textInput('place', {type: 'search', placeholder: 'Search for a place', 'aria-label': 'Search for a place', value: p.text,
+                          enterkeyhint: 'search', oninput: e => { p.text = e.target.value; },
+                          onkeydown: e => { if (e.key === 'Enter') searchPlace(); }}),
+      h('button', {class: 'btn secondary', type: 'button', 'aria-label': 'Search', disabled: p.asking, onclick: searchPlace},
+        p.asking ? spinner() : icon('search'))),
+    p.found && h('div', {class: 'rows'},
+      p.found.map((f, i) => h('button', {class: 'row choice', type: 'button', 'data-k': i + f.name, onclick: () => foundPlace(f)}, icon('pin', 'accent'),
+        h('div', {class: 'grow text'}, h('div', {class: 'strong ellipsis'}, raw(f.name || fmtPlace(f.at))),
+          h('div', {class: 'meta ellipsis'}, raw(f.where))))),
+      h('button', {class: 'row choice', type: 'button', 'data-k': 'none', onclick: () => { p.found = null; render(); }},
+        h('span', {class: 'meta'}, 'None of these'))),
+    box,
+    h('div', {class: 'pinned'}, h('span', {class: 'at', id: 'pin-at', 'aria-label': 'The pin'}, fmtPlace(map.at())),
+      h('div', {class: 'btns'}, secondary('Add stop', addStop, {small: true, disabled: planPlays()}),
+        secondary('Save', savePlace, {small: true}))),
+    setting ? primary('Setting', null, {disabled: true}) : primary('Set location', () => setPlace(map.at(), ''), {icon: 'arrow', disabled: busy()}),
+    l.at && secondary('Reset to real location', () => locate('reset'), {disabled: setting}),
+    l.at && meta('Keep ' + APP() + ' in the background while you need it: closing it, or quitting siboot X, gives this iPhone its own ' +
+                 'location back.'));
+}
+function placeName(title, at, now, done) {
+  localPopup({icon: 'bookmark', title, message: fmtPlace(at), ok: 'Save', onok: done,
+              input: {type: 'text', placeholder: 'Name', value: now, enterkeyhint: 'done'}});
+}
+function savePlace() {
+  const at = map.at();
+  placeName('Save this place', at, nameOfPin(), name => locate('place_save', {at, name}));
+}
+
+/** Whether the planned route is playing: its stops wait until it's done. */
+const planPlays = () => !!(S.location.playing && S.location.playing.planned);
+const moreButton = (label, onclick, disabled) => h('button', {class: 'more', type: 'button', 'aria-label': label, disabled, onclick}, icon('more'));
+const spot = (name, at) => h('div', {class: 'grow text'}, h('div', {class: 'strong ellipsis'}, name), h('div', {class: 'at ellipsis'}, fmtPlace(at)));
+/** Closes the popup, then does `what`. */
+const then = what => () => { closeLocal(); what(); };
+
+function plannerCard() {
+  const l = S.location, off = planPlays(), planned = l.planned, from = planned ? planned.start : l.from_here && l.at;
+  const modes = Object.keys(MODES), t = taskFor('location'), finding = t && t.running && t.title === 'Plan a route';
+  const enough = l.stops.length + (from ? 1 : 0) > 1;
+  const stopPopup = (s, i, n) => entryPopup('pin', s.name || 'Stop ' + (i + 1), kv('Stop', `${i + 1} of ${n}`), [
+    secondary('Show on map', then(() => showOnMap(s.at)), {icon: 'map'}),
+    i > 0 && secondary('Move up', then(() => locate('stop_move', {id: s.id, up: true})), {icon: 'up'}),
+    i < n - 1 && secondary('Move down', then(() => locate('stop_move', {id: s.id})), {icon: 'down'}),
+    secondary('Remove', then(() => locate('stop_remove', {id: s.id})), {icon: 'trash', danger: true})]);
+  return card(sectionTitle('signs', 'Plan a route'),
+    segment('Travel by', modes.map(m => [m, MODES[m][0]]), l.mode, m => { l.mode = m; render(); locate('choose', {mode: m}); }, off),
+    meta(MODES[l.mode][2]),
+    l.at && !off && h('div', {class: 'rows', 'data-k': 'from'}, toggleRow('from', 'Start where the device is', '', l.from_here,
+      on => locate('choose', {from_here: on}))),
+    !l.stops.length ? meta('Move the map so the pin is on a place, then tap Add stop. Add as many as you like: the route goes to each ' +
+                           'in order.') : [
+      h('div', {class: 'rows', 'data-k': 'stops'},
+        from && h('div', {class: 'row', 'data-k': 'here'}, h('span', {class: 'num here'}, icon('arrow')), spot('The device’s location', from)),
+        l.stops.map((s, i) => h('div', {class: 'row', 'data-k': 's' + s.id}, h('span', {class: 'num'}, i + 1),
+          spot(raw(s.name) || 'Stop ' + (i + 1), s.at), moreButton('Options for stop ' + (i + 1), () => stopPopup(s, i, l.stops.length), off)))),
+      h('div', {class: 'btns'}, secondary('Add stop', addStop, {small: true, icon: 'plus', disabled: off}),
+        secondary('Clear stops', () => locate('stops_clear'), {small: true, icon: 'trash', danger: true, disabled: off}))],
+    planned ? [wayRow(MODES[planned.mode][1], fmtLength(planned.distance) + ' · ' + fmtTime(planned.duration), aboutPlan(planned)),
+               playback(planned.mode)]
+      : [finding ? primary('Finding route', null, {disabled: true})
+                 : primary('Find route', () => locate('find'), {icon: 'route', disabled: busy() || !enough || !!l.playing}),
+         l.stops.length === 1 && !from && meta('Add one more stop to plan a route.')],
+    h('button', {class: 'linkish small', type: 'button', onclick: () => openLink(OSM)}, 'Routes from OpenStreetMap, © OpenStreetMap contributors'));
+}
+/** How much of a drive has its limits mapped, or the pace of any other route. */
+function aboutPlan({mapped, distance, duration}) {
+  if (mapped == null) return 'Average ' + fmtPace(duration ? distance / duration : 0);
+  return mapped >= 1 ? 'Speed limits are mapped for all of it.'
+                     : `Speed limits are mapped for ${Math.floor(mapped * 100)}% of it; the rest is estimated.`;
+}
+
+/** The way on the map: how long it is, a button that shows it whole and one that takes it away. */
+const wayRow = (ic, title, detail) => h('div', {class: 'req', 'data-k': 'way'}, icon(ic, 'accent'),
+  h('div', {class: 'grow text'}, h('div', {class: 'strong break'}, title), meta(detail)),
+  h('button', {class: 'more', type: 'button', 'aria-label': 'Show on map', onclick: () => { map.fit(); toTheMap(); }}, icon('map', 'thin')),
+  h('button', {class: 'more', type: 'button', 'aria-label': 'Remove', disabled: !!S.location.playing, onclick: () => locate('drop')}, icon('close', 'thin')));
+
+const picker = (label, now, options, pick, disabled) => h('label', {class: 'field', 'data-k': label}, h('span', {class: 'k'}, label),
+  h('select', {'aria-label': label, value: now, disabled, onchange: e => pick(e.target.value)},
+    options.map(([value, text]) => h('option', {value, selected: value === now}, text))), icon('updown', 'muted'));
+
+/** What a route does at its end, and Play; while it plays, how far it got, the road it's on, Pause and Stop. */
+function playback(mode) {
+  const l = S.location, p = l.playing;
+  const end = picker('At the end', l.end, Object.entries(ENDS), v => { l.end = v; locate('choose', {end: v}); });
+  if (!p) return [end, primary('Play route', () => locate('play'), {icon: 'play', disabled: busy()})];
+  return [h('div', {class: 'status', 'data-k': 'progress'}, bar(p.duration ? p.elapsed * 100 / p.duration : 100),
+      h('span', {class: 'meta clock'}, fmtClock(p.elapsed, p.duration) + ' of ' + fmtClock(p.duration, p.duration))),
+    p.road && roadBox(p.road, mode), end,
+    h('div', {class: 'btns'}, p.paused ? secondary('Resume', () => locate('resume'), {icon: 'play'})
+                                       : secondary('Pause', () => locate('pause'), {icon: 'pause'}),
+      secondary('Stop here', () => locate('stop'), {icon: 'stop'}))];
+}
+
+/** The road a route is on, with its limit's sign. Limits read as their signs do, other speeds in this region's units. */
+function roadBox({name, limit, speed}, mode) {
+  const [kind, value, miles] = limit || [], text = value != null && fmtSpeed(value, miles);
+  const look = {unlimited: 'none', estimated: 'guess'}[kind] || '';
+  return h('div', {class: 'road', 'data-k': 'road'},
+    kind ? h('span', {class: 'sign ' + look + (value > 99 ? ' long' : ''), 'aria-hidden': 'true'}, value)
+         : h('span', {class: 'sign off', 'aria-hidden': 'true'}, icon(MODES[mode][1])),
+    h('div', {class: 'grow text'}, h('div', {class: 'strong ellipsis'}, raw(name) || 'No street name'),
+      meta(kind === 'posted' ? 'Speed limit ' + text : kind === 'unlimited' ? 'No speed limit · going ' + fmtPace(speed)
+        : kind === 'estimated' ? 'No limit mapped · going ' + text : 'Going ' + fmtPace(speed))));
+}
+
+function placesCard() {
+  const off = busy(), {places} = S.location;
+  const options = p => entryPopup('bookmark', p.name, kv('Place', fmtPlace(p.at)), [
+    secondary('Show on map', then(() => showOnMap(p.at)), {icon: 'map'}),
+    secondary('Add as stop', then(() => locate('stop_add', {at: p.at, name: p.name})), {icon: 'plus', disabled: planPlays()}),
+    secondary('Rename', () => placeName('Rename this place', p.at, p.name, name => locate('place_rename', {id: p.id, name})), {icon: 'pencil'}),
+    secondary('Delete', then(() => locate('place_delete', {id: p.id})), {icon: 'trash', danger: true})]);
+  return card(sectionTitle('bookmark', 'Saved places'),
+    places.length ? h('div', {class: 'rows'}, places.map(p => h('div', {class: 'row', 'data-k': 'p' + p.id},
+      h('button', {class: 'spot grow', type: 'button', disabled: off, onclick: () => { map.go(p.at); setPlace(p.at, p.name); }},
+        icon('pin', 'accent'), spot(raw(p.name), p.at)),
+      moreButton('Options for ' + p.name, () => options(p)))))
+    : meta('Tap Save under the map to keep the spot under the pin. Tapping a saved place sets it straight away.'));
+}
+
+function routeCard() {
+  const l = S.location, r = l.route;
+  if (!r) {
+    return card(sectionTitle('route', 'Play a GPX route'),
+      meta('Import a GPX, KML or GeoJSON file, or a list of coordinates, and the device moves along it at the speed you pick, then ' +
+           'stays at its last point.'),
+      h('div', {class: 'btns'}, fileButton('Import GPX file', importRoute, {disabled: !!l.playing})));
+  }
+  const took = Object.fromEntries(r.speeds);
+  return card(sectionTitle('route', 'Play a GPX route'),
+    wayRow('route', raw(r.name), fmtLength(r.distance) + ' · ' + fmtTime(took[l.speed])),
+    picker('Speed', l.speed, r.speeds.map(([s]) => [s, paceOf(s)]), speed => { l.speed = speed; render(); locate('choose', {speed}); },
+           !!l.playing),
+    playback());
+}
+async function importRoute(file) {
+  ui.importing = true;
+  render();
+  const j = await sendFile('api/route?name=' + encodeURIComponent(file.name), file, {});
+  ui.importing = false;
+  if (!j.ok) toast(j.message, true);
+  if (j.place) map.go(j.place);
+  if (j.ok) toTheMap();
+  render();
+  pollSoon();
+}
+
+function locationBody() {
+  const said = taskBox('location');
+  if (said) said.classList.add('stuck');
+  return [said, mapCard(), plannerCard(), placesCard(), routeCard()];
+}
+
 const TOOL_BODIES = {apps: appsBody, certs: certsBody, pairing: pairingBody, devices: devicesBody, jit: jitBody,
                      entitlements: entitlementsBody, portal: portalBody, sources: sourcesBody, profiles: profilesBody};
 
@@ -3393,7 +4006,7 @@ function settingsBody() {
                    'Apps stay on the iPhone.', onok: async () => { const j = await act('reset'); if (j.ok) toast('siboot X is reset.'); }}),
           {danger: true, disabled: busy()}),
         secondary('Quit siboot X', () => localPopup({title: 'Quit siboot X?', ok: 'Quit', danger: true,
-          message: 'Type sibootx in ' + APP() + ' to open it again.',
+          message: (S.location.at ? 'This iPhone goes back to its own location. ' : '') + 'Type sibootx in ' + APP() + ' to open it again.',
           onok: async () => { quit = true; await act('quit'); }}), {danger: true}))),
   ];
 }

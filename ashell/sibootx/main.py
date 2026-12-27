@@ -772,6 +772,7 @@ def serve(saved, restarted, kept):
     except KeyboardInterrupt:
         event = "quit"
     server.stop()
+    app.location.shut()
     app.drop_session()
     loopback(False)
     held.stop()

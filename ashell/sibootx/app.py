@@ -17,11 +17,10 @@ import threading
 import time
 import traceback
 
-from . import VERSION, ashell, catalog, courier, customize, devices, enterprise, expiry, handoff, held, install, lcapps, loopback, mobiledata, sources, \
-    state, \
-    switch
+from . import VERSION, ashell, catalog, courier, customize, devices, enterprise, expiry, handoff, held, install, lcapps, location, loopback, maps, \
+    mobiledata, planner, routes, sources, state, switch
 from .apple import anisette, clientconfig, gsa, portal as portal_mod
-from .device import direct, jit, lockdown, services, session as session_mod, tcp, tls_psk, xpc
+from .device import direct, dvt, jit, lockdown, services, session as session_mod, tcp, tls_psk, xpc
 from .log import line as log
 from .pairing import flow, identity, imported, netinfo
 from .sign import bundle, p12
@@ -178,7 +177,8 @@ def words(e):
     logged with where it happened."""
     known = (Failure, NotPairedYet, gsa.LoginError, portal_mod.PortalError, install.InstallError,
              catalog.CatalogError, session_mod.OpenError, bundle.BundleError, p12.P12Error, jit.JitError,
-             services.ServiceError, tcp.TcpError, xpc.XpcError, tls_psk.TlsError, RuntimeError, ValueError, OSError,
+             services.ServiceError, location.LocationError, dvt.DvtError, routes.RouteError, planner.PlanError,
+             maps.MapError, tcp.TcpError, xpc.XpcError, tls_psk.TlsError, RuntimeError, ValueError, OSError,
              TimeoutError)
     if isinstance(e, known):
         if isinstance(e, portal_mod.PortalError) and e.code == 1102:
@@ -378,6 +378,7 @@ class App:
         self.mobile = mobiledata.Mode(self, Cancelled)
         self.i = self._fresh_inner()
         self.customizer = customize.Editor(self)
+        self.location = location.Location(self)
         try:
             os.remove(install.signed_path())
         except OSError:
@@ -475,7 +476,8 @@ class App:
                 "version": VERSION, "app_name": ashell.app_name(), "boot": boot_id(), "device": dict(i["device"]),
                 "account": dict(i["account"]),
                 "choice": dict(choice, version=choice["version"].json() if choice["version"] else None),
-                "builds": builds, "custom": i["custom"], "customized": self.customizer.changed(), "run": i["run"], "task": i["task"],
+                "builds": builds, "custom": i["custom"], "customized": self.customizer.changed(),
+                "location": self.location.shown(), "run": i["run"], "task": i["task"],
                 "question": i["question"], "pairing": i["pairing"], "versions": versions, "apps": i["apps"], "profiles": i["profiles"],
                 "devices": self.devices_view(), "discovered": i["discovered"],
                 "certs": i["certs"], "certs_xcode": i["certs_xcode"], "targets": i["targets"], "app_ids": i["app_ids"], "app_ids_info": i["app_ids_info"], "portal": i["portal"], "jit_apps": i["jit_apps"], "jit_txm": i["jit_txm"],
@@ -587,11 +589,15 @@ class App:
     def note_failure(self, tool, title, error):
         """A tool's failure that came without a task to show it in (SideStore's
         answer while siboot X was busy): shown unless a task is running."""
-        log("%s: %s" % (tool, error))
+        self.note(tool, title, error)
+
+    def note(self, tool, title, error="", result=""):
+        """What a tool has to say with no task to show it in (a route's end)."""
+        log("%s: %s" % (tool, error or result))
         with self.lock:
             if not (self.i["task"] and self.i["task"]["running"]):
                 self.i["task"] = {"tool": tool, "title": title, "status": "", "progress": None, "running": False,
-                                  "error": error, "result": ""}
+                                  "error": error, "result": result}
 
     def stopped(self):
         """Whether the install or task of this thread was cancelled."""
@@ -3302,8 +3308,11 @@ class App:
                           " hoc or enterprise profile doesn't allow it)." % name)
 
     def jit_device(self):
-        """The iPhone's services for JIT: the developer disk image on it
-        (downloaded once, asked first)."""
+        return self.developer_device("JIT")
+
+    def developer_device(self, what):
+        """The iPhone's services with the developer disk image on it, which
+        `what` needs (downloaded once, asked first)."""
         s = self.device_for_tool()
         if not jit.ddi_installed(s):
             # iOS 26.4 and later take a cryptex; iOS 17 to 26.3 (an imported
@@ -3314,15 +3323,22 @@ class App:
                 except Exception:
                     size = 0
                 mb = " (%d MB)" % (size // 1000000) if size > 0 else ""
-                if not self.confirm("Download the Developer Disk Image?", "JIT needs it on this iPhone. siboot X "
-                                    "downloads it once%s." % mb, "Download"):
-                    raise Cancelled("JIT cancelled.")
+                if not self.confirm("Download the Developer Disk Image?", "%s needs it on this iPhone. siboot X "
+                                    "downloads it once%s." % (what, mb), "Download"):
+                    raise Cancelled("%s cancelled." % what)
             # Downloaded or not, Apple signs it for this iPhone (siboot 2.2.0).
             self.mobile.require_internet("disk image")
         if jit.ensure_ddi(s, sources.client(), self.status):
             # debugserver appears with the image: RSD is asked again.
             s = self.services_again(s)
         return s
+
+    def hand_over(self, s):
+        """`s` is kept by another from here on (a location that's held): the
+        next task opens a tunnel of its own."""
+        with self.session_lock:
+            if self.session is s:
+                self.session = None
 
     def lc_id(self, s):
         """LiveContainer's identifier on the iPhone (the first one: its copies

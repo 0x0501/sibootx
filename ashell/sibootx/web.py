@@ -33,6 +33,7 @@ import binascii
 import json
 import os
 import pkgutil
+import re
 import socket
 import threading
 import time
@@ -40,7 +41,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import app as app_mod
-from . import ashell, catalog, fullscreen, state, switch
+from . import ashell, catalog, fullscreen, location, maps, routes, state, switch
 from .apple import anisette
 from .device import direct, wireguard
 from .log import line as log
@@ -51,7 +52,7 @@ CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline
 # iLoader X's art.
 ART = ("SibootLogo", "AppLogo", "SideStoreLogo", "LiveContainerLogo", "MadeiraLogo", "AltStoreLogo", "AppsLogo",
        "CertsLogo", "EntitlementsLogo", "JITLogo", "PairingLogo", "SourcesLogo", "DownloadsLogo", "DevicesLogo", "ProfilesLogo",
-       "PortalLogo")
+       "PortalLogo", "LocationLogo")
 HEAD_WAIT = 15      # a request's head must come this soon (browsers open connections ahead of need)
 BODY_WAIT = 60      # an upload that sends nothing for this long has stopped
 PIECE = 4 << 20
@@ -220,6 +221,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404)
             return self._send(200, pkgutil.get_data(__package__, "assets/%s.png" % name), "image/png",
                               "private, max-age=86400")
+        picture = re.fullmatch(r"/map/(\d{1,2})/(\d{1,6})/(\d{1,6})\.png", route)
+        if picture:
+            try:
+                png, good = maps.tile(*map(int, picture.groups()))
+            except maps.MapError:
+                return self._send(404)
+            return self._send(200, png, "image/png", "private, max-age=%d" % good)
         if route == "/certificate":
             # SideStore's answer to sidestore://certificate?callback_template=…,
             # opened in Safari while the Picture in Picture keeps siboot X
@@ -291,6 +299,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self._upload(app))
         if route == "/api/tweak":
             return self._json(self._tweak(app, dict(urllib.parse.parse_qsl(query))))
+        if route == "/api/route":
+            return self._json(self._way(app, dict(urllib.parse.parse_qsl(query))))
         if route == "/api/hidden":
             # The page went hidden (a beacon): another app came in front (ashell.open_url).
             self._body(1 << 10)
@@ -352,6 +362,22 @@ class Handler(BaseHTTPRequestHandler):
             return dict(app.customizer.add_tweak(app_key(q), q.get("name", ""), part), ok=True)
         except Exception as e:
             log("customize: %s: %s" % (q.get("name"), e))
+            return {"ok": False, "message": app_mod.words(e)}
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+
+    def _way(self, app, q):
+        """A route picked on the Location page."""
+        part = state.path("route.part")
+        failure = self._received(part)
+        if failure:
+            return {"ok": False, "message": failure}
+        try:
+            with open(part, "rb") as f:
+                return dict(app.location.load(f.read(), os.path.basename(q.get("name") or "route")), ok=True)
+        except Exception as e:
+            log("location: a route wasn't read: %s" % e)
             return {"ok": False, "message": app_mod.words(e)}
         finally:
             if os.path.exists(part):
@@ -546,6 +572,35 @@ def switch_in(app, r):
     return done
 
 
+def locate(app, r, task):
+    """A tap on Tools › Location (location.py)."""
+    x, do, at, name, number = app.location, _s(r, "do"), r.get("at"), _s(r, "name"), _index(r, "id") or 0
+    if do == "set":
+        moved = x.move(at, name)
+        return {"ok": True, "message": moved} if moved else \
+            task("location", location.TITLE, lambda _: x.set(at, name))
+    if do in ("travel", "file"):        # a command's (commands.py)
+        return task("location", location.TITLE, lambda _: x.ask(r))
+    if do == "play":
+        return task("location", location.TITLE, lambda _: x.play())
+    if do == "find":
+        return task("location", "Plan a route", lambda _: x.find_route())
+    if do == "way":
+        return dict(x.drawn(), ok=True)
+    if do == "search":
+        text = _s(r, "text").strip()
+        typed = routes.coordinate(text)
+        return {"ok": True, "found": [{"at": list(typed), "name": "", "where": ""}] if typed else maps.search(text)}
+    return {"ok": True, "message": {
+        "reset": x.reset, "pause": x.pause, "resume": x.resume, "stop": x.stop, "drop": x.drop,
+        "choose": lambda: x.choose(_s(r, "mode"), r.get("from_here"), _s(r, "speed"), _s(r, "end")),
+        "stop_add": lambda: x.add_stop(at, name), "stop_remove": lambda: x.remove_stop(number),
+        "stop_move": lambda: x.move_stop(number, -1 if r.get("up") is True else 1), "stops_clear": x.clear_stops,
+        "place_save": lambda: x.save_place(name, at) and None, "place_rename": lambda: x.rename_place(number, name),
+        "place_delete": lambda: x.delete_place(number),
+    }[do]() or ""}
+
+
 def action(app, r, web):
     """What a tap on the page asks for. Long work runs as a task, and the page
     follows it in the state."""
@@ -596,6 +651,8 @@ def action(app, r, web):
         if a == "answer":
             value = r.get("value")
             return {"ok": app.answer(_index(r, "id") or 0, value)}
+        if a == "location":
+            return locate(app, r, task)
         if a == "customize":
             return dict(app.customizer.open(app_key(r)), ok=True)
         if a == "customize_get":
