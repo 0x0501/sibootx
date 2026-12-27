@@ -9,6 +9,7 @@
 const nodeCrypto = require('crypto');
 const plist = require('../plist');
 const codesign = require('./codesign');
+const macho = require('./macho');
 const { line: log } = require('../log');
 const { ZipReader, ZipWriter, ZipError } = require('./zip');
 
@@ -32,11 +33,12 @@ const sorted = list => [...list].sort(byCodePoint);
 /** `data`: the bytes signing needs (empty for a file only hashed, the first
  * bytes of a thin Mach-O); `raw`: its Info in the original while unchanged;
  * `streamed`: a thin Mach-O's size, signed straight from the archive;
+ * `edited`: its load commands were changed in `data` (`Ipa.changeBinary`);
  * `written`: in the signed IPA already, with `signature`. */
 class Entry {
   constructor(data, mode, symlink = false, raw = null, digests = null, streamed = null) {
     this.data = data; this.mode = mode; this.symlink = symlink; this.raw = raw;
-    this._digests = digests; this.streamed = streamed; this.written = false; this.signature = Buffer.alloc(0);
+    this._digests = digests; this.streamed = streamed; this.edited = false; this.written = false; this.signature = Buffer.alloc(0);
   }
   digests() {
     if (!this._digests) this._digests = [sha1(this.data), sha256(this.data)];
@@ -123,7 +125,12 @@ function extensionCounts(fileNames) {
 const mainInfoName = fileNames => fileNames.find(n => n.startsWith('Payload/') && n.endsWith('.app/Info.plist') && n.split('/').length === 3);
 const text = (d, k) => (d && typeof d[k] === 'string' ? d[k] : '');
 
-class Peek { constructor(name, id, version, extensions, removable) { Object.assign(this, { name, id, version, extensions, removable }); } }
+/** `minimumOs`: the first iOS the app says it runs on ('' when it doesn't). */
+class Peek {
+  constructor(name, id, version, extensions, removable, minimumOs = '') {
+    Object.assign(this, { name, id, version, extensions, removable, minimumOs });
+  }
+}
 
 /** The app an IPA file holds, read without unpacking it. */
 function peek(path) {
@@ -140,7 +147,7 @@ function peek(path) {
   if (!info) throw new BundleError("The app's Info.plist cannot be read.");
   if (!text(info, 'CFBundleIdentifier')) throw new BundleError('The app has no bundle identifier.');
   const shown = text(info, 'CFBundleDisplayName') || text(info, 'CFBundleName') || text(info, 'CFBundleExecutable');
-  return new Peek(shown, text(info, 'CFBundleIdentifier'), text(info, 'CFBundleShortVersionString'), ext, removable);
+  return new Peek(shown, text(info, 'CFBundleIdentifier'), text(info, 'CFBundleShortVersionString'), ext, removable, text(info, 'MinimumOSVersion'));
 }
 
 /** The kinds of JIT request in the code of the app an IPA holds (its executable's __TEXT; a fat one's first slice). */
@@ -411,6 +418,33 @@ class Ipa {
     this.files.set(p, e);
   }
 
+  /** A file's bytes, whichever it is: one that was only hashed is read from the archive again. */
+  read(p) {
+    const e = this.files.get(p);
+    if (e.raw === null || (e.streamed === null && !e._digests)) return e.data;
+    const z = archive(this.path);
+    try {
+      const whole = z.read(e.raw);
+      return e.edited ? Buffer.concat([e.data, whole.subarray(e.data.length)]) : whole;
+    } finally { z.close(); }
+  }
+
+  /** Leaves out the file at `p`, or a folder with all in it; whether there was one. */
+  remove(p) {
+    const gone = [...this.files.keys()].filter(x => x === p || x.startsWith(p + '/'));
+    for (const x of gone) this.files.delete(x);
+    if (gone.length) this.order = this.order.filter(x => this.files.has(x));
+    return gone.length > 0;
+  }
+
+  /** Changes the load commands of the Mach-O at `p` (macho.changed). One that's streamed is signed with its first
+   *  bytes changed, so it still needn't be whole in memory. */
+  changeBinary(p, changes) {
+    const e = this.files.get(p), name = p.slice(p.lastIndexOf('/') + 1);
+    const data = e.streamed !== null ? macho.changed(e.data, e.streamed, name, changes) : macho.changedFile(e.data, name, changes);
+    if (!data.equals(e.data)) { e.data = data; e.edited = true; e._digests = null; }
+  }
+
   writeInfo(d, info) {
     const p = d + '/Info.plist';
     const old = this.files.get(p);
@@ -448,7 +482,8 @@ class Ipa {
     const z = entry.raw !== null ? archive(this.path) : null;
     const f = z ? z.open(entry.raw) : new codesign.BytesReader(entry.data);
     try {
-      const head = await codesign.readHead(f, entry.streamed || entry.data.length, Buffer.alloc(0), 1024);
+      let head = await codesign.readHead(f, entry.streamed || entry.data.length);
+      if (entry.edited) head = Buffer.concat([entry.data, head.subarray(entry.data.length)]);
       let room = true;
       try { codesign.weakLoad(head, library); } catch (e) {
         if (!(e instanceof codesign.SignError)) throw e;
@@ -474,7 +509,7 @@ class Ipa {
     const entry = this.files.get(p);
     if (entry.written) throw new BundleError('signed twice');
     if (entry.raw === null || entry.streamed === null) {
-      const data = entry.raw !== null && entry.data.length < entry.raw.fileSize ? packing.reader.read(entry.raw) : entry.data;
+      const data = entry.raw !== null && !entry.edited && entry.data.length < entry.raw.fileSize ? packing.reader.read(entry.raw) : entry.data;
       const signedBytes = await codesign.signMacho(data, target, identity, now);
       this.put(p, signedBytes, entry.mode, sealed);
       return;
@@ -483,7 +518,8 @@ class Ipa {
     try {
       const out = packing.zip.start(p, entry.mode);
       const to = new Sealing(out, sealed);
-      const signature = await codesign.signThin(f, entry.streamed, target, identity, to, Buffer.alloc(0), now);
+      const signature = await codesign.signThin(f, entry.streamed, target, identity, to, Buffer.alloc(0), now,
+        entry.edited ? entry.data : null);
       await out.close();
       // What is left (an old signature) is read too: the archive's checksum is checked at its end.
       await f.drain();
@@ -877,6 +913,6 @@ function verify(ipa) {
 }
 
 module.exports = { BundleError, Entry, APP, EXTENSION, FRAMEWORK, bundleKind, Bundle, Signing, Plan, archive, names, APPLE_DOUBLE,
-  watchApp, macosLeftover, extensionCounts, Peek, peek, jitRequestsOf, icon, profilePlist, Packing, ICON_FILES, leadsOut, Ipa, COPY_LEAVES_OUT,
+  watchApp, macosLeftover, extensionCounts, mainInfoName, Peek, peek, jitRequestsOf, icon, profilePlist, Packing, ICON_FILES, leadsOut, Ipa, COPY_LEAVES_OUT,
   newUuid, livecontainerCopy, replaceIcon, sign, verify, byCodePoint, INFO_STRINGS, NAME_LIMIT, validName, validMinIos,
-  versionKey, renamedStrings, applyInfoOptions };
+  versionKey, decodeStrings, encodeStrings, renamedStrings, applyInfoOptions };

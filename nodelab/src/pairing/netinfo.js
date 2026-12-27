@@ -8,6 +8,7 @@
 const os = require('os');
 const dgram = require('dgram');
 const net = require('net');
+const state = require('../state');
 
 const VPN_PEER = '10.7.0.1';
 // Which app the tunnel is, by the address it gives this device:
@@ -81,9 +82,11 @@ async function routeAddress() {
 }
 
 /** The loopback's tunnel: a utun with a 10.7.x.x address (its own, or its
- *  peer's: LocalDevVPN's peer is 10.7.0.1). */
+ *  peer's: LocalDevVPN's peer is 10.7.0.1), or one near Settings' Device IP. */
 function isVpn(iface, entry) {
-  return /^(utun|ipsec)/.test(iface) && (entry.addr.startsWith('10.7.') || (entry.peer || '').startsWith('10.7.'));
+  if (!/^(utun|ipsec)/.test(iface)) return false;
+  const near = ['10.7.', (state.settings().device_ip || VPN_PEER).split('.').slice(0, 2).join('.') + '.'];
+  return near.some(n => entry.addr.startsWith(n) || (entry.peer || '').startsWith(n));
 }
 
 /** [interface, inet entry] of this device's Wi-Fi, or null: any `en`
@@ -218,7 +221,7 @@ function routeSource(host, port) {
  *  out from Wi-Fi or mobile data. */
 async function fullTunnel() {
   const [out, back] = await Promise.all([module.exports.routeSource('1.1.1.1', 53),
-    module.exports.routeSource(VPN_PEER, 62078)]);
+    module.exports.routeSource(state.settings().device_ip || VPN_PEER, 62078)]);
   if (!out || out === '0.0.0.0' || out !== back) return false;
   return module.exports.interfaces().some(i => /^(utun|ipsec)/.test(i.name) && i.inet.some(e => e.addr === out));
 }

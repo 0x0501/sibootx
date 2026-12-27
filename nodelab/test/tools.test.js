@@ -53,7 +53,7 @@ test('each anisette engine keeps its own sign-in, and Auto never picks this iPho
   app.working = true;
   await assert.rejects(app.anisetteOnDevice(false), Failure);
   app.working = false;
-  app.signOut();
+  await app.signOut();
   await app.anisetteOnDevice(false);
   assert.strictEqual(read(), null, 'signing out forgets both');
 });
@@ -202,7 +202,7 @@ test('the iOS that limits a free Apple ID, and what an install may do', () => {
   assert.strictEqual(takes(false, true, true, catalog.SIDESTORE, true)[0], false);
 });
 
-test('the password goes nowhere unless asked', () => {
+test('the password goes nowhere unless asked', async () => {
   const app = new App();
   app.typed = ['a@b.c', 'secret'];
   assert.strictEqual(app.storePassword({ email: 'a@b.c' }), '');
@@ -210,7 +210,7 @@ test('the password goes nowhere unless asked', () => {
   assert.strictEqual(app.storePassword({ email: 'a@b.c' }), 'secret');
   assert.strictEqual(app.storePassword({ email: 'other' }), '');
   assert.ok(!JSON.stringify(app.snapshot()).includes('secret'));
-  app.signOut();
+  await app.signOut();
   assert.strictEqual(app.storePassword({ email: 'a@b.c' }), '');
 });
 

@@ -10,6 +10,8 @@ require('./compat');   // first: what Node.js Lab's vm2 sandbox lacks
 //     node sibootx.js install IPA     sign and install an IPA (a link or a file)
 //     node sibootx.js install IPA --lc  install it into LiveContainer
 //     node sibootx.js expiry          when the apps expire (--json: as JSON)
+//     node sibootx.js location, places, route, pairing, devmode, loopback
+//                                     what iLoader X's Shortcuts actions do (commands.js)
 //     node sibootx.js update          update siboot X
 //     node sibootx.js log             print the log
 //     node sibootx.js --version
@@ -39,6 +41,7 @@ const { line: log } = require('./log');
 const { sleep } = require('./util');
 
 const UPDATED = 'updated';
+const COMMANDS = ['location', 'places', 'route', 'pairing', 'devmode', 'loopback'];      // commands.js
 const WELCOME = 10 * 60 * 1000;      // how long the address without its key leads to the page
 const PREFERRED_PORT = 8790;         // easy to type in the browser; another when it's taken
 
@@ -60,6 +63,33 @@ node sibootx.js install IPA [--lc]
                          LiveContainer
 node sibootx.js expiry [--json]
                          when apps expire
+node sibootx.js location PLACE
+                         set the location:
+                         a saved place, an
+                         address or 45, 9
+node sibootx.js location
+                         where it's set
+node sibootx.js location reset
+node sibootx.js places   your saved places
+node sibootx.js places add NAME PLACE
+node sibootx.js places remove NAME
+node sibootx.js route FILE [SPEED]
+                         go along a GPX
+                         file: walk,
+                         cycle, drive or
+                         recorded
+node sibootx.js route from PLACE to PLACE
+                         [walk, cycle or
+                         drive]
+node sibootx.js route to PLACE
+node sibootx.js route stop
+node sibootx.js pairing save [FOLDER]
+node sibootx.js pairing import FILE
+node sibootx.js pairing apps
+                         put it into apps
+node sibootx.js devmode  show Developer
+                         Mode in Settings
+node sibootx.js loopback is it on
 node sibootx.js update   update siboot X
 node sibootx.js log      print the log
 node sibootx.js --version`;
@@ -139,6 +169,10 @@ async function main(argv = [], { restarted = false, kept = {} } = {}) {
   fs.mkdirSync(state.home(), { recursive: true });
   const command = argv.length ? argv[0] : null;
   if (command === '--version' || command === '-V') { say('siboot X ' + VERSION); return 0; }
+  if (COMMANDS.includes(command)) {
+    const running = Running.load();
+    return require('./commands').run(argv, running && await running.answers() ? running : null);
+  }
   const lc = command === 'openjit' && argv[1] === 'lc';
   const known = { null: 1, update: 1, log: 1, refresh: 2, openjit: lc ? 4 : 3, install: 3, expiry: 2 };
   if (['-h', '--help', 'help'].includes(command) || !(String(command) in known) || argv.length > known[String(command)]
@@ -577,13 +611,17 @@ async function serve(saved, restarted, kept) {
     else if (word === 'log' || word === 'sibootx log') say(state.readText('sibootx.log').trimEnd());
     else if (parts[0] === 'refresh' || (parts[0] === 'sibootx' && parts[1] === 'refresh')) refreshTyped(app, running, parts);
     else if (parts[0] === 'install' || (parts[0] === 'sibootx' && parts[1] === 'install')) installTyped(running, word);
-    else say('siboot X runs here: quit closes it, log prints its log, refresh refreshes your apps, install IPA installs one.');
+    else if (COMMANDS.includes(parts[0]) || (parts[0] === 'sibootx' && COMMANDS.includes(parts[1]))) {
+      const typed = shellWords(word) || parts;
+      require('./commands').run(typed[0] === 'sibootx' ? typed.slice(1) : typed, running).catch(e => say(e.message));
+    } else say('siboot X runs here: quit closes it, log prints its log, refresh refreshes your apps, install IPA installs one.');
   };
   lines.listeners.add(onLine);
   const event = await finished;
   lines.listeners.delete(onLine);
   door.stop();
   server.stop();
+  await app.location.shut();
   await app.dropSession();
   loopback(false);
   held.stop();
@@ -604,4 +642,4 @@ function write(t) {
 }
 
 module.exports = { write, UPDATED, WELCOME, PREFERRED_PORT, USAGE, say, checklist, Running, free, freePort, main, ended, followHere,
-  followThere, loopback, refresh, refreshThere, openJit, update, serve, installArgs, installIpa, shellWords };
+  followThere, typedLines, oneLine, loopback, refresh, refreshThere, openJit, update, serve, installArgs, installIpa, shellWords };

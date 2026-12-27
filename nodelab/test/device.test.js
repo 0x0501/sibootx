@@ -141,3 +141,18 @@ test('knock wants the device answer; sweep finds the service among closed ports'
     assert.deepStrictEqual(shown, shown.slice().sort((a, b) => a - b));
   } finally { net.connect = realConnect; sock.connect = realKnock; device.close(); echo.close(); }
 });
+
+test("Settings' Device IP: another address for the loopback", async () => {
+  const { App, Failure } = require('../src/app'), state = require('../src/state'), session = require('../src/device/session');
+  const netinfo = require('../src/pairing/netinfo'), app = new App();
+  const tunnel = peer => netinfo.isVpn('utun4', { addr: '10.9.0.0', peer });
+  try {
+    assert.strictEqual(session.loopbackIp(), '10.7.0.1');
+    await app.setLoopbackIp(' 10,9,0,1 ');
+    assert.strictEqual(session.loopbackIp(), '10.9.0.1');
+    assert.ok(tunnel('10.9.0.1'));
+    await app.setLoopbackIp('10.7.0.1');
+    assert.deepStrictEqual([state.settings().device_ip, tunnel('10.9.0.1')], ['', false]);
+    for (const wrong of ['10.7.0', '300.1.1.1', 'x']) await assert.rejects(app.setLoopbackIp(wrong), Failure);
+  } finally { state.saveSettings({ device_ip: '' }); }
+});

@@ -20,6 +20,8 @@ const CSMAGIC_BLOBWRAPPER = 0xFADE0B01;
 const SLOT_CODEDIRECTORY = 0, SLOT_INFO = 1, SLOT_REQUIREMENTS = 2, SLOT_RESOURCES = 3, SLOT_ENTITLEMENTS = 5;
 const SLOT_DER_ENTITLEMENTS = 7, SLOT_SIGNATURE = 0x10000;
 const MOST_COMMANDS = 4 << 20;
+const ROOM = 8 << 10;            // read after the load commands: where a signature's goes, and what macho.js adds
+const ZERO_FILL = [0x1, 0xC, 0x12];  // kinds of section that take no room in the file
 
 // `brk #0xf00d` (universal.js) and `brk #0x69` (legacy.js), as little-endian words.
 const JIT_REQUESTS = [[Buffer.from([0xa0, 0x01, 0x3e, 0xd4]), 'universal'], [Buffer.from([0x20, 0x0d, 0x20, 0xd4]), 'legacy']];
@@ -94,12 +96,13 @@ class Thin {
         const seg = { vmsize: le64(head, off + 32), fileoff: le64(head, off + 40), filesize: le64(head, off + 48), cmdOffset: off };
         if (seg.filesize > 0) last = Math.max(last, seg.fileoff);
         const nsects = le32(head, off + 64);
+        const starts = !nsects && seg.filesize ? [seg.fileoff] : [];
         for (let i = 0; i < nsects; i++) {
           const s = off + 72 + i * 80;
           if (s + 80 > off + size) break;
-          const o = le32(head, s + 48);
-          if (o) firstSection = firstSection === null ? o : Math.min(firstSection, o);
+          if (!ZERO_FILL.includes(le32(head, s + 64) & 0xFF)) starts.push(le32(head, s + 48));
         }
+        for (const o of starts) if (o) firstSection = firstSection === null ? o : Math.min(firstSection, o);
         if (name.subarray(0, 7).equals(Buffer.from('__TEXT\0', 'latin1'))) text = seg;
         else if (name.subarray(0, 11).equals(Buffer.from('__LINKEDIT\0', 'latin1'))) linkedit = seg;
       } else if (cmd === LC_CODE_SIGNATURE && size >= 16) {
@@ -203,18 +206,43 @@ async function readExact(f, n) {
   return parts.length === 1 ? parts[0] : Buffer.concat(parts, got);
 }
 
-/** A thin Mach-O's first bytes: a page at least, and its load commands with room for one more, and for `more`
- *  bytes of others. */
-async function readHead(f, length, first = Buffer.alloc(0), more = 0) {
+/** A thin Mach-O's first bytes: a page at least, and its load commands with room for more. */
+async function readHead(f, length, first = Buffer.alloc(0)) {
   let head = Buffer.from(first);
   const want = Math.min(length, PAGE);
   if (head.length < want) head = Buffer.concat([head, await readExact(f, want - head.length)]);
   if (head.length >= 24) {
-    const commands = Math.min(32 + le32(head, 20) + 16 + more, length, MOST_COMMANDS);
+    const commands = Math.min(32 + le32(head, 20) + ROOM, length, MOST_COMMANDS);
     if (head.length < commands) head = Buffer.concat([head, await readExact(f, commands - head.length)]);
   }
   return head;
 }
+
+/** The same first bytes of a thin Mach-O that's whole in memory. */
+function headOf(data) {
+  const n = data.length < 24 ? data.length : Math.max(Math.min(data.length, PAGE), Math.min(32 + le32(data, 20) + ROOM, data.length, MOST_COMMANDS));
+  return Buffer.from(data.subarray(0, n));
+}
+
+/** A Mach-O's first architecture, from `f` at its start: its first bytes, as `readHead` gives them, and its size. */
+async function firstHead(f, length) {
+  let first = await readExact(f, 4);
+  const magic = first.toString('hex');
+  if (magic === 'cafebabe' || magic === 'cafebabf') {
+    const wide = magic === 'cafebabf';
+    const fat = Buffer.concat([first, await readExact(f, 36)]);
+    if (fat.length < 40) throw new SignError('the binary is cut short');
+    const at = wide ? Number(fat.readBigUInt64BE(16)) : fat.readUInt32BE(16);
+    length = wide ? Number(fat.readBigUInt64BE(24)) : fat.readUInt32BE(20);
+    if (at < fat.length) throw new SignError('bad fat header');
+    for (let skipped = fat.length; skipped < at; skipped += 1 << 20) await readExact(f, Math.min(1 << 20, at - skipped));
+    first = await readExact(f, 4);
+  }
+  return [await readHead(f, length, first), length];
+}
+
+/** The first bytes of a Mach-O's first architecture, from a whole file or from the first bytes of a thin one. */
+async function firstSlice(data) { return isThin(data) ? data : (await firstHead(new BytesReader(data), data.length))[0]; }
 
 function be(...values) {
   const b = Buffer.alloc(4 * values.length);
@@ -331,9 +359,11 @@ function cms(cd, identity, sign = true, now = Math.floor(Date.now() / 1000)) {
 /** Signs one architecture in one pass, as its `length` bytes come from `f`
  * (async read(n); `first` already read from it), writing the signed file to
  * `out` (async write(buf)) as it goes; resolves to the signature (SuperBlob).
- * Only the header and the page hashes are kept in memory. */
-async function signThin(f, length, target, identity, out, first = Buffer.alloc(0), now = undefined) {
-  let head = await readHead(f, length, first, target.load ? 1024 : 0);
+ * Only the header and the page hashes are kept in memory. `changed`: its first
+ * bytes with other load commands (macho.js), signed in place of its own. */
+async function signThin(f, length, target, identity, out, first = Buffer.alloc(0), now = undefined, changed = null) {
+  let head = await readHead(f, length, first);
+  if (changed) head = Buffer.concat([changed, head.subarray(changed.length)]);
   if (target.load) head = weakLoad(head, target.load);
   const mach = new Thin(head, length);
   const codeEnd = mach.codeEnd();
@@ -446,5 +476,5 @@ async function signMacho(data, target, identity, now = undefined) {
 }
 
 module.exports = { PAGE_SHIFT, PAGE, LC_SEGMENT_64, LC_CODE_SIGNATURE, LC_UUID, LC_LOAD_WEAK_DYLIB, MH_EXECUTE, SLOT_INFO, SLOT_RESOURCES, JIT_REQUESTS,
-  THIN, SignError, Identity, Target, jitRequests, isThin, isMacho, Thin, weakLoad, machoUuid, readExact, readHead, requirements, plistXml,
+  THIN, SignError, Identity, Target, jitRequests, isThin, isMacho, Thin, weakLoad, machoUuid, readExact, readHead, headOf, firstHead, firstSlice, le32, requirements, plistXml,
   derEntitlements, codeDirectory, superblob, cms, signThin, signMacho, BytesReader };

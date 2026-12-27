@@ -48,7 +48,9 @@ class Info {
   isDir() { return this.filename.endsWith('/'); }
 }
 
+/** `length` bytes at `position` of a file, or of an archive in memory. */
 function readAt(fd, length, position) {
+  if (Buffer.isBuffer(fd)) return fd.subarray(position, position + length);
   const buf = Buffer.allocUnsafe(length);
   let got = 0;
   while (got < length) {
@@ -81,14 +83,15 @@ class EntryStream {
 }
 
 class ZipReader {
+  /** `path`: the archive's, or its bytes (whose entries are read whole: no `open`). */
   constructor(path) {
     this.path = path;
-    this.fd = fs.openSync(path, 'r');
+    this.fd = Buffer.isBuffer(path) ? path : fs.openSync(path, 'r');
     try { this.load(); } catch (e) { this.close(); throw e; }
   }
 
   load() {
-    const size = fs.fstatSync(this.fd).size;
+    const size = Buffer.isBuffer(this.fd) ? this.fd.length : fs.fstatSync(this.fd).size;
     // The end record is in the last 64 KiB + 22 bytes (its comment at most 65535).
     const tailLen = Math.min(size, 65557);
     const tail = readAt(this.fd, tailLen, size - tailLen);
@@ -224,7 +227,7 @@ class ZipReader {
   }
 
   close() {
-    if (this.fd !== null) { try { fs.closeSync(this.fd); } catch (e) { /* closed */ } this.fd = null; }
+    if (this.fd !== null && !Buffer.isBuffer(this.fd)) { try { fs.closeSync(this.fd); } catch (e) { /* closed */ } this.fd = null; }
   }
 }
 

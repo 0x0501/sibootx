@@ -207,3 +207,12 @@ test('Loopback is the backup where Direct Connection is set up: its popup closes
   assert.strictEqual(shown.title, "Couldn't connect to this iPhone");
   assert.ok(shown.message.startsWith(direct.NO_ADDRESS + ' Try the other network first'));
 });
+
+test('who someone is stays out of the log', () => {
+  for (const [text, shown] of [['paired, udid 00008120-000A1B2C3D4E5F60.', 'paired, udid 00008120-…5F60.'],
+    ['signed in as john.doe@example.com.', 'signed in as j***e@example.com.'], ['already j***e@example.com', 'already j***e@example.com'],
+    ['team John Doe (AB12CD34EF)', 'team [name] (AB12CD34EF)'], ['Apple Development: John Doe (XY)', 'Apple Development: [name] (XY)'],
+    ['com.example.app 12345678-1234-1234-1234-123456789012', 'com.example.app 12345678-1234-1234-1234-123456789012']]) {
+    assert.strictEqual(log.scrub(text), shown);
+  }
+});

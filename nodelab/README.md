@@ -1,6 +1,6 @@
 # siboot X for Node.js Lab
 
-siboot X 2.11.2 (`2.11.2-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
+siboot X 2.12.0 (`2.12.0-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
 free on the App Store: siboot X for a-Shell ([`../ashell`](../ashell#readme)) written again in
 JavaScript for Node.js Lab's Node 18, module for module, with the same page (iLoader X's tabs) in
 Node.js Lab's browser. Nothing from npm: one file, `sibootx.js`, and Node's own modules.
@@ -124,6 +124,11 @@ the same from Node.js Lab's terminal.
 | `node sibootx.js openjit lc APP` | Opens an app inside LiveContainer with JIT at once (APP: its identifier, as Tools › JIT › In LiveContainer shows it); a script name after it picks the script. |
 | `node sibootx.js install IPA` | Signs and installs an IPA, by its https link or a file, as the Install tab's Custom with the install options kept; in the running siboot X if there is one, else without the page. |
 | `node sibootx.js install IPA --lc` | Hands the IPA to LiveContainer instead (a link or a file). LiveContainer opens from siboot X's page, so siboot X must be running: open it, then type this in its console. |
+| `node sibootx.js location PLACE` | Sets this iPhone's location: a saved place's name, an address, or coordinates; `location` alone says where it's set, `location reset` gives its own back. With no siboot X running, the command holds it until then. |
+| `node sibootx.js places` | The saved places; `places add NAME PLACE`, `places remove NAME`. |
+| `node sibootx.js route from PLACE to PLACE` | Moves along streets, `walk`, `cycle` or `drive` after it; `route FILE [SPEED]` goes along a GPX, KML, GeoJSON or CSV file, `route stop` stops. |
+| `node sibootx.js pairing save [FOLDER]` | Saves the pairing file; `pairing import FILE` takes one, `pairing apps` puts it into the apps that use it. |
+| `node sibootx.js devmode`, `node sibootx.js loopback` | Shows Developer Mode in Settings; says whether Loopback is on. |
 | `node sibootx.js update` | Puts the published build in place of this one. |
 | `node sibootx.js log` | Prints siboot X's log, to share when something goes wrong. |
 | `node sibootx.js --version` | Its version. |
@@ -137,9 +142,27 @@ As in a-Shell: siboot X's page is served on the iPhone's loopback (127.0.0.1) un
 only with the way to the page, and only for 10 minutes after siboot X starts (or `app.js` is run
 again) and until the page is opened. Port 80 answers only with the way to siboot X's port.
 
-## Sign-in and signing fixes (2.11.2-nodelab.1)
+## Customize, Location, several Apple IDs, crash logs (2.12.0-nodelab.1)
 
+As siboot X 2.12.0 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2120)), written again in JavaScript.
 Tested on Linux only: **not run on an iPhone yet**.
+
+- **Customize** (Install tab, a build › Customize): an app's name, icon, version, tweaks and what it declares, changed
+  before it's signed and kept for its refreshes.
+- **Tools › Location**: this iPhone's location on a map, saved places, and routes along streets or from a file. Keep the
+  Picture in Picture open meanwhile: when iOS stops Node.js Lab, the iPhone goes back to its own location.
+- **Several Apple IDs** (Settings › Apple IDs), each refreshing the apps it signed.
+- **Crash logs** (Settings): those of the apps siboot X installs, read over the tunnel, to look at, save or send with a report.
+- **Sounds** (Settings, off to begin with): played by the page.
+- **Downloads that go on where they stopped**, the new commands above, a log without UDIDs, Apple IDs or names, and
+  **Settings › Backup connection › Device IP**.
+
+A .deb's data comes in gzip, bzip2, xz, lzma or zstd. Node 18 opens gzip alone, so the others are read in plain JavaScript
+([`src/bz2.js`](src/bz2.js), [`src/lzma.js`](src/lzma.js), [`src/zstd.js`](src/zstd.js)): a large one takes a few seconds.
+Tweaks that need it get [ElleKit](../ashell/THIRD_PARTY_NOTICES.md#ellekit); the map, the search and the routes come from
+[public servers](../ashell/THIRD_PARTY_NOTICES.md#the-map-in-tools--location).
+
+### Sign-in and signing fixes
 
 - **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
   as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of

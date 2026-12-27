@@ -221,3 +221,18 @@ test('a free team out of App IDs', opt, async () => {
   assert.strictEqual(install.appIdCost(sh, 'com.x1', team), null);
   assert.strictEqual(install.appIdCost(sh, 'com.example.a', new portal.Team('T', '', '', false)), null);
 });
+
+test('what the Customize page changed is signed; what the app was is remembered', opt, async () => {
+  const customize = require('../src/customize'), path = require('path');
+  const kept = new customize.Kept(path.join(h.scratch('kept'), 'k'));
+  kept.change({ name: 'Mine', bundle_id: 'net.mine', version: '9', version_of: '1.0' });
+  kept.setEntitlements('x.plist', plist.dumps({ 'com.apple.x': 1, 'keychain-access-groups': ['ABCDE12345.a'] }));
+  const src = await h.makeIpa(path.join(h.scratch('in'), 'in.ipa'), APP_WITH_WIDGET);
+  const ctx = new install.Context(new FakePortal(), new portal.Team('TEAM123456', 'Test', '', true), '00008140-TEST', 'Test iPhone', async () => null, () => {}, () => {});
+  const prepared = await install.sign(ctx, new install.Shared(cert, []), src, null, h.record(), null, '', kept);
+  assert.deepStrictEqual([prepared.name, prepared.bundleId, prepared.originalId, prepared.version, prepared.shownVersion],
+    ['Mine', 'net.mine.TEAM123456', 'com.example.emu', '1.0', '9']);
+  const out = h.unzip(prepared.ipa), exe = out['Payload/Emu.app/Emu'].toString('latin1');
+  assert.ok(exe.includes('com.apple.x') && exe.includes('TEAM123456.a'));
+  assert.strictEqual(plist.loads(out['Payload/Emu.app/PlugIns/W.appex/Info.plist']).CFBundleIdentifier, 'net.mine.TEAM123456.Widget');
+});

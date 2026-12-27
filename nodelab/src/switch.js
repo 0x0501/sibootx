@@ -146,6 +146,7 @@ function forgetCurrent() {
   try {
     for (const name of fs.readdirSync(state.home())) if (name.startsWith('anisette-')) fs.unlinkSync(state.path(name));
   } catch (e) { /* none */ }
+  require('./apple/accounts').forgetAll();
   state.removeTree(icons.customDir());
   enterprise.forget();
 }

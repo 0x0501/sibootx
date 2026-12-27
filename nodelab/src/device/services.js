@@ -17,6 +17,7 @@ const INSTALL = ['com.apple.mobile.installation_proxy.shim.remote'];
 const HOUSE_ARREST = ['com.apple.mobile.house_arrest.shim.remote'];
 const MISAGENT = ['com.apple.misagent.shim.remote'];
 const HEARTBEAT = ['com.apple.mobile.heartbeat.shim.remote'];
+const CRASHES = ['com.apple.crashreportcopymobile.shim.remote'];
 const AMFI = ['com.apple.amfi.lockdown.shim.remote'];
 
 class ServiceError extends Error {}
@@ -396,6 +397,20 @@ async function appContainer(session, bundleId, documentsOnly) {
   return new Afc(s);
 }
 
-module.exports = { LOCKDOWN, AFC, INSTALL, HOUSE_ARREST, MISAGENT, HEARTBEAT, AMFI, ServiceError, ServiceConn, using,
+/** The crash reports iOS keeps for Analytics Data that `pick` chooses from their paths: [[path, bytes]], `most` bytes of
+ *  each. Nothing is removed from the iPhone. */
+async function crashReports(session, pick, most) {
+  const afc = new Afc(await ServiceConn.open(session, CRASHES));
+  try {
+    const paths = await afc.readDir('/'), out = [];
+    try { paths.push(...(await afc.readDir('/Retired')).map(n => 'Retired/' + n)); } catch (e) {
+      if (!(e instanceof ServiceError)) throw e;          // nothing retired yet
+    }
+    for (const p of pick(paths)) out.push([p, (await afc.readFile('/' + p, most)).subarray(0, most)]);
+    return out;
+  } finally { afc.close(); }
+}
+
+module.exports = { CRASHES, crashReports, LOCKDOWN, AFC, INSTALL, HOUSE_ARREST, MISAGENT, HEARTBEAT, AMFI, ServiceError, ServiceConn, using,
   heartbeat, developerMode, deviceValues, Afc, clearStaging, InstallUnconfirmed, install, uninstall, installProfile, installProfiles, profiles, removeProfile, installedApps,
   SHOW_DEVELOPER_MODE, TURN_ON_DEVELOPER_MODE, developerModeRequest, appContainer };

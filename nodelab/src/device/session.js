@@ -43,6 +43,10 @@ const { Reassembler, Stack, TcpError } = require('./tcp');
 const { sleep, TimeoutError, pyJson } = require('../util');
 
 const LOOPBACK = '10.7.0.1';
+
+/** Where the loopback finds this iPhone: 10.7.0.1, or Settings' Device IP for a LocalDevVPN whose addresses were
+ *  changed. */
+const loopbackIp = () => state.settings().device_ip || LOOPBACK;
 const PAIRING_PORT = 49152;
 
 // The apps that loop 10.7.0.1 back to this iPhone.
@@ -127,7 +131,7 @@ function lockdownEndpoint() {
   const v = process.env.SIBOOTX_LOCKDOWN || '';
   const at = v.lastIndexOf(':');
   if (at > 0 && /^\d+$/.test(v.slice(at + 1))) return new LockdownAt(v.slice(0, at), parseInt(v.slice(at + 1), 10));
-  return new LockdownAt(LOOPBACK, lockdown.PORT);
+  return new LockdownAt(loopbackIp(), lockdown.PORT);
 }
 
 /** Whether a connection to host:P reaches siboot X's own listener on P: the
@@ -175,8 +179,8 @@ async function vpnUp(tries = 2, quiet = false) {
   for (let at = 0; at < tries; at++) {
     if (at) await sleep(300);
     const wait = at && (netinfo.discoverVpn() || {}).kind === WIREGUARD ? 5.0 : 0.8;
-    if (await module.exports.tcpEcho(LOOPBACK, wait)) return true;
-    if (!quiet) log('device: nothing came back from ' + LOOPBACK);
+    if (await module.exports.tcpEcho(loopbackIp(), wait)) return true;
+    if (!quiet) log('device: nothing came back from ' + loopbackIp());
   }
   return false;
 }
@@ -589,14 +593,14 @@ class Search {
     const known = [saved, PAIRING_PORT].filter(Boolean);
     const answered = port => {
       if (port === PAIRING_PORT && saved) forgetPort('');
-      return [LOOPBACK, port];
+      return [loopbackIp(), port];
     };
     const begun = Date.now();
     let silent, links = null, looked = 0;
     for (let round = 1; ; round++) {
       silent = false;
       for (const port of known) {
-        const k = await module.exports.knock(LOOPBACK, port, 5);
+        const k = await module.exports.knock(loopbackIp(), port, 5);
         if (k === ANSWERED) {
           if (round > 1) log('device: ' + port + ' answers in Airplane Mode after ' + ((Date.now() - begun) / 1000).toFixed(1) + ' s');
           return answered(port);
@@ -620,10 +624,10 @@ class Search {
     if (silent) throw new NoRoute(NO_ROUTE);
     const airplane = links.offline, tried = [...known];
     for (const port of await advertisedPorts()) {
-      if (!tried.includes(port) && await knock(LOOPBACK, port, 5) === ANSWERED) {
+      if (!tried.includes(port) && await knock(loopbackIp(), port, 5) === ANSWERED) {
         log('device: the pairing service answers on ' + port + ' (mDNS)');
         savePort(port, '');
-        return [LOOPBACK, port];
+        return [loopbackIp(), port];
       }
       tried.push(port);
     }
@@ -650,11 +654,11 @@ class Search {
     }
     log('device: searched ' + ports.length + ' ports in ' + Math.round((Date.now() - started) / 1000) + ' s');
     if (found === null) {
-      throw new OpenError(airplane ? REFUSED_IN_AIRPLANE_MODE.replace('%s', LOOPBACK).replace('%d', known[0]) : NOT_FOUND);
+      throw new OpenError(airplane ? REFUSED_IN_AIRPLANE_MODE.replace('%s', loopbackIp()).replace('%d', known[0]) : NOT_FOUND);
     }
     log('device: the pairing service answers on ' + found);
     savePort(found, '');
-    return [LOOPBACK, found];
+    return [loopbackIp(), found];
   }
 
   /** The network now, after `port` didn't answer. On mobile data alone every
@@ -665,7 +669,7 @@ class Search {
     const links = await netinfo.links();
     if (links.mobileOnly) {
       log('device: on mobile data, not Wi-Fi (' + links.summary() + '): not searching the other ports');
-      throw new RefusedOnMobileData(REFUSED_ON_MOBILE_DATA.replace('%s', LOOPBACK).replace('%d', port));
+      throw new RefusedOnMobileData(REFUSED_ON_MOBILE_DATA.replace('%s', loopbackIp()).replace('%d', port));
     }
     return links;
   }
@@ -676,7 +680,7 @@ class Search {
       await sleep(1000);
       if (stop.on) return null;
       for (const port of known) {
-        const k = await module.exports.knock(LOOPBACK, port, 2);
+        const k = await module.exports.knock(loopbackIp(), port, 2);
         if (k === ANSWERED) return port;
         if (k === SILENT) break;
       }
@@ -786,7 +790,7 @@ async function sweep(ports, progress, window = 64, rate = 250, waitSec = 2.0, ho
  *  handshake is returned (null when none does). `silent` gets those that did
  *  not answer, answered[0] turns true when any did. */
 function connects(ports, window, rate, waitSec, silent, answered, done, host = null, stop = null) {
-  host = host || LOOPBACK;
+  host = host || loopbackIp();
   return new Promise(resolve => {
     let next = 0, active = 0, finished = 0, settled = false, knocking = 0;
     const accepted = [];
@@ -1066,7 +1070,7 @@ class Session {
   }
 }
 
-module.exports = { LOOPBACK, PAIRING_PORT, WIREGUARD, LOCALDEVVPN, NO_VPN, NO_ROUTE, WIREGUARD_TAKEN, MOBILE_DATA,
+module.exports = { LOOPBACK, loopbackIp, PAIRING_PORT, WIREGUARD, LOCALDEVVPN, NO_VPN, NO_ROUTE, WIREGUARD_TAKEN, MOBILE_DATA,
   MOBILE_DATA_WIREGUARD, REFUSED_ON_MOBILE_DATA, REFUSED_IN_AIRPLANE_MODE, AIRPLANE_SETTLE, NO_ANSWER, NOT_FOUND, MOVED, SEARCHING, REMOTE_NEEDS_WIFI,
   REMOTE_NOT_FOUND, LOCKDOWN_CLOSED, LOCKDOWN_REFUSED, LockdownClosed, LockdownAt, lockdownEndpoint, remote, remoteName, browse, ownAddresses, txt, Search, OpenError, NoRoute,
   RefusedOnMobileData, Searching, NotPaired, hostUuid, overrideEndpoint, tcpEcho, vpnUp, loopbackKind, notUpWhy, route,

@@ -181,7 +181,8 @@ function remove(id) {
 function forget() { state.removeTree(state.path(DIR)); }
 
 /** install.sign for the enterprise certificate: every bundle with the one profile and its entitlements. */
-async function sign(ent, ipaPath, build, opts, status, progress, ios = '') {
+async function sign(ent, ipaPath, build, opts, status, progress, ios = '', kept = null) {
+  const customize = require('./customize');
   const catalog = require('./catalog');
   const icons = require('./icons');
   const install = require('./install');
@@ -198,8 +199,7 @@ async function sign(ent, ipaPath, build, opts, status, progress, ios = '') {
   }
   if (opts.removeExtensions) log(`install: ${ipa.dropExtensions()} extension files left out`);
   install.applyInfo(ipa, opts, status);
-  const main = ipa.mainApp();
-  install.checkIos(main, ios);
+  let main = ipa.mainApp(), extra;
   if (ipa.watchApps.length) log(`install: ${main.name}'s Apple Watch app left out (${ipa.watchApps.join(', ')})`);
   if (ipa.leftovers) log(`install: ${ipa.leftovers} file(s) macOS added to the IPA left out (__MACOSX, ._ files)`);
   if (opts.icon) {
@@ -209,13 +209,16 @@ async function sign(ent, ipaPath, build, opts, status, progress, ios = '') {
       throw new install.InstallError(`That picture can't be an icon (${e.message}): choose a PNG or JPEG.`);
     }
   }
-  const bundles = ipa.bundles();
+  let bundles = ipa.bundles();
   const special = install.specialOf(main, bundles);
   if (special === install.SIDESTORE && !ent.signsSidestore()) {
     throw new install.InstallError("SideStore can't be signed with this certificate: its profile has no " +
       "SideStore app group, and SideStore won't start without one. Sign it with your Apple ID (Settings).");
   }
   build = build || catalog.recognize(main.id, special === install.SIDESTORE_LC);
+  const original = main;
+  [main, bundles, extra] = await install.customized(ipa, main, bundles, kept, status);
+  install.checkIos(main, ios);
   const prefix = ent.oneApp() ? '' : ent.appId.slice(0, -1); // "prefix." for TEAM.prefix.*
   let mainNew;
   if (opts.appId) {
@@ -228,9 +231,10 @@ async function sign(ent, ipaPath, build, opts, status, progress, ios = '') {
   for (const b of bundles) {
     if (b.kind === bundle.FRAMEWORK) continue;
     const newId = ids[b.dir];
-    const entitlements = { ...ent.entitlements };
+    let entitlements = { ...ent.entitlements };
     entitlements['application-identifier'] = `${ent.team}.${ent.oneApp() ? ent.appId : newId}`;
     entitlements['com.apple.developer.team-identifier'] = ent.team;
+    if (extra) entitlements = customize.mergeEntitlements(entitlements, extra, ent.team);
     planned[b.dir] = new bundle.Signing(newId, ent.profile, entitlements);
   }
   let chain;
@@ -248,7 +252,7 @@ async function sign(ent, ipaPath, build, opts, status, progress, ios = '') {
   const size = await ipa.write(packing);
   log(`install: signed with the enterprise certificate and packed in ${((Date.now() - started) / 1000).toFixed(1)} s (${(size / 1e6).toFixed(1)} MB)`);
   const framework = bundles.find(b => b.kind === bundle.FRAMEWORK && b.id === 'com.SideStore.SideStore');
-  return new install.Prepared({ ipa: out, source: ipaPath, bundleId: mainNew, originalId: main.id, name: main.name, version: main.version,
+  return new install.Prepared({ ipa: out, source: ipaPath, bundleId: mainNew, originalId: original.id, name: main.name, version: original.version, shownVersion: main.version,
     build, expires: ent.until(), certSerial: ent.serial, increasedMemory: ent.entitlements[install.INCREASED_MEMORY_ENTITLEMENT] === true,
     special, info: { ...main.info }, executable: `${main.dir}/${main.executable}`,
     sidestoreExecutable: framework ? `${framework.dir}/${framework.executable}` : null, requests: [...packing.requests], watchApps: [...ipa.watchApps] });

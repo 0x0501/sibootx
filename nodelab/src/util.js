@@ -24,6 +24,10 @@ function withTimeout(p, ms, message) {
     .finally(() => clearTimeout(t));
 }
 
+/** What the code that runs is part of, for what it calls: {cancel: the Event that stops the install or task it's for}
+ *  (app.js; Python's threading.local). */
+const job = new (require('async_hooks').AsyncLocalStorage)();
+
 class TimeoutError extends Error { constructor(m) { super(m); this.name = 'TimeoutError'; } }
 
 /** A value that is set once; `wait(ms)` resolves to true once it is set, false on timeout. */
@@ -91,7 +95,7 @@ class Lock {
 
 function uuid4() { return require('crypto').randomUUID().toUpperCase(); }
 
-module.exports = { crc32, sleep, withTimeout, TimeoutError, Event, Queue, Lock, uuid4 };
+module.exports = { crc32, sleep, withTimeout, TimeoutError, Event, Queue, Lock, uuid4, job };
 
 /** Python's json.dumps(v, separators=(",", ":"), sort_keys=True): keys in
  *  order, non-ASCII as \uXXXX (ensure_ascii). */

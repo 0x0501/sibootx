@@ -42,6 +42,22 @@ function hide(name) {
   if (name.length >= 3 && name !== 'pairing file') hidden.add(name);
 }
 
+/** `a***z@example.com`. */
+function maskAppleId(text) {
+  const at = text.lastIndexOf('@'), local = text.slice(0, at);
+  return `${local.slice(0, 1)}***${local.length > 2 ? local.slice(-1) : ''}@${text.slice(at + 1)}`;
+}
+
+// What nobody debugging needs and a shared log shouldn't carry (iLoader X's LogRedactor): UDIDs, Apple IDs, and the
+// names in a team or a certificate. A UDID keeps its chip's prefix and its last four, so two logs can still be matched
+// to one device; a team its ID, which bundle identifiers carry too.
+const PERSONAL = [
+  [/\b([0-9A-Fa-f]{8}-)[0-9A-Fa-f]{12}([0-9A-Fa-f]{4})\b/g, '$1…$2'],
+  [/(?<![A-Za-z0-9._%+*-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, maskAppleId],
+  [/\b(team:? )[^\n]+ (\([A-Z0-9]{10}\))/g, '$1[name] $2'],
+  [/\b((?:Apple|iPhone|Mac) (?:Develop\w+|Distribution): )[^\n(]+( \()/g, '$1[name]$2'],
+];
+
 /** `text` without what no log line shows. */
 function scrub(text) {
   text = String(text);
@@ -51,6 +67,7 @@ function scrub(text) {
       .replace(/(https?:\/\/[^\s#]+)#[^\s"')]+/g, '$1')
       .replace(/\?[^\s?="']*=[^\s"')]*/g, '');
   }
+  for (const [pattern, put] of PERSONAL) text = text.replace(pattern, put);
   return text;
 }
 
@@ -71,4 +88,4 @@ function line(text) {
 
 function recent() { return recentLines.slice(); }
 
-module.exports = { line, recent, trim, hide, scrub, hidden, KEEP };
+module.exports = { line, recent, trim, hide, scrub, maskAppleId, hidden, KEEP };
