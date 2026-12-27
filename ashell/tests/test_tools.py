@@ -25,7 +25,7 @@ sys.path.insert(0, HERE)
 import helpers  # noqa: E402
 from helpers import identity, macho, make_ipa, scratch  # noqa: E402
 from sibootx import app as app_mod, catalog, courier, expiry, handoff, install, main, state, web  # noqa: E402
-from sibootx.apple import anisette, clientconfig, gsa, portal  # noqa: E402
+from sibootx.apple import accounts, anisette, clientconfig, gsa, portal  # noqa: E402
 from sibootx.device import services  # noqa: E402
 from sibootx.macadi import Adi, AdiError, NOT_PROVISIONED, x86  # noqa: E402
 from sibootx.sign import bundle, codesign  # noqa: E402
@@ -162,7 +162,7 @@ class OnThisIPhone(Patched):
 
     def test_each_engine_keeps_its_own_sign_in(self):
         app = app_mod.App()
-        name = app_mod.SIGN_IN_FILES[0]
+        name = accounts.SIGN_IN[0]
         with open(state.path(name), "w") as f:
             f.write("the servers'")
         read = lambda: state.read_text(name) or None

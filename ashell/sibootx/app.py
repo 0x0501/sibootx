@@ -9,6 +9,7 @@ thread stops at its next step, question or download piece."""
 
 import base64
 import binascii
+import contextlib
 import json
 import os
 import re
@@ -19,7 +20,7 @@ import traceback
 
 from . import VERSION, ashell, catalog, courier, customize, devices, enterprise, expiry, handoff, held, install, lcapps, location, loopback, maps, \
     mobiledata, planner, routes, sources, state, switch
-from .apple import anisette, clientconfig, gsa, portal as portal_mod
+from .apple import accounts, anisette, clientconfig, gsa, portal as portal_mod
 from .device import direct, dvt, jit, lockdown, services, session as session_mod, tcp, tls_psk, xpc
 from .log import line as log
 from .pairing import flow, identity, imported, netinfo
@@ -52,7 +53,6 @@ LOCKDOWN_THIS_IPHONE = ("%s holds only a lockdown record, which works for this i
                         "Tools › Devices.")
 BUSY = "siboot X is busy. Try again when it’s done."
 # The Apple ID's saved sign-in, and what the other anisette engine's is called while it waits.
-SIGN_IN_FILES, AWAY = ("account.plist", "team", "anisette-server"), "anisette-away-"
 PAIRING_NEEDS_WIFI = ("Pairing needs Wi-Fi: siboot X shows itself to Settings over Wi-Fi. Join Wi-Fi and pair once; "
                       "after that, Mobile Data Mode (beta) works on mobile data.")
 # What to try first where Direct Connection is set up and this iPhone doesn't answer.
@@ -283,11 +283,7 @@ def refresh_line(done, again, moved):
 
 def saved_team():
     """The team saved for the signed-in Apple ID: (id, name, free or None)."""
-    lines = [l.strip() for l in state.read_text("team").splitlines()]
-    if not lines or not lines[0]:
-        return None
-    kind = lines[2] if len(lines) > 2 else ""
-    return lines[0], lines[1] if len(lines) > 1 else "", True if kind == "free" else False if kind == "paid" else None
+    return accounts.team_of()
 
 
 def offer(listed, e, ios=""):
@@ -376,6 +372,11 @@ class App:
         self.on_updated = None      # set by main: siboot X starts again into a new build
         self.headless = False       # `sibootx refresh` / `openjit` with no page to answer on (main)
         self.mobile = mobiledata.Mode(self, Cancelled)
+        self.only = ""              # the Apple ID that has to sign now, whatever else is typed (`signed_in_as`)
+        try:
+            accounts.recover()
+        except OSError as e:
+            log("accounts: %s" % e)
         self.i = self._fresh_inner()
         self.customizer = customize.Editor(self)
         self.location = location.Location(self)
@@ -408,7 +409,7 @@ class App:
         }
         i["device"].update(self._device_at_rest())
         i["enterprise"] = [e.json() for e in enterprise.kept()]
-        i["account"] = self._account_at_rest()
+        i["account"], i["accounts"] = self._account_at_rest(), accounts.saved()
         return i
 
     @staticmethod
@@ -474,7 +475,7 @@ class App:
                     {"key": key, "error": listed}
             return {
                 "version": VERSION, "app_name": ashell.app_name(), "boot": boot_id(), "device": dict(i["device"]),
-                "account": dict(i["account"]),
+                "account": dict(i["account"]), "accounts": i["accounts"],
                 "choice": dict(choice, version=choice["version"].json() if choice["version"] else None),
                 "builds": builds, "custom": i["custom"], "customized": self.customizer.changed(),
                 "location": self.location.shown(), "run": i["run"], "task": i["task"],
@@ -1408,20 +1409,32 @@ class App:
                     return self.apple_pair
                 except Exception as e:
                     log("apple: the saved sign-in didn't work (%s); asking for the password" % e)
-            answer = self.ask("signin", "Sign in with your Apple ID", "Your password goes only to Apple and is "
-                              "never saved.", email=saved.email if saved else "")
-            if not isinstance(answer, dict):
-                raise Cancelled("Sign-in cancelled.")
-            email = str(answer.get("email") or "").strip().lower()
-            password = str(answer.get("password") or "")
-            if not email or not password:
-                raise Cancelled("Sign-in cancelled.")
+            return self._sign_in(saved.email if saved else self.only)
 
-            def ask_code(prompt):
-                v = self.ask("code", "Verification code", prompt.message,
-                             ["%s\t%s" % (value, label) for value, label in prompt.options])
-                return v if isinstance(v, str) else None
+    def _sign_in(self, email):
+        """Asks for a password and signs in as whichever Apple ID is typed,
+        which is the one in use from then on (as `only`, where that one has
+        to sign its apps). Another one's sign-in waits in its folder, and is
+        back when this one fails. With `apple_lock`."""
+        answer = self.ask("signin", "Sign in again" if self.only else "Sign in with your Apple ID", "Your password "
+                          "goes only to Apple and is never saved.", email=email, only=bool(self.only))
+        if not isinstance(answer, dict):
+            raise Cancelled("Sign-in cancelled.")
+        email = self.only or str(answer.get("email") or "").strip().lower()
+        password = str(answer.get("password") or "")
+        if not email or not password:
+            raise Cancelled("Sign-in cancelled.")
 
+        def ask_code(prompt):
+            v = self.ask("code", "Verification code", prompt.message,
+                         ["%s\t%s" % (value, label) for value, label in prompt.options])
+            return v if isinstance(v, str) else None
+
+        before = accounts.in_use()
+        other = email != before and (before or accounts.known(email))
+        if other:
+            accounts.change_to(email)
+        try:
             try:
                 gs, account = gsa.login(email, password, ask_code, self.status, sources.client())
             except gsa.Cancelled:
@@ -1431,10 +1444,15 @@ class App:
                 self.typed = (account.email, password)
             except OSError as e:
                 raise Failure("Signed in, but the sign-in couldn't be kept: %s" % e)
-            with self.lock:
-                self.i["account"]["email"] = account.email
-            self.apple_pair = (gs, account)
-            return self.apple_pair
+        except BaseException:
+            if other and before:
+                accounts.change_to(before, park_first=False)
+            raise
+        if other:
+            self._forget_account_view()
+        self._show_account()
+        self.apple_pair = (gs, account)
+        return self.apple_pair
 
     def portal(self, apple):
         return portal_mod.Portal(apple[0], apple[1])
@@ -1459,8 +1477,7 @@ class App:
             state.write_private(state.path("team"), "%s\n%s\n%s" % (team.id, team.name, "free" if team.free else "paid"))
         except OSError:
             pass
-        with self.lock:
-            self.i["account"].update(team=team.id, team_name=team.name, free=team.free)
+        self._show_account()
         return team
 
     def sign_in_handoff(self, apple, team, cert, opens_signed_in=False):
@@ -2207,9 +2224,9 @@ class App:
             raise Failure("siboot X didn't install this app, so it has no IPA to sign it again from." if only else
                           "siboot X hasn't installed an app yet: there's nothing to refresh.")
         session = self.device_for_tool()
-        if enterprise.load() is None:
+        ent = enterprise.load()
+        if ent is None:
             self.mobile.require_internet("refresh")
-        sign, team, ent = self.signer()
         try:
             listed = services.installed_apps(session)
         except Exception as e:
@@ -2217,14 +2234,47 @@ class App:
             listed = []
         on_device = [_text(a, "CFBundleIdentifier") for a in listed]
         entitlements = {_text(a, "CFBundleIdentifier"): a.get("Entitlements") for a in listed}
+        gone = [e for e in entries if on_device and e.bundle_id not in on_device]
+        for entry in gone:
+            log("refresh: %s is gone from the iPhone; forgetting it" % entry.bundle_id)
+            install.save([e for e in install.installed() if e.bundle_id != entry.bundle_id])
+            customize.of_installed(entry.bundle_id).forget()
+        entries = [e for e in entries if e not in gone]
         done, failed, moved, again = [], [], [], []
+        groups = self.by_account(entries)
+        for email, group in groups:
+            try:
+                with self.signed_in_as(email):
+                    self._refresh(session, group, listed, entitlements, done, failed, moved, again)
+            except Cancelled:
+                raise
+            except Exception as e:
+                if len(groups) == 1:
+                    raise
+                failed.append("%s: %s" % (", ".join(x.name for x in group), words(e)))
+        # Read again, so the list shows the new days.
+        try:
+            self.load_apps()
+        except Exception:
+            with self.lock:
+                self.i["apps"] = self.i["profiles"] = None
+        line = refresh_line(done, again, moved)
+        log("refresh: %s (%.1f s)" % (line or "nothing", time.monotonic() - started))
+        if not failed:
+            if ent is not None and not done:
+                return "Every app is signed with the enterprise certificate, until %s." % day(ent.until()) \
+                    if ent.until() else "Every app is signed with the enterprise certificate."
+            return line or "Refreshed nothing."
+        raise Failure("Refreshed %d of %d. %s%s" % (len(done), len(done) + len(failed), " ".join(failed),
+                                                  " " + line if line else ""))
+
+    def _refresh(self, session, entries, listed, entitlements, done, failed, moved, again):
+        """Refreshes `entries`, which one Apple ID signs (or the enterprise
+        certificate); what became of each goes into the lists."""
+        session = self.session or session          # opened again meanwhile
+        sign, team, ent = self.signer()
         todo = []
         for entry in entries:
-            if on_device and entry.bundle_id not in on_device:
-                log("refresh: %s is gone from the iPhone; forgetting it" % entry.bundle_id)
-                install.save([e for e in install.installed() if e.bundle_id != entry.bundle_id])
-                customize.of_installed(entry.bundle_id).forget()
-                continue
             if ent is not None and entry.cert_serial == ent.serial:
                 continue        # signed with it already: nothing to renew before the profile ends
             todo.append(entry)
@@ -2252,7 +2302,7 @@ class App:
                     log("refresh: %s: no quick refresh (%s): signed again" % (e.name, result[1]))
                     slow.append((e, result[2]))
             if done:
-                log("refresh: %d app(s) by new profiles in %.1f s" % (len(done), time.monotonic() - started))
+                log("refresh: %d app(s) by new profiles" % len(done))
         for n, (entry, why) in enumerate(slow):
             self.status("Signing again: %d of %d" % (n + 1, len(slow)) if len(slow) > 1 else
                         "Refreshing %s" % entry.name)
@@ -2288,21 +2338,73 @@ class App:
                 raise
             except Exception as e:
                 failed.append("%s: %s" % (entry.name, e))
-        # Read again, so the list shows the new days.
+
+    # --- Several Apple IDs (iLoader X's Settings › Account) ------------------------------------------
+
+    def by_account(self, entries):
+        """`entries` by the Apple ID that signs them, [(its address, entries)]:
+        the one whose team signed the app, the one in use first; "" for that
+        one, which also signs what no team here signed."""
+        now, teams = accounts.in_use(), {}
+        if enterprise.load() is None:
+            for a in accounts.saved():
+                if a["team"] and (a["team"] not in teams or a["email"] == now):
+                    teams[a["team"]] = "" if a["email"] == now else a["email"]
+        groups = {"": []}
+        for e in entries:
+            groups.setdefault(teams.get(e.team, ""), []).append(e)
+        return [(k, v) for k, v in groups.items() if v] or [("", [])]
+
+    @contextlib.contextmanager
+    def signed_in_as(self, email):
+        """Another saved Apple ID is in use meanwhile ("": the same one)."""
+        now = accounts.in_use()
+        if not email or email == now:
+            yield
+            return
+        log("accounts: the Apple ID whose team signed it goes on with these apps")
+        accounts.go_back(now)
+        self._change_account(email)
+        self.only = email
         try:
-            self.load_apps()
-        except Exception:
-            with self.lock:
-                self.i["apps"] = self.i["profiles"] = None
-        line = refresh_line(done, again, moved)
-        log("refresh: %s (%.1f s)" % (line or "nothing", time.monotonic() - started))
-        if not failed:
-            if ent is not None and not done:
-                return "Every app is signed with the enterprise certificate, until %s." % day(ent.until()) \
-                    if ent.until() else "Every app is signed with the enterprise certificate."
-            return line or "Refreshed nothing."
-        raise Failure("Refreshed %d of %d. %s%s" % (len(done), len(done) + len(failed), " ".join(failed),
-                                                  " " + line if line else ""))
+            yield
+        finally:
+            self.only = ""
+            self._change_account(now)
+            accounts.go_back("")
+
+    def _change_account(self, email, park_first=True):
+        with self.apple_lock:
+            self.apple_pair = None
+            accounts.change_to(email, park_first)
+        self._show_account()
+
+    def _show_account(self):
+        with self.lock:
+            self.i["account"], self.i["accounts"] = self._account_at_rest(), accounts.saved()
+
+    def add_account(self):
+        """Settings › Apple ID › Add an Apple ID. Its team is asked for now: a
+        refresh finds the Apple ID an app was signed with by it."""
+        self.mobile.require_internet("apple")
+        with self.apple_lock:
+            pair = self._sign_in("")
+        self.team(pair)
+        return "Signed in as %s." % pair[1].email
+
+    def use_account(self, email):
+        """Settings › Apple ID: what installs and the tools sign in with."""
+        email = email.strip().lower()
+        if not self.busy_lock.acquire(blocking=False):
+            raise Failure(BUSY)
+        try:
+            if not any(a["email"] == email for a in accounts.saved()):
+                raise Failure("That Apple ID is signed out.")
+            if email != accounts.in_use():
+                self._forget_account_view()
+                self._change_account(email)
+        finally:
+            self.busy_lock.release()
 
     # --- Install to LiveContainer (BariStore's) ------------------------------------------------------
 
@@ -2449,7 +2551,9 @@ class App:
         """Installs the version its source offers over the app, keeping its App
         ID, its data and its options."""
         session = self.device_for_tool()
-        return self._update_one(session, self.signer()[0], bundle_id)
+        entry = [e for e in install.installed() if e.bundle_id == bundle_id]
+        with self.signed_in_as(self.by_account(entry)[0][0]):
+            return self._update_one(session, self.signer()[0], bundle_id)
 
     def update_all(self):
         """Every update in one task: the iPhone, the Apple ID and what Apple
@@ -2458,21 +2562,25 @@ class App:
         if not listed:
             return "No updates."
         session = self.device_for_tool()
-        sign = self.signer()[0]
-        failed = []
-        for n, u in enumerate(listed):
-            with self.lock:
-                if self.i["task"]:
-                    self.i["task"]["title"] = "Updating %d of %d" % (n + 1, len(listed))
-            try:
-                if self.session is not session:         # opened again after a lost answer, or to be
-                    session = self.session or self.device_for_tool()
-                self._update_one(session, sign, u["bundle_id"])
-            except Cancelled:
-                raise
-            except Exception as err:
-                log("update: %s: %s" % (u["name"], err))
-                failed.append("%s: %s" % (u["name"], words(err)))
+        by_id = {e.bundle_id: e for e in install.installed()}
+        failed, n = [], 0
+        for email, group in self.by_account([by_id[u["bundle_id"]] for u in listed if u["bundle_id"] in by_id]):
+            with self.signed_in_as(email):
+                sign = self.signer()[0]
+                for e in group:
+                    n += 1
+                    with self.lock:
+                        if self.i["task"]:
+                            self.i["task"]["title"] = "Updating %d of %d" % (n, len(listed))
+                    try:
+                        if self.session is not session:         # opened again after a lost answer, or to be
+                            session = self.session or self.device_for_tool()
+                        self._update_one(session, sign, e.bundle_id)
+                    except Cancelled:
+                        raise
+                    except Exception as err:
+                        log("update: %s: %s" % (e.name, err))
+                        failed.append("%s: %s" % (e.name, words(err)))
         if failed:
             raise Failure("Updated %d of %d. %s" % (len(listed) - len(failed), len(listed), " ".join(failed)))
         return "%d app%s updated." % (len(listed), "" if len(listed) == 1 else "s")
@@ -2695,6 +2803,10 @@ class App:
             raise Failure("siboot X didn't install this app.")
         if not os.path.isfile(e.ipa):
             raise Failure("siboot X no longer has this app's IPA. The change is kept for its next update.")
+        with self.signed_in_as(self.by_account([e])[0][0]):
+            return self._sign_again(e)
+
+    def _sign_again(self, e):
         session = self.device_for_tool()
         sign, team, ent = self.signer()
         opts = install.Options.of(e.options.json())
@@ -3468,14 +3580,21 @@ class App:
 
     # ------------------------------------------------------------ Settings
 
-    def sign_out(self):
-        self.apple_pair = self.typed = None
-        for f in SIGN_IN_FILES + tuple(AWAY + f for f in SIGN_IN_FILES):
-            try:
-                os.remove(state.path(f))
-            except OSError:
-                pass
-        self._forget_account_view()
+    def sign_out(self, email=""):
+        """Signs `email` out (the one in use when it isn't said). Another one
+        signed in here is in use then."""
+        email = email.strip().lower() or accounts.in_use()
+        if not self.busy_lock.acquire(blocking=False):
+            raise Failure(BUSY)
+        try:
+            with self.apple_lock:
+                if email == accounts.in_use():
+                    self.apple_pair = self.typed = None
+                accounts.forget(email)
+            self._forget_account_view()
+            self._show_account()
+        finally:
+            self.busy_lock.release()
 
     def _forget_account_view(self):
         with self.lock:
@@ -3556,6 +3675,7 @@ class App:
             except OSError:
                 pass
         state.remove_tree(state.path(devices.DIR))
+        accounts.forget_all()
         state.remove_tree(catalog.downloads_dir())
         enterprise.forget()
         from . import icons
@@ -3709,9 +3829,9 @@ class App:
             raise Failure(BUSY)
         try:
             with self.apple_lock:
-                here = anisette.on_device()
+                here, email = anisette.on_device(), accounts.in_use()
                 self.apple_pair = self.typed = None
-                for name in SIGN_IN_FILES:
+                for name in accounts.SIGN_IN:
                     try:
                         os.remove(state.path(name))
                     except OSError:
@@ -3720,8 +3840,10 @@ class App:
                     anisette.forget_identities(here)
                 except OSError as e:
                     raise Failure("The identity couldn't be deleted: %s" % e)
+                accounts.park(email)        # the copy in its folder had both too
                 state.save_settings(dict({"keep_anisette_client": keep}, **({} if keep else {"anisette_client": {}})))
             self._forget_account_view()
+            self._show_account()
         finally:
             self.busy_lock.release()
         log("anisette: %s adi.pb was reset%s" % ("this iPhone's" if here else "the servers'",
@@ -3762,24 +3884,10 @@ class App:
         try:
             with self.apple_lock:
                 self.apple_pair = None
-                for name in SIGN_IN_FILES:
-                    here, away = state.path(name), state.path(AWAY + name)
-                    kept = {}
-                    for path in (here, away):
-                        try:
-                            with open(path, "rb") as f:
-                                kept[path] = f.read()
-                        except OSError:
-                            pass
-                    for path, other in ((here, away), (away, here)):
-                        if other in kept:
-                            state.write_private(path, kept[other])
-                        elif path in kept:
-                            os.remove(path)
+                accounts.swap_engine()
                 anisette.choose(url)
             self._forget_account_view()
-            with self.lock:
-                self.i["account"] = self._account_at_rest()
+            self._show_account()
         finally:
             self.busy_lock.release()
         log("anisette: made %s from now on" % ("on this iPhone" if url == anisette.ON_DEVICE else "by a server"))
@@ -3799,8 +3907,7 @@ class App:
             os.remove(state.path("team"))
         except OSError:
             pass
-        with self.lock:
-            self.i["account"].update(team="", team_name="", free=None)
+        self._show_account()
 
     def forget_direct(self):
         """Tools › Pairing › Remove Lockdown file: Direct Connection has no

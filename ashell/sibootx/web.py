@@ -793,7 +793,12 @@ def action(app, r, web):
             key, index = _s(r, "key"), _index(r, "index") or 0
             return task("install", "Downloading from the source", lambda x: x.source_download(key, index))
         if a == "sign_out":
-            app.sign_out()
+            app.sign_out(_s(r, "email"))
+            return ok
+        if a == "account_add":
+            return task("settings", "Add an Apple ID", lambda x: x.add_account())
+        if a == "account_use":
+            app.use_account(_s(r, "email"))
             return ok
         if a == "forget_team":
             app.forget_team()

@@ -3805,7 +3805,7 @@ function drawSheet() {
     el.classList.add('show');
   }
   const wg = S.loopback.wireguard;
-  const sig = JSON.stringify([S.account, S.anisette, S.anisette_servers, S.anisette_added, ui.anisette && [ui.anisette.http, ui.anisette.busy, ui.anisette.error], ui.sheetRedraw,
+  const sig = JSON.stringify([S.account, S.accounts, S.anisette, S.anisette_servers, S.anisette_added, ui.anisette && [ui.anisette.http, ui.anisette.busy, ui.anisette.error], ui.sheetRedraw,
                              S.device, S.downloads, ui.log, ui.sizes, ui.checking, S.settings, S.direct, (S.devices || {}).target, S.enterprise, ui.switchFiles,
                              taskFor('settings'), taskFor('about'), S.version, busy(),
                              ui.report && [ui.report.kind, ui.report.logs, ui.report.sent], wg && wg.error]);
@@ -3814,6 +3814,33 @@ function drawSheet() {
     patch(el._body, sig, settingsBody);
     flip(at);
   }
+}
+
+/** Settings › Apple ID: the saved ones (apple/accounts.py), a tap on one making it the one in use, as in iLoader X. */
+function accountCard() {
+  const a = S.account, several = S.accounts.length > 1;
+  const signs = x => !x.team ? 'Its team is asked for when it’s used.' :
+    (x.free == null ? '' : x.free ? 'Free · ' : 'Paid · ') + x.team_name + ' (' + x.team + ')';
+  // What the tools listed was the other one's: read again as their pages open.
+  const changed = () => ['tools/certs', 'tools/portal', 'tools/entitlements', 'ids'].forEach(k => { delete ui.loaded[k]; });
+  return card(sectionTitle('person', several ? 'Apple IDs' : 'Apple ID'),
+    several ? [meta('Installs and the tools use the one with the check mark. Refreshing or updating an app uses the one that signed it.'),
+      h('div', {class: 'rows'}, S.accounts.map(x => {
+        const on = x.email === a.email;
+        return h('button', {class: 'row choice' + (on ? ' on' : ''), type: 'button', 'data-k': x.email, 'aria-pressed': String(on),
+                            disabled: busy(), onclick: () => { if (!on) { changed(); act('account_use', {email: x.email}); } }},
+          h('div', {class: 'grow text'}, h('div', {class: 'strong break'}, x.email), h('div', {class: 'meta break'}, signs(x))),
+          on && icon('check', 'accent'));
+      }))]
+    : a.email ? h('div', {class: 'rows'}, kv('Apple ID', a.email), kv('Team', a.team ? a.team_name + ' (' + a.team + ')' : ''),
+                  kv('Type', a.free == null ? '' : a.free ? 'Free' : 'Paid'))
+              : meta('Not signed in.'),
+    h('div', {class: 'btns'},
+      secondary(a.email ? 'Add an Apple ID' : 'Sign in', () => { changed(); act('account_add'); }, {icon: a.email ? 'plus' : null, disabled: busy()}),
+      a.team && secondary('Change team', () => act('forget_team'), {disabled: busy()}),
+      a.email && secondary('Sign out', () => localPopup({title: 'Sign out of ' + a.email + '?', ok: 'Sign out', danger: true,
+        message: 'Installed apps keep working until they expire. Refreshing the ones it signed needs it again.',
+        onok: () => { changed(); act('sign_out', {email: a.email}); }}), {danger: true, disabled: busy()})));
 }
 
 function settingsBody() {
@@ -3860,14 +3887,7 @@ function settingsBody() {
           : (S.anisette || '') === u && icon('check', 'accent'));
   };
   return [
-    card(sectionTitle('person', 'Apple ID'),
-      a.email ? h('div', {class: 'rows'}, kv('Apple ID', a.email), kv('Team', a.team ? a.team_name + ' (' + a.team + ')' : ''),
-                  kv('Type', a.free == null ? '' : a.free ? 'Free' : 'Paid'))
-              : meta('Not signed in.'),
-      a.email && h('div', {class: 'btns'},
-        a.team && secondary('Change team', () => act('forget_team')),
-        secondary('Sign out', () => localPopup({title: 'Sign out?', ok: 'Sign out', danger: true,
-          message: 'Installed apps keep working until they expire.', onok: () => act('sign_out')}), {danger: true}))),
+    accountCard(),
     enterpriseCard(),
     switchCard(),
     onDeviceCard(),
@@ -4260,7 +4280,7 @@ function drawOverlay() {
 function questionPopup(q) {
   const cancel = () => answer(q.id, null);
   if (q.kind === 'signin') {
-    const email = textInput('q-email', {type: 'email', placeholder: 'Apple ID', value: q.email, autocomplete: 'username', inputmode: 'email'});
+    const email = textInput('q-email', {type: 'email', placeholder: 'Apple ID', value: q.email, disabled: !!q.only, autocomplete: 'username', inputmode: 'email'});
     const pass = h('input', {class: 'field input', type: 'password', placeholder: 'Password', autocomplete: 'current-password',
                              'data-key': 'q-pass', enterkeyhint: 'go'});
     const send = () => {
