@@ -54,6 +54,25 @@ _QUERY = re.compile(r"\?[^\s?=\"']*=[^\s\"')]*")
 _USER = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@\"']+@", re.I)
 
 
+
+
+def mask_apple_id(text):
+    """`a***z@example.com`."""
+    local, _, domain = text.rpartition("@")
+    return "%s***%s@%s" % (local[:1], local[-1:] if len(local) > 2 else "", domain)
+
+
+# What nobody debugging needs and a shared log shouldn't carry (iLoader X's LogRedactor): UDIDs, Apple IDs, and the
+# names in a team or a certificate. A UDID keeps its chip's prefix and its last four, so two logs can still be matched
+# to one device; a team its ID, which bundle identifiers carry too.
+_PERSONAL = (
+    (re.compile(r"\b([0-9A-Fa-f]{8}-)[0-9A-Fa-f]{12}([0-9A-Fa-f]{4})\b"), r"\1…\2"),
+    (re.compile(r"(?<![A-Za-z0-9._%+*-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), lambda m: mask_apple_id(m[0])),
+    (re.compile(r"\b(team:? )[^\n]+ (\([A-Z0-9]{10}\))"), r"\1[name] \2"),
+    (re.compile(r"\b((?:Apple|iPhone|Mac) (?:Develop\w+|Distribution): )[^\n(]+( \()"), r"\1[name]\2"),
+)
+
+
 def hide(name):
     """Keeps an imported pairing file's `name` out of every line from now on."""
     name = os.path.basename(name or "").strip()
@@ -67,6 +86,8 @@ def scrub(text):
         text = text.replace(name, PAIRING_FILE)
     if "://" in text or "?" in text:
         text = _QUERY.sub("", _FRAGMENT.sub(r"\1", _USER.sub(r"\1", text)))
+    for pattern, put in _PERSONAL:
+        text = pattern.sub(put, text)
     return text
 
 

@@ -18,7 +18,7 @@ import threading
 import time
 import traceback
 
-from . import VERSION, ashell, catalog, courier, customize, devices, enterprise, expiry, handoff, held, install, lcapps, location, loopback, maps, \
+from . import VERSION, ashell, catalog, courier, customize, devices, enterprise, expiry, handoff, held, http, install, lcapps, location, loopback, maps, \
     mobiledata, planner, routes, sources, state, switch
 from .apple import accounts, anisette, clientconfig, gsa, portal as portal_mod
 from .device import direct, dvt, jit, lockdown, services, session as session_mod, tcp, tls_psk, xpc
@@ -281,6 +281,9 @@ def refresh_line(done, again, moved):
     return " ".join(parts)
 
 
+CUSTOM_PART = "Custom.part"      # an IPA on its way into downloads/Custom.ipa
+
+
 def saved_team():
     """The team saved for the signed-in Apple ID: (id, name, free or None)."""
     return accounts.team_of()
@@ -367,6 +370,7 @@ class App:
         self.answers = {}           # question id -> [Event, answer]
         self.job = 0                # which install or task runs: a cancelled one ends without a word
         self.current = None         # its Cancel (an Event), which its thread also has in `local`
+        self.worker = None          # its thread's id: a Cancel ends the download it reads (http.hang_up)
         self.local = threading.local()
         self.hidden_at = 0.0        # when the page last went hidden (wall time): another app came in front
         self.on_updated = None      # set by main: siboot X starts again into a new build
@@ -622,13 +626,19 @@ class App:
         self.check_cancel()
         self.show(text)
 
+    def downloading(self, what=""):
+        """A `progress` for catalog.fetch: a percentage, or only how much has
+        arrived when the server doesn't say how much there is."""
+        return lambda done, total: self.progress("Downloading %s%s" % (what, catalog.amount(done, total)),
+                                                 done * 100 // total if total else None)
+
     def progress(self, text, pct):
         self.check_cancel()
         with self.lock:
             if self.i["run"]["running"]:
-                self.i["run"].update(status=text, progress=min(int(pct), 100))
+                self.i["run"].update(status=text, progress=None if pct is None else min(int(pct), 100))
             elif self.i["task"] is not None:
-                self.i["task"].update(status=text, progress=min(int(pct), 100))
+                self.i["task"].update(status=text, progress=None if pct is None else min(int(pct), 100))
 
     def _start(self):
         """Takes the busy lock for a new install or task: (its number, its
@@ -637,7 +647,7 @@ class App:
             return None
         with self.lock:
             self.job += 1
-            self.current = threading.Event()
+            self.current, self.worker = threading.Event(), None
             return self.job, self.current
 
     def spawn_task(self, tool, title, job, quiet=False):
@@ -655,7 +665,7 @@ class App:
 
         def run():
             started = time.time()
-            self.local.cancel = cancel
+            self.local.cancel, self.worker = cancel, threading.get_ident()
             mark_task(title, tool)
             mobile = self.mobile.begin(title, quiet)
             try:
@@ -697,6 +707,13 @@ class App:
         except Exception as e:
             return None, words(e)
 
+    def _stop(self):
+        """Tells the install or task under way to stop, and ends the download
+        it's reading."""
+        if self.current is not None:
+            self.current.set()
+            http.hang_up(self.worker)
+
     def cancel_task(self):
         """Stops the tool task that runs (a pairing waiting for Settings, JIT
         serving an app, a download), as Cancel stops an install."""
@@ -705,8 +722,7 @@ class App:
             if t and t["running"]:
                 log("task: cancelled: %s" % t["title"])
                 t.update(running=False, progress=None, error="Cancelled.")
-                if self.current is not None:
-                    self.current.set()
+                self._stop()
             if not self.i["run"]["running"]:
                 self.i["pairing"] = None
         if not self.i["run"]["running"]:
@@ -1601,9 +1617,20 @@ class App:
         threading.Thread(target=load, daemon=True, name="versions").start()
 
     def set_custom(self, path):
-        """Keeps an IPA the page sent (downloads/Custom.ipa) as Custom."""
-        peek = bundle.peek(path)
-        names = bundle.names(path)
+        """Keeps an IPA as Custom. One that just came in (downloads/Custom.part)
+        is read for what it is first, and takes the last import's place only
+        when it's an app: anything else leaves that one where it is."""
+        arrived = os.path.basename(path) == CUSTOM_PART
+        try:
+            peek = bundle.peek(path)
+            names = bundle.names(path)
+        except Exception:
+            if arrived:
+                os.remove(path)
+            raise
+        if arrived:
+            part, path = path, os.path.join(os.path.dirname(path), "Custom.ipa")
+            os.replace(part, path)
         sidestore_inside = any("/Frameworks/SideStoreApp.framework/" in n or "/Frameworks/SideStore.framework/" in n
                                for n in names)
         extensions, removable = bundle.extension_counts(names)
@@ -1622,18 +1649,15 @@ class App:
         self.mobile.require_internet("download")
         d = catalog.downloads_dir()
         os.makedirs(d, exist_ok=True)
-        dest = os.path.join(d, "Custom.ipa")
-        part = os.path.join(d, "Custom.part")
-        _, sha = catalog.fetch(url, part, lambda done, total: self.progress(
-            "Downloading %d of %d MB" % (done // 1000000, total // 1000000), done * 100 // max(total, 1)))
+        part = os.path.join(d, CUSTOM_PART)
+        _, sha = catalog.fetch(url, part, self.downloading())
         if sha256 and sha256.lower() != sha:
             os.remove(part)
             raise Failure("The download doesn't match its source's checksum.")
         if not catalog.is_zip(part):
             os.remove(part)
             raise Failure("That link isn't an IPA.")
-        os.replace(part, dest)
-        return self.set_custom(dest)
+        return self.set_custom(part)
 
     def custom_from_link(self, url):
         if not url.startswith(("https://", "http://")):
@@ -1653,12 +1677,12 @@ class App:
         d = catalog.downloads_dir()
         os.makedirs(d, exist_ok=True)
         dest = os.path.join(d, "Custom.ipa")
-        part = os.path.join(d, "Custom.part")
-        if os.path.abspath(path) != os.path.abspath(dest):
+        part = os.path.join(d, CUSTOM_PART)
+        came = os.path.abspath(path) != os.path.abspath(dest)
+        if came:
             self.status("Copying %s" % os.path.basename(path))
             try:
                 shutil.copyfile(path, part)
-                os.replace(part, dest)
             except OSError as e:
                 try:
                     os.remove(part)
@@ -1666,7 +1690,7 @@ class App:
                     pass
                 raise Failure("siboot X can't copy %s: %s" % (os.path.basename(path), e.strerror or e))
         try:
-            custom = self.set_custom(dest)
+            custom = self.set_custom(part if came else dest)
         except Exception as e:
             raise Failure("%s isn't an IPA siboot X can read: %s" % (os.path.basename(path), words(e)))
         return "%s is ready to install." % (custom["name"] or "The IPA")
@@ -1715,7 +1739,7 @@ class App:
             self.i["task"] = None
 
         def run():
-            self.local.cancel = cancel
+            self.local.cancel, self.worker = cancel, threading.get_ident()
             mark_task(name, "install", c["build"])
             mobile = self.mobile.begin("Install", cancelled="Install cancelled.")
             try:
@@ -1759,8 +1783,7 @@ class App:
                 for s in r["steps"]:
                     if s["state"] in (ACTIVE, WAITING):
                         s["state"] = PENDING
-                if self.current is not None:
-                    self.current.set()
+                self._stop()
             self.i["pairing"] = None
         self._close_questions()
         log("install: cancelled")
@@ -1788,8 +1811,7 @@ class App:
                               % (e, catalog.SHORT[build]))
         dest = catalog.kept_path(build, c["channel"], c["version"].version if c["version"] else None)
         name = catalog.SHORT[build]
-        path = catalog.download(build, c["channel"], release, dest, lambda done, total: self.progress(
-            "Downloading %s · %d of %d MB" % (name, done // 1000000, total // 1000000), done * 100 // max(total, 1)))
+        path = catalog.download(build, c["channel"], release, dest, self.downloading("%s · " % name))
         return path, release
 
     def install_run(self, c, custom):
@@ -2602,8 +2624,7 @@ class App:
         dest = os.path.join(d, "Custom (%s).ipa" % e.original_id.replace("/", "-"))
         part = dest[:-len(".ipa")] + ".part"
         self.status("Downloading %s %s" % (e.name, v["version"]))
-        _, sha = catalog.fetch(v["url"], part, lambda done, total: self.progress(
-            "Downloading %d of %d MB" % (done // 1000000, max(total, done) // 1000000), done * 100 // max(total, 1)))
+        _, sha = catalog.fetch(v["url"], part, self.downloading())
         if v.get("sha256") and v["sha256"].lower() != sha:
             os.remove(part)
             raise Failure("The download of %s doesn't match its source's checksum." % e.name)

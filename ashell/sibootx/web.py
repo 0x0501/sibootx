@@ -338,18 +338,16 @@ class Handler(BaseHTTPRequestHandler):
         if app.busy():
             return {"ok": False, "message": app_mod.BUSY}
         d = catalog.downloads_dir()
-        part, dest = os.path.join(d, "Custom.part"), os.path.join(d, "Custom.ipa")
+        part = os.path.join(d, app_mod.CUSTOM_PART)
         failure = self._received(part)
         if failure is None and not catalog.is_zip(part):
             os.remove(part)
             failure = "That file isn't an IPA."
         if failure:
             return {"ok": False, "message": failure}
-        os.replace(part, dest)
         try:
-            return {"ok": True, "custom": app.set_custom(dest)}
+            return {"ok": True, "custom": app.set_custom(part)}
         except Exception as e:
-            os.remove(dest)
             return {"ok": False, "message": str(e)}
 
     def _tweak(self, app, q):

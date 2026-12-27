@@ -9,6 +9,8 @@
     sibootx install IPA --lc
                            install it into LiveContainer
     sibootx expiry         when the apps expire (--json: as JSON)
+    sibootx location, places, route, pairing, devmode, loopback
+                           what iLoader X's Shortcuts actions do (commands.py)
     sibootx update         update siboot X
     sibootx log            print the log
     sibootx --version
@@ -38,6 +40,7 @@ import time
 from . import VERSION, ashell, held, state
 from .log import line as log
 
+COMMANDS = ("location", "places", "route", "pairing", "devmode", "loopback")       # commands.py
 UPDATED = 75        # main()'s answer when siboot X is to start again into a new build
 
 USAGE = """sibootx          open siboot X
@@ -58,6 +61,32 @@ sibootx install IPA [--lc]
                  LiveContainer
 sibootx expiry [--json]
                  when apps expire
+sibootx location PLACE
+                 set the location:
+                 a saved place, an
+                 address or 45, 9
+sibootx location where it's set
+sibootx location reset
+sibootx places   your saved places
+sibootx places add NAME PLACE
+sibootx places remove NAME
+sibootx route FILE [SPEED]
+                 go along a GPX
+                 file: walk,
+                 cycle, drive or
+                 recorded
+sibootx route from PLACE to PLACE
+                 [walk, cycle or
+                 drive]
+sibootx route to PLACE
+sibootx route stop
+sibootx pairing save [FOLDER]
+sibootx pairing import FILE
+sibootx pairing apps
+                 put it into apps
+sibootx devmode  show Developer
+                 Mode in Settings
+sibootx loopback is it on
 sibootx update   update siboot X
 sibootx log      print the log
 sibootx --version"""
@@ -277,11 +306,19 @@ def leave_group_folder():
 
 def main(argv, restarted=False, kept=None):
     os.makedirs(state.home(), exist_ok=True)
+    try:
+        folder = os.getcwd()        # where it was typed, or where Shortcuts left the files it passes
+    except OSError:
+        folder = state.home()
     leave_group_folder()
     command = argv[0] if argv else None
     if command in ("--version", "-V"):
         say("siboot X %s" % VERSION)
         return 0
+    if command in COMMANDS:
+        from . import commands
+        running = Running.load()
+        return commands.run(argv, running if running and running.answers() else None, folder)
     known = {None: 1, "update": 1, "log": 1, "refresh": 2, "openjit": 4 if argv[1:2] == ["lc"] else 3,
              "install": 3, "expiry": 2}
     if command in ("-h", "--help", "help") or command not in known or len(argv) > known[command] or \
@@ -307,6 +344,8 @@ def main(argv, restarted=False, kept=None):
         return open_jit(argv[1], argv[2] if len(argv) > 2 else None, there)
     if command == "install":
         target, lc = install_args(argv[1:])
+        if not is_link(target):
+            target = os.path.join(folder, os.path.expanduser(target))
         return install_ipa(target, lc, there)
     if command == "update":
         if there:
@@ -766,6 +805,14 @@ def serve(saved, restarted, kept):
                 else:
                     threading.Thread(target=install_ipa, args=(asked[0], asked[1], running), daemon=True,
                                      name="install").start()
+            elif parts[0] in COMMANDS or parts[0] == "sibootx" and parts[1:2] and parts[1] in COMMANDS:
+                from . import commands
+                try:
+                    words_typed = shlex.split(word)
+                except ValueError:
+                    words_typed = parts
+                threading.Thread(target=commands.run, args=(words_typed[words_typed[0] == "sibootx":], running),
+                                 daemon=True, name="command").start()
             else:
                 lines("siboot X runs here: quit closes it, log prints its log, refresh refreshes your apps, "
                       "install IPA installs one.")

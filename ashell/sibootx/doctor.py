@@ -159,10 +159,9 @@ def private_words():
 def redact(text, words):
     """`words` taken out where they stand as words ("Dev" stays in
     "Developer"), and what no log line shows (log.scrub)."""
-    text = scrub(text)
     for w in words:
         text = re.sub(r"(?<!\w)%s(?!\w)" % re.escape(w), "[hidden]", text)
-    return text
+    return scrub(text)
 
 
 def issue(app, kind, title, text, logs, words=None):

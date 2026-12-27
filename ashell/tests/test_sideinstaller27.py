@@ -139,6 +139,16 @@ class Log(unittest.TestCase):
                 ("https://h.example/a.ipa: HTTP 404", "https://h.example/a.ipa: HTTP 404")):
             self.assertEqual(log.scrub(text), shown)
 
+    def test_who_someone_is_stays_out_of_the_log(self):
+        for text, shown in (
+                ("paired, udid 00008120-000A1B2C3D4E5F60.", "paired, udid 00008120-…5F60."),
+                ("signed in as john.doe@example.com.", "signed in as j***e@example.com."),
+                ("already j***e@example.com", "already j***e@example.com"),
+                ("team John Doe (AB12CD34EF)", "team [name] (AB12CD34EF)"),
+                ("Apple Development: John Doe (XY)", "Apple Development: [name] (XY)"),
+                ("com.example.app 12345678-1234-1234-1234-123456789012", "com.example.app 12345678-1234-1234-1234-123456789012")):
+            self.assertEqual(log.scrub(text), shown)
+
     def test_an_imported_files_name_is_left_out(self):
         self.addCleanup(log._hidden.clear)
         log.hide("/x/Jane Appleseed's iPhone.plist")
