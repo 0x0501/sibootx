@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 
-from . import VERSION, ashell, catalog, courier, devices, enterprise, expiry, handoff, held, install, lcapps, loopback, mobiledata, sources, \
+from . import VERSION, ashell, catalog, courier, customize, devices, enterprise, expiry, handoff, held, install, lcapps, loopback, mobiledata, sources, \
     state, \
     switch
 from .apple import anisette, clientconfig, gsa, portal as portal_mod
@@ -377,6 +377,7 @@ class App:
         self.headless = False       # `sibootx refresh` / `openjit` with no page to answer on (main)
         self.mobile = mobiledata.Mode(self, Cancelled)
         self.i = self._fresh_inner()
+        self.customizer = customize.Editor(self)
         try:
             os.remove(install.signed_path())
         except OSError:
@@ -474,7 +475,7 @@ class App:
                 "version": VERSION, "app_name": ashell.app_name(), "boot": boot_id(), "device": dict(i["device"]),
                 "account": dict(i["account"]),
                 "choice": dict(choice, version=choice["version"].json() if choice["version"] else None),
-                "builds": builds, "custom": i["custom"], "run": i["run"], "task": i["task"],
+                "builds": builds, "custom": i["custom"], "customized": self.customizer.changed(), "run": i["run"], "task": i["task"],
                 "question": i["question"], "pairing": i["pairing"], "versions": versions, "apps": i["apps"], "profiles": i["profiles"],
                 "devices": self.devices_view(), "discovered": i["discovered"],
                 "certs": i["certs"], "certs_xcode": i["certs_xcode"], "targets": i["targets"], "app_ids": i["app_ids"], "app_ids_info": i["app_ids_info"], "portal": i["portal"], "jit_apps": i["jit_apps"], "jit_txm": i["jit_txm"],
@@ -1493,15 +1494,15 @@ class App:
         return ""
 
     def signer(self):
-        """How apps are signed now: (sign(ipa, build, opts) -> Prepared, the
+        """How apps are signed now: (sign(ipa, build, opts, kept) -> Prepared, the
         team, the enterprise certificate or None). With an enterprise
         certificate nothing is asked of Apple; else the Apple ID signs in and
         what Apple has for it is read once, for every app the task signs."""
         ent = enterprise.load()
         if ent is not None:
-            def sign(ipa, build, opts):
+            def sign(ipa, build, opts, kept=None):
                 try:
-                    return enterprise.sign(ent, ipa, build, opts, self.status, self.progress, self.ios())
+                    return enterprise.sign(ent, ipa, build, opts, self.status, self.progress, self.ios(), kept)
                 except (install.InstallError, portal_mod.PortalError, bundle.BundleError, p12.P12Error) as e:
                     raise sign_failure(e)
             sign.team, sign.enterprise = ent.team, ent
@@ -1515,9 +1516,9 @@ class App:
             raise sign_failure(e)
         record = flow.load_record()
 
-        def sign(ipa, build, opts):
+        def sign(ipa, build, opts, kept=None):
             try:
-                return install.sign(ctx, sh, ipa, build, record, opts, self.ios())
+                return install.sign(ctx, sh, ipa, build, record, opts, self.ios(), kept)
             except (install.InstallError, portal_mod.PortalError, bundle.BundleError, p12.P12Error) as e:
                 raise sign_failure(e)
         sign.ctx, sign.sh, sign.team, sign.enterprise = ctx, sh, team.id, None
@@ -1949,12 +1950,12 @@ class App:
                         custom["name"], new, left, when), "Install"):
                     raise Cancelled("Install cancelled.")
                 self.set_step("sign", ACTIVE)
-        opts = self.install_options()
+        opts, kept = self.install_options(), self.customizer.kept(build)
 
         def signed(opts):
             try:
-                return enterprise.sign(ent, ipa, known, opts, self.status, self.progress, self.ios()) if ent else \
-                    install.sign(ctx, sh, ipa, known, record, opts, self.ios())
+                return enterprise.sign(ent, ipa, known, opts, self.status, self.progress, self.ios(), kept) if ent else \
+                    install.sign(ctx, sh, ipa, known, record, opts, self.ios(), kept)
             except (install.InstallError, portal_mod.PortalError, bundle.BundleError, p12.P12Error) as e:
                 raise sign_failure(e)
         prepared = signed(opts)
@@ -2007,7 +2008,12 @@ class App:
             ipa=ipa, team=team.id,
             cert_serial=prepared.cert_serial, expires=prepared.expires, installed_at=install.now(),
             source_url=source.get("url", ""), origin=source.get("origin", ""), store_key=source.get("key", ""),
-            options=opts, jit_requests=prepared.requests, jit_read=True, ext_ids=prepared.ext_ids))
+            options=opts, jit_requests=prepared.requests, jit_read=True, ext_ids=prepared.ext_ids,
+            shown_version=prepared.shown_version))
+        try:
+            kept.copy_to(customize.of_installed(prepared.bundle_id))
+        except OSError as e:
+            log("install: what was customized isn't kept for a refresh: %s" % e)
         if opts.increased_memory and not prepared.increased_memory and prepared.build != catalog.MADEIRA and \
                 prepared.special not in install.STORES:
             notes.append(memory_note(prepared))
@@ -2211,6 +2217,7 @@ class App:
             if on_device and entry.bundle_id not in on_device:
                 log("refresh: %s is gone from the iPhone; forgetting it" % entry.bundle_id)
                 install.save([e for e in install.installed() if e.bundle_id != entry.bundle_id])
+                customize.of_installed(entry.bundle_id).forget()
                 continue
             if ent is not None and entry.cert_serial == ent.serial:
                 continue        # signed with it already: nothing to renew before the profile ends
@@ -2255,13 +2262,15 @@ class App:
                     moved.append(entry.name)
                 elif other_team(entry, team):
                     moved.append(entry.name)        # signed with a certificate of another team: the same, back again
-                prepared = sign(entry.ipa, catalog.from_key(entry.build), opts)
+                kept = customize.of_installed(entry.bundle_id)
+                prepared = sign(entry.ipa, catalog.from_key(entry.build), opts, kept)
                 if ent is not None and prepared.bundle_id != entry.bundle_id and entry.name not in moved:
                     moved.append(entry.name)        # the same team's, under another profile's prefix
                 if self.session is not session:         # opened again after a lost answer, or to be
                     session = self.session or self.device_for_tool()
                 prepared, opts = self.install_or_ask(session, prepared, opts, ent,
-                                                     lambda o: sign(entry.ipa, catalog.from_key(entry.build), o))
+                                                     lambda o: sign(entry.ipa, catalog.from_key(entry.build), o,
+                                                                    kept))
                 entry.options = opts
                 resigned(entry, prepared, team)
                 entry.expires = prepared.expires
@@ -2495,9 +2504,10 @@ class App:
         # Over itself: its App ID and data stay (with an enterprise certificate, beside the copy another team signed).
         moved = e.team != sign.team if getattr(sign, "enterprise", None) is not None else other_team(e, sign.team)
         opts.app_id = "" if moved else e.bundle_id
-        prepared = sign(dest, catalog.from_key(e.build), opts)
+        kept = customize.of_installed(e.bundle_id)
+        prepared = sign(dest, catalog.from_key(e.build), opts, kept)
         prepared, opts = self.install_or_ask(session, prepared, opts, getattr(sign, "enterprise", None),
-                                             lambda o: sign(dest, catalog.from_key(e.build), o))
+                                             lambda o: sign(dest, catalog.from_key(e.build), o, kept))
         moved = moved or (getattr(sign, "enterprise", None) is not None and prepared.bundle_id != e.bundle_id)
         e.options = opts
         e.ipa, e.version, e.source_url = dest, prepared.version or v["version"], v["url"]
@@ -2686,9 +2696,10 @@ class App:
         # certificate, an app another team signed is installed anew beside it (BariStore 1.3.3).
         moved = e.team != ent.team if ent is not None else other_team(e, team)
         opts.app_id = "" if moved else e.bundle_id
-        prepared = sign(e.ipa, catalog.from_key(e.build), opts)
+        kept = customize.of_installed(e.bundle_id)
+        prepared = sign(e.ipa, catalog.from_key(e.build), opts, kept)
         prepared, opts = self.install_or_ask(session, prepared, opts, ent,
-                                             lambda o: sign(e.ipa, catalog.from_key(e.build), o))
+                                             lambda o: sign(e.ipa, catalog.from_key(e.build), o, kept))
         moved = moved or (ent is not None and prepared.bundle_id != e.bundle_id)
         e.options = opts
         resigned(e, prepared, sign.team)
@@ -2721,6 +2732,7 @@ class App:
         self.status("Deleting the app")
         services.uninstall(s, bundle_id)
         install.save([e for e in install.installed() if e.bundle_id != bundle_id])
+        customize.of_installed(bundle_id).forget()
         with self.lock:
             self.i["apps"] = self.i["profiles"] = self.i["app_ids"] = None
         return "Deleted."
@@ -4025,6 +4037,7 @@ def forget_missing(entries, on_device):
         for e in entries:
             if e.bundle_id not in on_device:
                 log("apps: %s (%s) is no longer on the iPhone; siboot X forgets it" % (e.name, e.bundle_id))
+                customize.of_installed(e.bundle_id).forget()
         install.save(kept)
     return kept
 
@@ -4049,7 +4062,9 @@ def resigned(entry, prepared, team):
     entry.bundle_id, entry.team = prepared.bundle_id, team
     entry.jit_requests, entry.jit_read = prepared.requests, True
     entry.ext_ids = list(getattr(prepared, "ext_ids", []))
-    entry.path = ""
+    entry.path, entry.shown_version = "", prepared.shown_version
+    if entry.bundle_id != old:
+        customize.of_installed(old).copy_to(customize.of_installed(entry.bundle_id))
     install.save([e for e in install.installed() if e.bundle_id not in (old, entry.bundle_id)] + [entry])
 
 

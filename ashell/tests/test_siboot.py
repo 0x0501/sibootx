@@ -1131,7 +1131,7 @@ class Run(unittest.TestCase):
         cert = portal.DevCert(b"der", None, "SERIAL", "MID")
         patch(install, "shared", lambda ctx: install.Shared(cert, []))
         self.signed = []
-        patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="": self.signed.append((ipa, build)) or install.Prepared(
+        patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="", kept=None: self.signed.append((ipa, build)) or install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.SideStore.SideStore.TEAM123456", original_id="com.SideStore.SideStore",
             name="SideStore", version="0.6.2", build=catalog.SIDESTORE, expires=1900000000, cert_serial="SERIAL",
             info={}, executable="Payload/A.app/A", sidestore_executable=None))
@@ -1235,7 +1235,7 @@ class Run(unittest.TestCase):
         with open(custom, "wb") as f:
             f.write(ipa_bytes("com.example.mine"))
         siboot.set_custom(custom)
-        self.patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="": install.Prepared(
+        self.patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="", kept=None: install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.example.mine.TEAM123456", original_id="com.example.mine", name="A",
             version="1.0", build=None, expires=0, cert_serial="SERIAL", info={}, executable="", sidestore_executable=None))
         siboot.start_install()
@@ -1270,7 +1270,7 @@ class Run(unittest.TestCase):
         self.patch(services, "installed_apps", lambda s: [{"CFBundleIdentifier": "com.corp.one",
                                                            "CFBundleDisplayName": "Old app"}])
         used = []
-        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="": used.append(e.serial) or
+        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="", kept=None: used.append(e.serial) or
                    install.Prepared(ipa=ipa, source=ipa, bundle_id="com.SideStore.SideStore.ENTTEAM123",
                                     original_id="com.SideStore.SideStore",
                                     name="SideStore", version="0.6.2", build=catalog.SIDESTORE, expires=e.until(),
@@ -1378,7 +1378,7 @@ class Tools(unittest.TestCase):
             "A1", "com.example.quick.TEAM123456", "Q", {}, 0))])
         self.signed = []
         self.options = []
-        patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="": self.options.append(
+        patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="", kept=None: self.options.append(
             opts.json() if opts else None) or self.signed.append(ipa) or install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.example.slow.TEAM123456", original_id="com.example.slow", name="Slow",
             version="1", build=None, expires=1900000000, cert_serial="SERIAL", info={}, executable="",
@@ -2507,7 +2507,7 @@ class EnterpriseTools(unittest.TestCase):
 
         self.patch(app_mod.App, "apple", no_apple)
         signed = []
-        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="": signed.append(opts.app_id) or
+        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="", kept=None: signed.append(opts.app_id) or
                    install.Prepared(ipa=ipa, source=ipa, bundle_id=opts.app_id or "com.example.slow.ENTTEAM123",
                                     original_id="com.example.slow",
                                     name="Slow", version="1", build=None, expires=ent.until(), cert_serial=ent.serial,
@@ -2545,7 +2545,7 @@ class EnterpriseTools(unittest.TestCase):
             "application-identifier": "ENTTEAM123.com.corp.*"})))
         self.assertEqual([(e["app_id"], e["in_use"]) for e in siboot.snapshot()["enterprise"]],
                          [("*", False), ("com.corp.*", True)])
-        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="": install.Prepared(
+        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="", kept=None: install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.corp.slow", original_id="com.example.slow", name="Slow", version="1",
             build=None, expires=ent.until(), cert_serial=ent.serial, info={}, executable="", sidestore_executable=None))
         t = self.task(siboot, "apps", lambda a: a.sign_again("com.example.slow.ENTTEAM123"))
@@ -2785,7 +2785,7 @@ class MobileDataMode(unittest.TestCase):
         self.patch(catalog, "latest", lambda build, channel, ios: catalog.Release("0.6.2", "https://x", "v0.6.2"))
         self.patch(catalog, "download", lambda build, channel, release, dest, progress: self.ipa)
         self.patch(install, "shared", lambda ctx: install.Shared(portal.DevCert(b"der", None, "SERIAL", "MID"), []))
-        self.patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="": install.Prepared(
+        self.patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="", kept=None: install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.SideStore.SideStore.TEAM123456", original_id="com.SideStore.SideStore",
             name="SideStore", version="0.6.2", build=catalog.SIDESTORE, expires=1900000000, cert_serial="SERIAL",
             info={}, executable="Payload/A.app/A", sidestore_executable=None))

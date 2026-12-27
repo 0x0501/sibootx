@@ -158,6 +158,7 @@ a { color: var(--accent); text-decoration: none; }
 .section-title .icon { color: var(--accent); }
 .section-toggle { display: flex; align-items: center; justify-content: space-between; background: none; border: 0;
                   padding: 0; width: 100%; text-align: left; }
+.section-toggle .said { margin: 0 8px; }
 .chev { transition: transform .35s var(--ease); }
 [aria-expanded="true"] > .chev { transform: rotate(90deg); }
 
@@ -508,6 +509,7 @@ const ICONS = {
   warn: 'M12 4 2.8 19.5h18.4zM12 10v4.5M12 17v.01',
   seal: 'M12 3l2.2 1.6 2.7-.1.8 2.6 2.2 1.6-.9 2.6.9 2.6-2.2 1.6-.8 2.6-2.7-.1L12 21l-2.2-1.6-2.7.1-.8-2.6-2.2-1.6.9-2.6-.9-2.6 2.2-1.6.8-2.6 2.7.1zM8.6 12l2.4 2.4 4.4-4.5',
   plus: 'M12 5v14M5 12h14',
+  up: 'M12 19V5.5M6.5 11 12 5.5l5.5 5.5',
   out: 'M8 16 16 8M9.5 8H16v6.5',
   lock: 'M6.5 11h11v9h-11zM9 11V8a3 3 0 0 1 6 0v3',
   bolt: 'M13 3 5.5 13.5H11L10 21l7.5-10.5H12z',
@@ -900,7 +902,7 @@ let lost = 0;          // polls in a row siboot X didn't answer
 let quit = false;      // quit from this page
 const ui = {
   route: 'install', settings: false, picker: false, advanced: false,
-  link: '', sourceUrl: '', anisetteUrl: '',
+  link: '', sourceUrl: '', anisetteUrl: '', custom: null, tweak: null, open: {},
   caps: new Set(RECOMMENDED), appId: null, versionsAsked: null,
   log: null, local: null, localId: 0, upload: null, runPopup: false, loaded: {}, importing: false,
 };
@@ -1193,6 +1195,7 @@ function toolShown(tool) {
   if (tool === 'about') return ui.settings || r === 'about';
   if (tool === 'install') return r === 'install' || r.startsWith('tools/sources');
   if (tool === 'apps') return r === 'myapps' || r === 'tools/apps';
+  if (tool === 'customize') return r === 'install/customize';
   return r === 'tools/' + tool;
 }
 
@@ -1212,7 +1215,7 @@ function toast(text, bad) {
 function readHash() {
   let r = decodeURIComponent(location.hash.slice(1)) || 'install';
   if (r === 'certs') r = 'tools/certs';
-  const ok = ['install', 'myapps', 'tools', 'about'].includes(r) || TOOLS.some(t => r === 'tools/' + t.id)
+  const ok = ['install', 'install/customize', 'myapps', 'tools', 'about'].includes(r) || TOOLS.some(t => r === 'tools/' + t.id)
              || r.startsWith('tools/sources/') || r === CLIENT_ROUTE;
   ui.route = ok ? r : 'install';
   ui.picker = false;
@@ -1278,12 +1281,18 @@ function render() {
   if (r === 'install') {
     fill('top', targetSig(), topBar);
     fill('header', J([S.device, S.run.running, (S.devices || {}).target]), installHeader);
-    fill('app', J([S.choice, S.builds, S.custom, S.run.running, taskFor('install'), taskFor('lc'), ui.picker, ui.upload, busy()]), appCard);
+    fill('app', J([S.choice, S.builds, S.custom, S.customized, S.run.running, taskFor('install'), taskFor('lc'), ui.picker, ui.upload, busy()]), appCard);
     fill('req', J([S.direct, S.device.direct, S.device.direct_why, S.device.vpn, S.device.via, S.device.paired, S.self_pair, S.lockdown_works, S.run.running, busy(), ui.importing, (S.devices || {}).target]), requirement);
     fill('surface', J([S.run, S.choice, S.custom, busy(), !!ui.upload, S.builds, ui.runPopup]), surface);
     fill('options', J([ui.options, ui.appIdMode, S.options, S.choice, S.custom, S.app_ids, S.account.team, S.run.running, busy()]), installOptions);
     fill('advanced', J([ui.advanced, S.choice, S.versions, S.builds, S.run.running]), advanced);
     fill('footer', 'footer', () => h('p', {class: 'footer'}, 'by iamgasgass'));
+  } else if (r === 'install/customize') {
+    loadCustom();
+    const c = ui.custom;
+    fill('top', 'back' + targetSig(), () => topBar('Install', 'install'));
+    fill('header', J([c.of, c.n]), customizeHeader);
+    fill('body', J([c.of, c.n, ui.open, ui.tweak, S.run.running, S.customized, taskFor('customize'), S.account.team, S.enterprise, busy()]), customizeBody);
   } else if (r === 'myapps') {
     fill('top', targetSig(), topBar);
     fill('header', J(myApps()), myAppsHeader);
@@ -1515,6 +1524,7 @@ function appCard() {
         onclick: () => { if (i !== at) choose(b.key, ch); },
       }, cap(ch)))));
   }
+  if (b.key !== 'custom') kids.push(customizeRow(b.key, b.short));
   if (taskFor('install')) kids.push(taskBox('install'));
   return card(kids);
 }
@@ -1532,6 +1542,7 @@ function importControl() {
       h('div', {class: 'strong ellipsis'}, c.name + (c.version ? ' ' + c.version : '')),
       h('div', {class: 'meta ellipsis'}, [c.bundle_id, fmtSize(c.size)].filter(Boolean).join(' · ')),
       c.recognized && h('div', {class: 'meta'}, 'Set up as ' + buildOf(c.recognized).name))),
+    c && customizeRow('custom', c.name),
     h('label', {class: 'field pick', 'data-k': 'choose'}, file, icon(c ? 'refresh' : 'file', 'muted'),
       h('span', {class: 'grow'}, up ? 'Sending ' + up.name : c ? 'Choose another IPA' : 'Choose an IPA'),
       up && h('span', {class: 'meta'}, up.pct + '%')),
@@ -1664,6 +1675,287 @@ function advanced() {
     v.list.map((rel, i) => row(rel.url, rel.version, fmtDay(rel.date), !!picked && picked.url === rel.url, () => pick(i, rel)))),
     v.list.length === 0 && meta(S.choice.channel === 'nightly' ? 'Nightly always installs the latest build.' : 'No other versions.')];
   return card(head, body);
+}
+
+// ----------------------------------------------------- Install › Customize
+// What the app picked on the Install tab is changed to before it's signed (customize.py), as on SideInstaller's page. A
+// change is kept as it's made, so a page iOS loads again loses none.
+
+/** Reads what siboot X has of the app picked: again once another is, or its IPA was downloaded. */
+function loadCustom() {
+  const key = S.choice.build, of = JSON.stringify([key, key === 'custom' ? S.custom : [S.choice, S.downloads]]);
+  if (ui.custom && ui.custom.of === of) return;
+  // `n`: how often what's shown changed; `sent`: the change sent last, the only one whose answer is shown.
+  const read = ui.custom = {of, key, data: null, error: '', n: 0, sent: Promise.resolve()};
+  act('customize', {app: key}, true).then(j => {
+    if (j.ok) read.data = j; else read.error = j.message || 'siboot X isn’t answering.';
+    read.n++;
+    render();
+  });
+}
+
+/** Sends a change, after those before it. siboot X answers with all the choices as they are now. */
+function customSend(action, args) {
+  const c = ui.custom;
+  const sent = c.sent = c.sent.then(() => act(action, Object.assign({app: c.key}, args))).then(j => customAnswer(c, sent, j));
+  return sent;
+}
+function customAnswer(c, sent, j) {
+  if (ui.custom === c && !j.ok) ui.custom = null;       // what's shown may not be so: read again
+  else if (c.sent === sent) for (const k of ['choices', 'tweaks', 'icon', 'entitlements']) c.data[k] = j[k];
+  c.n++;
+  render();
+  return j;
+}
+/** A switch or a list: shown as it'll be at once. */
+function customSet(patch) {
+  Object.assign(ui.custom.data.choices, patch);
+  ui.custom.n++;
+  render();
+  return customSend('customize_set', {choices: patch});
+}
+
+/** The app as it'll be. */
+function customizeHeader() {
+  const d = ui.custom.data;
+  if (!d || d.missing) return brand(ART[S.choice.build], 'Customize', null, buildOf(S.choice.build).name);
+  const own = d.contents, now = d.choices;
+  return brand(d.icon || own.icon || 'DownloadsLogo', 'Customize', null, raw((now.name || own.name) + ' ' + (now.version || own.version)));
+}
+
+function customizeBody() {
+  const c = ui.custom, b = buildOf(c.key), d = c.data, off = S.run.running;
+  if (c.error) {
+    return card(h('p', {class: 'error'}, c.error),
+                h('div', {class: 'btns'}, secondary('Try again', () => { ui.custom = null; render(); }, {icon: 'refresh'})));
+  }
+  if (!d) return h('div', {class: 'center'}, spinner(), meta('Reading the app'));
+  if (d.missing && c.key === 'custom') {
+    return card(meta('Choose an IPA first.'), h('div', {class: 'btns'}, secondary('Go to Install', () => go('install'), {icon: 'install'})));
+  }
+  if (d.missing) {
+    return [taskBox('customize'), card(meta('siboot X downloads ' + b.name + ' first, to see what’s in it. The install then uses that copy.'),
+      h('div', {class: 'btns'}, primary('Download ' + b.name, () => act('customize_get', {app: c.key}), {icon: 'install', disabled: busy()})))];
+  }
+  const own = d.contents, now = d.choices, name = now.name || own.name;
+  return [
+    off && card(meta('An install is running. Changes can be made once it ends.')),
+    card(sectionTitle('sliders', 'The app'),
+      h('div', {class: 'btns'},
+        fileButton('Choose an icon', file => readFile(file, data => customIcon('data:' + (file.type || 'image/png') + ';base64,' + data)),
+                   {disabled: off, accept: 'image/*'}),
+        own.icons.length > 0 && secondary('Alternate icons', customAlternates, {disabled: off}),
+        d.icon && secondary('Use its own icon', () => customSend('customize_icon', {pictures: {}}), {disabled: off})),
+      h('div', {class: 'rows'}, customValue('Name', 'name', own.name, '', {autocapitalize: 'words'}),
+        customValue('Identifier', 'bundle_id', own.bundle_id, (S.enterprise || []).some(e => e.in_use)
+          ? 'A new identifier installs a separate copy of the app, with its own data.'
+          : 'Signing adds your team ID to the end' + (S.account.team ? ' (.' + S.account.team + ')' : '') + '. A new identifier ' +
+            'installs a separate copy of the app, with its own data, and takes one of your Apple ID’s App IDs.'),
+        customValue('Version', 'version', own.version, ''))),
+    customTweaks(d, off),
+    customFold('contents', 'apps', 'Frameworks and extensions', amount(own.frameworks.length + own.plugins.length, now.removed.length),
+      () => own.frameworks.length + own.plugins.length ? [
+        own.frameworks.length > 0 && [h('div', {class: 'subhead'}, 'Frameworks'), customKeep('removed', own.frameworks, off)],
+        own.plugins.length > 0 && [h('div', {class: 'subhead'}, 'Extensions'), customKeep('removed', own.plugins, off)],
+        meta('Turn one off to leave it out of the app. Widgets, share sheets and other extensions can go without harm; an app ' +
+             'won’t open without a framework it needs.')] : meta('This app has no frameworks or extensions.')),
+    customFold('dylibs', 'link', 'Libraries it loads', amount(own.dylibs.length, now.removed_dylibs.length), () => [
+      own.dylibs.length > 0 ? customKeep('removed_dylibs', own.dylibs.map(path => ({path})), off) : meta('The app loads nothing of its own.'),
+      own.dylibs.length > 0 && meta('Turn one off and the app stops loading it: that’s how to take out a tweak injected into it. ' +
+                                    'Turning off one the app needs keeps it from opening.'),
+      own.system > 0 && meta(own.system === 1 ? '1 system library isn’t shown.' : own.system + ' system libraries aren’t shown.')]),
+    customFold('entitlements', 'seal', 'Entitlements', now.entitlements ? 'From a file' : 'None', () => [
+      now.entitlements && h('div', {class: 'rows'}, h('div', {class: 'row', 'data-k': 'file'}, h('div', {class: 'grow strong break'}, raw(now.entitlements)),
+        secondary('Remove', () => customSend('customize_entitlements', {name: '', data: ''}), {small: true, danger: true, disabled: off})),
+        d.entitlements.map(([k, v]) => h('div', {class: 'row', 'data-k': k}, h('div', {class: 'grow text'}, h('div', {class: 'break'}, raw(k)),
+          h('div', {class: 'meta break'}, raw(v)))))),
+      h('div', {class: 'btns'}, fileButton(now.entitlements ? 'Choose another file' : 'Choose an entitlements file', customEntitlements, {disabled: off})),
+      meta('They’re signed in on top of the ones your provisioning profile gives, replacing any with the same name. The App ID and ' +
+           'team always come from the profile. One the profile doesn’t allow stops the app installing, and a free Apple ID allows few.')]),
+    customFold('properties', 'gear', 'Properties', '', () => customProperties(own, now, off)),
+    primary('Install ' + name, () => { go('install'); act('install'); }, {icon: 'install', disabled: busy() || !!ui.tweak}),
+    S.customized[c.key] && secondary('Reset', () => localPopup({title: 'Undo every change?', ok: 'Reset', danger: true,
+      message: 'The tweaks and files picked for it go too.', onok: () => customSend('customize_reset')}),
+      {danger: true, disabled: off}),
+  ];
+}
+
+/** "12", or "9 of 12" once some are left out. */
+const amount = (all, without) => without ? all - without + ' of ' + all : String(all);
+
+/** A part of the page that opens with a tap. */
+function customFold(id, ic, title, said, body) {
+  const open = !!ui.open[id];
+  return h('section', {class: 'card', 'data-k': id}, h('button', {class: 'section-toggle', type: 'button', 'aria-expanded': String(open),
+    onclick: () => { ui.open[id] = !open; render(); }}, h('div', {class: 'grow'}, sectionTitle(ic, title)),
+    said && h('span', {class: 'meta said'}, said), icon('chevron', 'chev muted')), open && body());
+}
+
+const customSwitch = (label, on, off, change, note) => toggleRow(label, label, note, on, change, off);
+/** Switches for what's in the app: on keeps a part, off leaves it out. */
+function customKeep(field, list, off) {
+  const without = ui.custom.data.choices[field];
+  return h('div', {class: 'rows'}, list.map(x => customSwitch(x.path.replace(/^(Frameworks|PlugIns|Extensions)\//, ''),
+    !without.includes(x.path), off, on => customSet({[field]: without.filter(p => p !== x.path).concat(on ? [] : [x.path])}), fmtSize(x.size))));
+}
+function customPick(label, field, options, off) {
+  const now = ui.custom.data.choices[field];
+  return h('label', {class: 'row', 'data-k': field}, h('span', {class: 'grow'}, label), h('select', {class: 'pick', disabled: off,
+    'aria-label': label, value: now, onchange: e => { e.target.blur(); customSet({[field]: e.target.value}); }},
+    options.map(([value, text]) => h('option', {value, selected: value === now}, text))));
+}
+
+/** A value of the app's own, which a popup types over. Typed as it was, it's the app's own again. */
+function customValue(label, field, own, message, input) {
+  const now = ui.custom.data.choices[field];
+  const save = async typed => {
+    if (!typed.trim()) { toast('Type something first.', true); return false; }
+    if (field === 'bundle_id' && !/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/.test(typed.trim())) {
+      toast('An identifier has only letters, digits, hyphens and dots.', true);
+      return false;
+    }
+    return (await customSend('customize_set', {choices: {[field]: typed.trim() === own ? '' : typed.trim()}})).ok === true;
+  };
+  return h('button', {class: 'row choice', type: 'button', 'data-k': field, disabled: S.run.running, onclick: () => localPopup({
+    icon: 'sliders', title: label, message, ok: 'Save', check: save,
+    input: Object.assign({type: 'text', value: now || own, placeholder: raw(own) || label, enterkeyhint: 'done'}, input),
+    also: now && ['Use the app’s own: ' + own, () => customSend('customize_set', {choices: {[field]: ''}})]})},
+    h('div', {class: 'grow text'}, h('div', {class: 'meta'}, label), h('div', {class: 'break'}, raw(now || own) || 'Unknown',
+      now && h('span', {class: 'badge'}, 'Changed'))), icon('chevron', 'muted'));
+}
+
+/** A picture, filling a square, as each of the files an icon has. */
+function customIcon(src) {
+  return new Promise(done => {
+    const img = new Image();
+    const refuse = () => { toast('That picture can’t be read.', true); done(); };
+    img.onerror = refuse;
+    img.onload = () => {
+      const w = img.naturalWidth, high = img.naturalHeight, pictures = {};
+      if (!w || !high) return refuse();
+      for (const side of ui.custom.data.icon_sides) {
+        const cv = document.createElement('canvas'), pen = cv.getContext('2d'), fill = Math.max(side / w, side / high);
+        cv.width = cv.height = side;
+        pen.imageSmoothingQuality = 'high';
+        pen.drawImage(img, (side - w * fill) / 2, (side - high * fill) / 2, w * fill, high * fill);
+        pictures[side] = cv.toDataURL('image/png').split(',')[1];
+      }
+      done(customSend('customize_icon', {pictures}));
+    };
+    img.src = src;
+  });
+}
+function customAlternates() {
+  const pick = src => { closeLocal(); customIcon(src); };
+  localPopup({build: () => popup({icon: 'apps', title: 'Alternate icons', body: h('div', {class: 'rows'},
+    ui.custom.data.contents.icons.map(i => h('button', {class: 'row choice', type: 'button', onclick: () => pick(i.icon)},
+      h('img', {class: 'appicon', src: i.icon, alt: ''}), h('span', {class: 'grow break'}, raw(i.name))))),
+    actions: secondary('Cancel', closeLocal)})});
+}
+
+function customTweaks(d, off) {
+  const now = d.choices, up = ui.tweak;
+  const order = (i, to) => { const l = now.tweaks.slice(); l.splice(to, 0, l.splice(i, 1)[0]); return l; };
+  const said = t => t.error ? h('div', {class: 'meta warning'}, t.error) : [
+    h('div', {class: 'meta break'}, 'Loads ' + t.loads.join(', ')),
+    t.libraries > 0 && h('div', {class: 'meta'}, t.libraries === 1 ? 'Brings 1 more library' : 'Brings ' + t.libraries + ' more libraries'),
+    t.substrate && h('div', {class: 'meta'}, 'Hooks with Substrate, so ElleKit is added'),
+    t.missing.length > 0 && h('div', {class: 'meta warning break'},
+      'Needs ' + t.missing.join(', ') + ', which no tweak here adds, so the app may not open.')];
+  return h('section', {class: 'card', 'data-k': 'tweaks'}, sectionTitle('plus', 'Tweaks'),
+    d.tweaks.length > 0 && h('div', {class: 'rows'}, d.tweaks.map((t, i) => h('div', {class: 'row', 'data-k': t.name},
+      h('div', {class: 'grow text'}, h('div', {class: 'strong break'}, raw(t.name)), said(t)),
+      i > 0 && h('button', {class: 'x', type: 'button', disabled: off, 'aria-label': 'Load ' + t.name + ' earlier',
+                            onclick: () => customSet({tweaks: order(i, i - 1)})}, icon('up')),
+      secondary('Remove', () => customSend('customize_set', {choices: {tweaks: now.tweaks.filter(n => n !== t.name)}}),
+                {small: true, danger: true, disabled: off})))),
+    up ? [h('div', {class: 'dotline'}, spinner(), (up.pct < 100 ? 'Sending ' : 'Reading ') + up.name), bar(up.pct)]
+       : h('div', {class: 'btns'}, fileButton('Add a tweak', addTweak, {disabled: off})),
+    d.tweaks.length > 0 && d.contents.plugins.length > 0 && h('div', {class: 'rows', 'data-k': 'into'}, customSwitch('Inject into extensions too',
+      now.into_extensions, off, on => customSet({into_extensions: on}), 'Widgets, share sheets and the app’s other extensions load them as well.')),
+    meta('A .deb, .dylib or zipped .framework. Its libraries are copied into the app, which loads them when it opens. Tweaks that hook ' +
+         'with Substrate get ElleKit added, which can hook only a few functions on an iPhone that isn’t jailbroken.'));
+}
+function addTweak(file) {
+  const c = ui.custom;
+  ui.tweak = {name: file.name, pct: 0};
+  render();
+  sendFile('api/tweak?app=' + encodeURIComponent(c.key) + '&name=' + encodeURIComponent(file.name), file, ui.tweak).then(j => {
+    ui.tweak = null;
+    if (!j.ok) toast(j.message, true);
+    if (j.ok && ui.custom === c) customAnswer(c, c.sent, j); else render();
+    pollSoon();
+  });
+}
+/** Entitlements to sign the app with, as a plist: Xcode's .entitlements, or what another signer exported. */
+function customEntitlements(file) {
+  if (file.size > 1 << 18) return toast(file.name + ' isn’t a list of entitlements.', true);
+  readFile(file, data => customSend('customize_entitlements', {name: file.name, data}));
+}
+
+function customProperties(own, now, off) {
+  const flip = (label, field, note) => customSwitch(label, now[field], off, on => customSet({[field]: on}), note);
+  return [
+    h('div', {class: 'rows'},
+      customPick('Appearance', 'appearance', [['', 'Default'], ['Light', 'Light'], ['Dark', 'Dark']], off),
+      customPick('Minimum iOS', 'minimum_os', [['', 'Default' + (own.minimum_os ? ' (' + own.minimum_os + ')' : '')]].concat(
+        ['18.0', '17.0', '16.0', '15.0', '14.0'].map(v => [v, 'iOS ' + v])), off),
+      customPick('Liquid Glass', 'liquid_glass', [['', 'Default'], ['off', 'Off'], ['on', 'On']], off)),
+    meta('Liquid Glass off keeps the look from before iOS 26. On makes the app report the iOS 26 SDK, so iOS draws it with Liquid ' +
+         'Glass; not every app copes.'),
+    h('div', {class: 'rows'}, flip('Show its files in Files', 'files_access'), flip('Document browser', 'document_browser'),
+      flip('ProMotion (120 Hz)', 'promotion'), flip('Game Mode', 'game_mode'), flip('iPad full screen', 'full_screen'),
+      own.url_schemes && flip('Remove URL schemes', 'no_url_schemes', 'Links meant for the app stop opening it.'),
+      flip('Rename translations too', 'rename_translations',
+           'A new name is written over the app’s translated names as well, which the Home Screen shows first.'))];
+}
+
+/** Leads to what's changed in the app before it's signed, and says what is. */
+const customizeRow = (key, name) => h('div', {class: 'rows', 'data-k': 'customize'},
+  h('button', {class: 'row choice', type: 'button', 'data-k': 'customize', onclick: () => {
+    if (S.choice.build !== key) choose(key, S.choice.channel);
+    go('install/customize');
+  }}, icon('sliders', 'accent'), h('div', {class: 'grow text'}, h('div', null, 'Customize ' + name),
+    h('div', {class: 'meta'}, S.customized[key] ? 'Changed: ' + S.customized[key] : 'Tweaks, frameworks, entitlements and more')),
+    icon('chevron', 'muted')));
+
+const raw = text => text == null || text === '' ? null : String(text);
+
+/** A button that picks a file. */
+function fileButton(label, picked, o = {}) {
+  if (busy() || o.disabled) return button(label, null, Object.assign({}, o, {icon: 'file', disabled: true}));
+  const file = h('input', {type: 'file', accept: o.accept, onchange: e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    if (busy()) toast('siboot X is busy.', true); else picked(f);
+  }});
+  return h('label', {class: 'btn pick ' + (o.primary ? 'primary' : 'secondary') + (o.small ? ' small' : ''), 'data-k': label},
+    file, icon('file'), h('span', null, label));
+}
+function readFile(file, done) {
+  const r = new FileReader();
+  r.onload = () => done(String(r.result).split(',')[1] || '');
+  r.onerror = () => toast('Couldn’t read ' + file.name + '.', true);
+  r.readAsDataURL(file);
+}
+
+function sendFile(url, file, shown) {
+  return new Promise(done => {
+    const x = new XMLHttpRequest();
+    x.open('POST', url);
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.onprogress = e => {
+      if (e.lengthComputable) { shown.pct = Math.min(100, Math.round(e.loaded * 100 / e.total)); render(); }
+    };
+    x.onload = () => {
+      let j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+      done(j || {ok: false, message: 'The upload failed.'});
+    };
+    x.onerror = () => done({ok: false, message: 'The upload stopped.'});
+    x.send(file);
+  });
 }
 
 /** The install options (BariStore's install sheet), for the next install, over Settings › Install options:
@@ -3518,15 +3810,24 @@ function localBuild(l) {
   if (l.build) return l.build();
   let field = null;
   if (l.input) field = h('input', Object.assign({class: 'field input', 'data-key': 'local'}, l.input));
+  let checking = false;
   const ok = async () => {
     const value = field ? field.value : undefined;
-    closeLocal();
+    if (l.check) {              // it stays open until what was typed is right
+      if (checking) return;
+      checking = true;
+      const right = await l.check(value);
+      checking = false;
+      if (!right) return;
+    }
+    if (ui.local === l) closeLocal();
     if (l.onok) await l.onok(value);
   };
   if (field) field.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); });
   return popup({art: l.art, icon: l.art ? null : l.icon || (l.danger ? 'warn' : 'about'), tone: l.danger ? 'negative' : null,
                 title: l.title, body: [l.message && h('p', {class: 'msg'}, l.message), l.extra, field],
-                actions: [button(l.ok || 'OK', ok, {primary: !l.danger, danger: l.danger}), secondary('Cancel', closeLocal)]});
+                actions: [button(l.ok || 'OK', ok, {primary: !l.danger, danger: l.danger}),
+                          l.also && secondary(l.also[0], () => { closeLocal(); l.also[1](); }), secondary('Cancel', closeLocal)]});
 }
 
 function runPopup() {

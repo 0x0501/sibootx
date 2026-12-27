@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import catalog, courier, der, state
+from . import catalog, courier, customize, der, state
 from .apple import portal as portal_mod
 from .device import services
 from .log import line as log
@@ -144,6 +144,24 @@ def apply_info(ipa, opts, status=None):
     except (bundle.BundleError, ValueError, OverflowError) as e:
         raise InstallError("The app's Info.plist can't be changed (%s)." % e)
     log("install: Info.plist: %s" % ("; ".join(changes) or "nothing to change"))
+
+
+def customized(ipa, main, bundles, kept, status):
+    """Changes the app as the Customize page's choices `kept` say, before
+    signing: siboot X's and an enterprise certificate's alike. The app and its
+    bundles as they are now, and the entitlements to sign it with as well (or
+    None)."""
+    if kept is None:
+        return main, bundles, None
+    status("Changing %s" % main.name)
+    try:
+        changes, extra = customize.apply(ipa, kept)
+    except codesign.SignError as e:
+        raise InstallError("%s can't be changed as the Customize page says (%s)." % (main.name, e))
+    if changes:
+        log("install: customized: %s" % "; ".join(changes))
+        main, bundles = ipa.main_app(), ipa.bundles()
+    return main, bundles, extra
 
 
 def runs_on(minimum, ios):
@@ -280,12 +298,13 @@ class Prepared:
     Limit (`memory_refused`, Apple's words when it refused it), `special`
     which AltServer-like setup it got, `requests` the kinds of JIT request
     found in its code (codesign.jit_requests), `watch_apps` the Apple Watch
-    apps signing left out."""
+    apps signing left out; `shown_version` the version it says it is, which
+    the Customize page can change (`version` stays its IPA's)."""
 
     def __init__(self, **kw):
         self.increased_memory, self.special, self.requests = True, None, []
         self.memory_refused = ""
-        self.watch_apps, self.ext_ids, self.extensions = [], [], 0
+        self.watch_apps, self.ext_ids, self.extensions, self.shown_version = [], [], 0, ""
         self.opens_signed_in = self.takes_token = False     # it carries SignInCourier, and takes the token
         self.__dict__.update(kw)
         self.requests = sorted(self.requests)
@@ -386,10 +405,10 @@ def _unix(v):
     return 0
 
 
-def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
+def sign(ctx, sh, ipa_path, build, record, opts=None, ios="", kept=None):
     """Signs the IPA at `ipa_path` for this iPhone, with the user's `opts`
     (Options). `ios`: the iPhone's, which has to be the app's minimum or newer. `record` is the pairing, which AltStore 2.3 takes sealed in its
-    bundle."""
+    bundle; `kept` what else the user changes in the app (customize.Kept)."""
     opts = opts or Options()
     team = ctx.team.id
     ctx.status("Reading the app")
@@ -411,7 +430,6 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
         log("install: %d extension files left out" % ipa.drop_extensions())
     apply_info(ipa, opts, ctx.status)
     main = ipa.main_app()
-    check_ios(main, ios)
     bundles = ipa.bundles()
     if ipa.watch_apps:
         log("install: %s's Apple Watch app left out (%s)" % (main.name, ", ".join(ipa.watch_apps)))
@@ -419,6 +437,10 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
         log("install: %d file(s) macOS added to the IPA left out (__MACOSX, ._ files)" % ipa.leftovers)
     special = special_of(main, bundles)
     build = build or catalog.recognize(main.id, special == SIDESTORE_LC)
+    # What the app is was read before: another identifier doesn't change how it's set up.
+    original = main
+    main, bundles, extra = customized(ipa, main, bundles, kept, ctx.status)
+    check_ios(main, ios)
     madeira = build == catalog.MADEIRA
     if madeira:
         memory = REQUIRED
@@ -532,6 +554,8 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
         if special in (SIDESTORE_LC, LIVECONTAINER):
             entitlements["keychain-access-groups"] = ["%s.com.kdt.livecontainer.shared" % team] + [
                 "%s.com.kdt.livecontainer.shared.%d" % (team, n) for n in range(1, 128)]
+        if extra:
+            entitlements = customize.merge_entitlements(entitlements, extra, team)
         planned[b.dir] = bundle.Signing(ids[b.dir], profile, entitlements)
 
     # What AltServer gives AltStore-family apps.
@@ -599,8 +623,8 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
     log("install: signed and packed in %.1f s (%.1f MB%s)" % (time.monotonic() - started, size / 1e6,
                                                              ", Increased Memory Limit" if increased_memory else ""))
     framework = next((b for b in bundles if b.kind == bundle.FRAMEWORK and b.id == "com.SideStore.SideStore"), None)
-    return Prepared(ipa=out, source=ipa_path, bundle_id=main_new, original_id=main.id, name=main.name,
-                    version=main.version, build=build, expires=expires, cert_serial=cert.serial,
+    return Prepared(ipa=out, source=ipa_path, bundle_id=main_new, original_id=original.id, name=main.name,
+                    version=original.version, shown_version=main.version, build=build, expires=expires, cert_serial=cert.serial,
                     increased_memory=increased_memory, memory_refused=memory_refused, special=special,
                     info=dict(main.info), executable="%s/%s" % (main.dir, main.executable),
                     sidestore_executable="%s/%s" % (framework.dir, framework.executable) if framework else None,
@@ -661,7 +685,7 @@ def install(session, prepared, status):
 # another app), `ipa` the IPA it was signed from, kept for signing it again.
 FIELDS = {"bundle_id": "", "original_id": "", "name": "", "version": "", "build": "", "channel": "", "ipa": "",
           "team": "", "cert_serial": "", "expires": 0, "installed_at": 0, "source_url": "", "origin": "",
-          "store_key": "", "path": ""}
+          "store_key": "", "path": "", "shown_version": ""}
 
 
 class Installed:
@@ -739,7 +763,7 @@ def replaced(entry, app):
     if not entry.path or not isinstance(at, str) or not at or at == entry.path:
         return False
     log("refresh: %s: its folder on the iPhone changed: another tool installed it again" % entry.name)
-    return os.path.isfile(entry.ipa) and app.get("CFBundleShortVersionString") == entry.version
+    return os.path.isfile(entry.ipa) and app.get("CFBundleShortVersionString") == (entry.shown_version or entry.version)
 
 
 def note_places(apps):

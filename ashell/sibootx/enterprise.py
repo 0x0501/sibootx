@@ -228,7 +228,7 @@ def forget():
     state.remove_tree(state.path(DIR))
 
 
-def sign(ent, ipa_path, build, opts, status, progress, ios=""):
+def sign(ent, ipa_path, build, opts, status, progress, ios="", kept=None):
     """install.sign for the enterprise certificate: the same reading and
     signing, every bundle with the one profile and its entitlements. A
     profile for `TEAM.*` takes siboot X's usual identifiers (the original with
@@ -237,8 +237,9 @@ def sign(ent, ipa_path, build, opts, status, progress, ios=""):
     ID's application-identifier, each app under an identifier of its own, as
     Feather and zsign sign (BariStore 1.3.3: 1.3.2 gave every app the App
     ID, so each install replaced the last). `opts.app_id` (typed, or an app's own when it's signed again over
-    itself, its data kept) is used as it is when the profile covers it."""
-    from . import catalog, icons, install
+    itself, its data kept) is used as it is when the profile covers it.
+    `kept`: the Customize page's choices for the app."""
+    from . import catalog, customize, icons, install
     if 0 < ent.until() < time.time():
         raise install.InstallError("The certificate or its profile has expired: use another in Settings, or your Apple ID.")
     status("Reading the app")
@@ -259,7 +260,6 @@ def sign(ent, ipa_path, build, opts, status, progress, ios=""):
         log("install: %d extension files left out" % ipa.drop_extensions())
     install.apply_info(ipa, opts, status)
     main = ipa.main_app()
-    install.check_ios(main, ios)
     if ipa.watch_apps:
         log("install: %s's Apple Watch app left out (%s)" % (main.name, ", ".join(ipa.watch_apps)))
     if ipa.leftovers:
@@ -278,6 +278,9 @@ def sign(ent, ipa_path, build, opts, status, progress, ios=""):
         raise install.InstallError("SideStore can't be signed with this certificate: its profile has no "
                                    "SideStore app group, and SideStore won't start without one. Sign it with your Apple ID (Settings).")
     build = build or catalog.recognize(main.id, special == install.SIDESTORE_LC)
+    original = main
+    main, bundles, extra = install.customized(ipa, main, bundles, kept, status)
+    install.check_ios(main, ios)
     prefix = "" if ent.one_app() else ent.app_id[:-1]       # "prefix." for TEAM.prefix.*
     if opts.app_id:
         install.custom_identifier(opts.app_id, ent.team)        # reads as an identifier
@@ -294,6 +297,8 @@ def sign(ent, ipa_path, build, opts, status, progress, ios=""):
         entitlements = dict(ent.entitlements)
         entitlements["application-identifier"] = "%s.%s" % (ent.team, ent.app_id if ent.one_app() else new_id)
         entitlements["com.apple.developer.team-identifier"] = ent.team
+        if extra:
+            entitlements = customize.merge_entitlements(entitlements, extra, ent.team)
         planned[b.dir] = bundle.Signing(new_id, ent.profile, entitlements)
     try:
         chain = install.chain(ent.cert_der)
@@ -310,8 +315,8 @@ def sign(ent, ipa_path, build, opts, status, progress, ios=""):
     log("install: signed with the enterprise certificate and packed in %.1f s (%.1f MB)"
         % (time.monotonic() - started, size / 1e6))
     framework = next((b for b in bundles if b.kind == bundle.FRAMEWORK and b.id == "com.SideStore.SideStore"), None)
-    return install.Prepared(ipa=out, source=ipa_path, bundle_id=main_new, original_id=main.id, name=main.name,
-                            version=main.version, build=build, expires=ent.until(), cert_serial=ent.serial,
+    return install.Prepared(ipa=out, source=ipa_path, bundle_id=main_new, original_id=original.id, name=main.name,
+                            version=original.version, shown_version=main.version, build=build, expires=ent.until(), cert_serial=ent.serial,
                             increased_memory=ent.entitlements.get(install.INCREASED_MEMORY_ENTITLEMENT) is True,
                             special=special, info=dict(main.info), executable="%s/%s" % (main.dir, main.executable),
                             sidestore_executable="%s/%s" % (framework.dir, framework.executable) if framework else None,

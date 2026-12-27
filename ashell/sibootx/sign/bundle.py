@@ -13,7 +13,7 @@ import struct
 import zipfile
 import zlib
 
-from . import codesign
+from . import codesign, macho
 from ..log import line as log
 from .zipwriter import ZipWriter
 
@@ -27,13 +27,16 @@ class Entry:
     first bytes of a thin Mach-O); `raw`: its ZipInfo in the original while
     unchanged (copied over as it was); `digests`: (SHA-1, SHA-256) once
     known; `streamed`: a thin Mach-O's size, signed straight from the
-    archive; `written`: in the signed IPA already, with `signature`."""
+    archive; `edited`: its load commands were changed in `data`
+    (`Ipa.change_binary`); `written`: in the signed IPA already, with
+    `signature`."""
 
-    __slots__ = ("data", "mode", "symlink", "raw", "_digests", "streamed", "written", "signature")
+    __slots__ = ("data", "mode", "symlink", "raw", "_digests", "streamed", "edited", "written", "signature")
 
     def __init__(self, data, mode, symlink=False, raw=None, digests=None, streamed=None):
         self.data, self.mode, self.symlink, self.raw = data, mode, symlink, raw
-        self._digests, self.streamed, self.written, self.signature = digests, streamed, False, b""
+        self._digests, self.streamed, self.edited = digests, streamed, False
+        self.written, self.signature = False, b""
 
     def digests(self):
         if self._digests is None:
@@ -164,15 +167,18 @@ def extension_counts(file_names):
     return len(dirs) - 1, removable
 
 
-def _main_info_name(file_names):
+def main_info_name(file_names):
     return next((n for n in file_names if n.startswith("Payload/") and n.endswith(".app/Info.plist")
                  and n.count("/") == 2), None)
 
 
 class Peek:
-    def __init__(self, name, id, version, extensions, removable):
+    """`minimum_os`: the first iOS the app says it runs on ("" when it doesn't)."""
+
+    def __init__(self, name, id, version, extensions, removable, minimum_os=""):
         self.name, self.id, self.version = name, id, version
         self.extensions, self.removable = extensions, removable
+        self.minimum_os = minimum_os
 
 
 def peek(path):
@@ -180,7 +186,7 @@ def peek(path):
     with archive(path) as z:
         file_names = z.namelist()
         extensions, removable = extension_counts(file_names)
-        name = _main_info_name(file_names)
+        name = main_info_name(file_names)
         if name is None:
             raise BundleError("This IPA has no app in Payload/.")
         info = _plist(z.read(name))
@@ -190,7 +196,8 @@ def peek(path):
     if not text("CFBundleIdentifier"):
         raise BundleError("The app has no bundle identifier.")
     shown = text("CFBundleDisplayName") or text("CFBundleName") or text("CFBundleExecutable")
-    return Peek(shown, text("CFBundleIdentifier"), text("CFBundleShortVersionString"), extensions, removable)
+    return Peek(shown, text("CFBundleIdentifier"), text("CFBundleShortVersionString"), extensions, removable,
+                text("MinimumOSVersion"))
 
 
 def jit_requests(path):
@@ -200,7 +207,7 @@ def jit_requests(path):
     executable's first slice."""
     found = set()
     with archive(path) as z:
-        info_name = _main_info_name(z.namelist())
+        info_name = main_info_name(z.namelist())
         if info_name is None:
             raise BundleError("This IPA has no app in Payload/.")
         info = _plist(z.read(info_name)) or {}
@@ -249,7 +256,7 @@ def icon(path):
     Icon…. Apps whose icon is only in Assets.car have none here."""
     with archive(path) as z:
         infos = z.infolist()
-        info_name = _main_info_name([i.filename for i in infos])
+        info_name = main_info_name([i.filename for i in infos])
         if info_name is None:
             raise BundleError("This IPA has no app in Payload/.")
         d = info_name[:-len("Info.plist")]
@@ -482,6 +489,37 @@ class Ipa:
             e.digests()
         self.files[path] = e
 
+    def read(self, path):
+        """A file's bytes, whichever it is: one that was only hashed is read
+        from the archive again."""
+        e = self.files[path]
+        if e.raw is None or (e.streamed is None and e._digests is None):
+            return e.data
+        with archive(self.path) as z:
+            return z.read(e.raw)
+
+    def remove(self, path):
+        """Leaves out the file at `path`, or a folder with all in it; whether
+        there was one."""
+        gone = [p for p in self.files if p == path or p.startswith(path + "/")]
+        for p in gone:
+            del self.files[p]
+        if gone:
+            self.order = [p for p in self.order if p in self.files]
+        return bool(gone)
+
+    def change_binary(self, path, **changes):
+        """Changes the load commands of the Mach-O at `path` (macho.changed).
+        One that's streamed is signed with its first bytes changed, so it
+        still needn't be whole in memory."""
+        e, name = self.files[path], path.rsplit("/", 1)[-1]
+        if e.streamed is not None:
+            data = macho.changed(e.data, e.streamed, name, **changes)
+        else:
+            data = macho.changed_file(e.data, name, **changes)
+        if data != e.data:
+            e.data, e.edited, e._digests = data, True, None
+
     def write_info(self, d, info):
         path = d + "/Info.plist"
         old = self.files.get(path)
@@ -529,7 +567,9 @@ class Ipa:
         entry = self.files[path]
         stream = archive(self.path).open(entry.raw) if entry.raw is not None else io.BytesIO(entry.data)
         with stream as f:
-            head = codesign.read_head(f, entry.streamed or len(entry.data), more=1024)
+            head = codesign.read_head(f, entry.streamed or len(entry.data))
+            if entry.edited:
+                head = entry.data + head[len(entry.data):]
             try:
                 codesign.weak_load(head, library)
                 room = True
@@ -559,7 +599,8 @@ class Ipa:
         with packing.reader.open(entry.raw) as f:
             out = packing.zip.start(path, entry.mode)
             to = _Sealing(out, sealed)
-            signature = codesign.sign_thin(f, entry.streamed, target, identity, to)
+            signature = codesign.sign_thin(f, entry.streamed, target, identity, to,
+                                           changed=entry.data if entry.edited else None)
             out.close()
             # What is left (an old signature) is read too: the archive's
             # checksum is checked at its end.

@@ -131,6 +131,9 @@ h1{font-size:22px}a{color:#2669ed}</style></head><body><h1>siboot X has SideStor
 <p><a href="/%s/#certs">Open siboot X here</a></p></body></html>"""
 
 
+ACTION_MOST = 8 << 20       # an action's bytes: Customize sends an icon at every size it has
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"       # every answer closes its connection
     timeout = HEAD_WAIT
@@ -282,10 +285,12 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin is not None and origin not in ["http://" + h for h in self._ours()]:
             return self._send(403)
-        route, _ = r
+        route, query = r
         app = self.server.web.app
         if route == "/api/upload":
             return self._json(self._upload(app))
+        if route == "/api/tweak":
+            return self._json(self._tweak(app, dict(urllib.parse.parse_qsl(query))))
         if route == "/api/hidden":
             # The page went hidden (a beacon): another app came in front (ashell.open_url).
             self._body(1 << 10)
@@ -305,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/use":
             self._body(1 << 10)
             return self._json({})
-        body = self._body(1 << 20)
+        body = self._body(ACTION_MOST)
         if body is None:
             return
         if route == "/api/action" and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() == \
@@ -320,17 +325,48 @@ class Handler(BaseHTTPRequestHandler):
     def _upload(self, app):
         """An IPA picked from Files: written to downloads/Custom.ipa a few MB
         at a time (never all in memory), then read for what it is."""
+        if app.busy():
+            return {"ok": False, "message": app_mod.BUSY}
+        d = catalog.downloads_dir()
+        part, dest = os.path.join(d, "Custom.part"), os.path.join(d, "Custom.ipa")
+        failure = self._received(part)
+        if failure is None and not catalog.is_zip(part):
+            os.remove(part)
+            failure = "That file isn't an IPA."
+        if failure:
+            return {"ok": False, "message": failure}
+        os.replace(part, dest)
+        try:
+            return {"ok": True, "custom": app.set_custom(dest)}
+        except Exception as e:
+            os.remove(dest)
+            return {"ok": False, "message": str(e)}
+
+    def _tweak(self, app, q):
+        """A tweak picked on the Customize page, for the app `q` names."""
+        part = state.path("tweak.part")
+        failure = self._received(part)
+        if failure:
+            return {"ok": False, "message": failure}
+        try:
+            return dict(app.customizer.add_tweak(app_key(q), q.get("name", ""), part), ok=True)
+        except Exception as e:
+            log("customize: %s: %s" % (q.get("name"), e))
+            return {"ok": False, "message": app_mod.words(e)}
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+
+    def _received(self, part):
+        """Writes the file sent to `part` a few MB at a time (never all in
+        memory); why it couldn't, with nothing left of it, or None."""
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = 0
         if n <= 0:
-            return {"ok": False, "message": "The file is empty."}
-        if app.busy():
-            return {"ok": False, "message": app_mod.BUSY}
-        d = catalog.downloads_dir()
-        os.makedirs(d, exist_ok=True)
-        part, dest = os.path.join(d, "Custom.part"), os.path.join(d, "Custom.ipa")
+            return "The file is empty."
+        os.makedirs(os.path.dirname(part), exist_ok=True)
         self.connection.settimeout(BODY_WAIT)
         received, failure = 0, None
         with open(part, "wb") as f:
@@ -348,17 +384,9 @@ class Handler(BaseHTTPRequestHandler):
                     failure = "Couldn't save the file (is the iPhone full?)."
                     break
                 received += len(piece)
-        if failure is None and not catalog.is_zip(part):
-            failure = "That file isn't an IPA."
         if failure:
             os.remove(part)
-            return {"ok": False, "message": failure}
-        os.replace(part, dest)
-        try:
-            return {"ok": True, "custom": app.set_custom(dest)}
-        except Exception as e:
-            os.remove(dest)
-            return {"ok": False, "message": str(e)}
+        return failure
 
 
 class Share:
@@ -475,6 +503,16 @@ def _s(r, k):
     return v if isinstance(v, str) else ""
 
 
+def _dict(r, k):
+    v = r.get(k)
+    return v if isinstance(v, dict) else {}
+
+
+def app_key(r):
+    """The app a page of Customize is for: "custom", or one of iLoader X's builds."""
+    return catalog.from_key(_s(r, "app")) or catalog.CUSTOM
+
+
 def _index(r, k):
     v = r.get(k)
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
@@ -558,6 +596,19 @@ def action(app, r, web):
         if a == "answer":
             value = r.get("value")
             return {"ok": app.answer(_index(r, "id") or 0, value)}
+        if a == "customize":
+            return dict(app.customizer.open(app_key(r)), ok=True)
+        if a == "customize_get":
+            key = app_key(r)
+            return task("customize", "Downloading %s" % catalog.SHORT[key], lambda x: x.customizer.fetch(key))
+        if a == "customize_set":
+            return dict(app.customizer.set(app_key(r), _dict(r, "choices")), ok=True)
+        if a == "customize_icon":
+            return dict(app.customizer.set_icon(app_key(r), _dict(r, "pictures")), ok=True)
+        if a == "customize_entitlements":
+            return dict(app.customizer.set_entitlements(app_key(r), _s(r, "name"), _s(r, "data")), ok=True)
+        if a == "customize_reset":
+            return dict(app.customizer.reset(app_key(r)), ok=True)
         if a == "custom_link":
             url = _s(r, "url").strip()
             return task("install", "Downloading the IPA", lambda x: x.custom_from_link(url))
