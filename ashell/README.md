@@ -97,6 +97,11 @@ Ctrl-C.
 | `sibootx openjit lc APP` | Opens an app inside LiveContainer with JIT at once (APP: its identifier, as Tools › JIT › In LiveContainer shows it); a script name after it picks the script. |
 | `sibootx install IPA` | Signs and installs an IPA, by its https link or a file, as the Install tab's Custom with the install options kept; through the running siboot X when there is one, else in this window without the page ([more](#whats-new-in-2100)). |
 | `sibootx install IPA --lc` | Hands the IPA to LiveContainer instead: a link LiveContainer downloads itself; a file needs siboot X running (type `sibootx` first, then this in another window). |
+| `sibootx location PLACE` | Sets this iPhone's location: a saved place's name, an address, or coordinates; `sibootx location` says where it's set, `sibootx location reset` gives its own back. With no siboot X running, the command holds it until then. |
+| `sibootx places` | The saved places; `places add NAME PLACE`, `places remove NAME`. |
+| `sibootx route from PLACE to PLACE` | Moves along streets, `walk`, `cycle` or `drive` after it; `route FILE [SPEED]` goes along a GPX, KML, GeoJSON or CSV file, `route stop` stops. |
+| `sibootx pairing save [FOLDER]` | Saves the pairing file; `pairing import FILE` takes one, `pairing apps` puts it into the apps that use it. |
+| `sibootx devmode`, `sibootx loopback` | Shows Developer Mode in Settings; says whether Loopback is on. |
 | `sibootx log` | Prints siboot X's log, to share when something goes wrong. |
 | `sibootx --version` | Its version. |
 
@@ -276,6 +281,39 @@ uses, and LiveContainer2/3 copies from it).
 - An answer goes to the question that asked for it and no further: the password
   is never sent back to the page, and the log never holds an email, a password,
   a code or the page's key.
+
+## What's new in 2.12.0
+
+What siboot 2.6.0 has that siboot X hadn't, iloader's fix for the sign-in, and BariStore 1.7.2's fixes. Tested on Linux
+only: **not run on an iPhone yet**.
+
+- **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
+  as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
+  21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
+  Xcode, before the password is sent. Sign-ins that work go on as they are.
+- **From [BariStore](https://github.com/barismd/BariStore) 1.7.2**: a library whose signature is damaged is signed, not
+  left out; a refresh signs an app again when another tool installed it since; an anisette server that doesn't answer in
+  time is asked once more.
+- **Customize** (Install tab, a build › Customize): another name, icon or version, tweaks (.deb, .dylib, a framework or a
+  bundle), and switches for what an app declares, before it's signed. The choices are kept with the installed app, so a
+  refresh, an update and Sign again use them. A tweak that hooks with Substrate gets
+  [ElleKit](THIRD_PARTY_NOTICES.md#ellekit).
+- **Location** (Tools › Location): sets this iPhone's location on a map, by a search or by coordinates; saves places; plans
+  a route along streets through several stops, or plays a file's, at the pace you pick. It needs Developer Mode, and lasts
+  while siboot X runs. The map, the search and the routes come from [public servers](THIRD_PARTY_NOTICES.md#the-map-in-tools--location), which
+  see what's asked of them.
+- **Several Apple IDs** (Settings › Apple IDs): each with its own sign-in, team, signing key and anisette identities.
+  Installs and the tools use the one with the check mark; a refresh, an update and Sign again use the one that signed the
+  app.
+- **Downloads go on from where they stopped** when the connection drops, and Cancel ends one at once. A file that isn't an
+  app no longer takes the last imported IPA's place.
+- **Commands** for Shortcuts and the terminal: `location`, `places`, `route`, `pairing`, `devmode` and `loopback`
+  ([all of them](#running-it)).
+- **The log leaves out** UDIDs, Apple IDs and the names in teams and certificates.
+- **Settings › Backup connection › Device IP**, for a LocalDevVPN whose addresses were changed.
+
+siboot's Side by Side isn't here: **Tools › Devices** installs on another iPhone on the same Wi-Fi already, and remembers
+it. Customize, Location, several Apple IDs, resumed downloads and the new commands are in the a-Shell version alone.
 
 ## What's new in 2.11.1
 
@@ -1045,6 +1083,9 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
 
 ## What's been tested
 
+- **siboot X 2.12.0** (27 December 2026): on Linux, every test, and the new pages in Chromium with a stand-in for the
+  iPhone and for the map's servers, which couldn't be reached from there. The new sign-in up to the password, against
+  Apple, with made-up accounts. **Not yet run on an iPhone.**
 - **siboot X 2.11.1** (26 December 2026): on Linux, every test, and the page in Chromium. With this iPhone's own
   anisette, a sign-in against Apple with a made-up address: Apple took the 37th identity and went on to the account, in
   two minutes. Then confirmed working on an iPhone by its owner ([more](#how-it-was-tested)).

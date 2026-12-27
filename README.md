@@ -7,7 +7,7 @@
 **iLoader X from a terminal. Sideload straight from your iPhone. No PC, no certificate.**
 
 [![Install](https://img.shields.io/badge/Install-siboot%20X-AC1A32?style=for-the-badge)](#how-to-use-it)
-[![Version](https://img.shields.io/badge/a--Shell-2.11.1-AC1A32?style=for-the-badge)](ashell#whats-been-tested)
+[![Version](https://img.shields.io/badge/a--Shell-2.12.0-AC1A32?style=for-the-badge)](ashell#whats-been-tested)
 [![Platform](https://img.shields.io/badge/platform-iOS%2027%2B-lightgrey?style=for-the-badge&logo=apple)](#requirements)
 [![Runs in](https://img.shields.io/badge/runs%20in-a--Shell-orange?style=for-the-badge)](https://apps.apple.com/app/id1473805438)
 [![Runs in](https://img.shields.io/badge/runs%20in-iSH-orange?style=for-the-badge)](https://apps.apple.com/app/id1436902243)
@@ -166,7 +166,7 @@ keeps Node.js Lab running meanwhile. Later, run `app.js` again; About › **Chec
 newest build. It's the a-Shell version written again in JavaScript, with the same page and tools.
 Details: [nodelab/README.md](nodelab#readme).
 
-The iSH version (1.10.1), the a-Shell version (2.11.1) and the Node.js Lab version (2.11.1) all have BariStore 1.3.3's extras: themes (OLED black included), your own
+The iSH version (1.10.2), the a-Shell version (2.12.0) and the Node.js Lab version (2.11.2) all have BariStore 1.3.3's extras: themes (OLED black included), your own
 anisette servers, install options (extensions, Increased Memory Limit, your own icon, App ID,
 LiveContainer copies), an app's own options and Sign again, updates from sources, Install to
 LiveContainer, a certificate imported from Files, enterprise certificates instead of the Apple ID,
@@ -238,6 +238,12 @@ New in the a-Shell version 2.11.1, the Node.js Lab version 2.11.1 and the iSH ve
 ([in a-Shell](ashell/README.md#whats-new-in-2111), [in iSH](ish/README.md#whats-new-in-1101),
 [in Node.js Lab](nodelab/README.md#developer-portal-stores-signed-in-anisette-on-this-iphone-2111-nodelab1)).
 Confirmed working on an iPhone (December 2026).
+
+New in the a-Shell version 2.12.0: **Customize** (an app's name, icon and tweaks before it's signed), **Tools › Location**,
+**several Apple IDs**, downloads that go on where they stopped, and more commands for Shortcuts
+([all of it](ashell/README.md#whats-new-in-2120)). There, in the Node.js Lab version 2.11.2 and in the iSH version 1.10.2:
+a **sign-in Apple takes the first time** (iloader's fix for -29004) and BariStore 1.7.2's signing fixes. Tested on Linux;
+not run on an iPhone yet.
 
 #### Direct Connection (no VPN)
 
@@ -423,9 +429,9 @@ and keep and run nothing that doesn't match.
 
 | Path | What's in it |
 | :-- | :-- |
-| `ish/` | siboot X 1.10.1 for iSH: the Rust source in `rootshell/` built as a 32-bit x86 Linux program (`bin/sibootx-i586`), and its `install.sh` |
-| `ashell/` | siboot X 2.11.1 for a-Shell and a-Shell mini (recommended): a Python package (`sibootx/`), built into `bin/sibootx.zip` by `build.py`, its page, tests and `install.sh` |
-| `nodelab/` | siboot X 2.11.1 for Node.js Lab: the a-Shell version written again in JavaScript (`src/`), built into one file, `bin/sibootx.js` (its SHA-256 in `bin/latest.json`), by `build.js`, its page, tests, and `bin/app.js`, the file kept in Node.js Lab that downloads and starts it |
+| `ish/` | siboot X 1.10.2 for iSH: the Rust source in `rootshell/` built as a 32-bit x86 Linux program (`bin/sibootx-i586`), and its `install.sh` |
+| `ashell/` | siboot X 2.12.0 for a-Shell and a-Shell mini (recommended): a Python package (`sibootx/`), built into `bin/sibootx.zip` by `build.py`, its page, tests and `install.sh` |
+| `nodelab/` | siboot X 2.11.2 for Node.js Lab: the a-Shell version written again in JavaScript (`src/`), built into one file, `bin/sibootx.js` (its SHA-256 in `bin/latest.json`), by `build.js`, its page, tests, and `bin/app.js`, the file kept in Node.js Lab that downloads and starts it |
 | `rootshell/` | siboot X's Rust source (the iSH build's too); for rootshell a WebAssembly program (`bin/sibootx.wasm`), discontinued there |
 | `minis/` | siboot X 0.23.0 for Open Minis (discontinued): its own Rust program on SideInstaller's vendored idevice and isideload, built for aarch64 Linux (`bin/sibootx-aarch64`), and its `install.sh` |
 
@@ -485,6 +491,7 @@ cargo test --locked
   by FrizzleM, which iLoader X is a fork of
 - [BariStore](https://github.com/barismd/BariStore): the a-Shell, Node.js Lab and rootshell engine and the iSH, a-Shell and Node.js Lab versions' extras (MIT,
   [notices](ashell/THIRD_PARTY_NOTICES.md))
+- [iloader](https://github.com/nab138/iloader) by nab138: how a sign-in gets past -29004 and -20970 (MIT)
 - [idevice](https://github.com/jkcoxson/idevice): device protocols (MIT)
 - [StikDebug](https://github.com/StephenDev0/StikDebug): JIT
 - SideStore, LiveContainer, AltStore and Madeira: the apps siboot X installs

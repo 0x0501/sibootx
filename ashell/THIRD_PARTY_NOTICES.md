@@ -103,11 +103,25 @@ signs and sets up each app and what it hands each one (`catalog.py`,
 `install.py`, `handoff.py`, `app.py`). siboot X does not download or install
 SideInstaller: it installs iLoader X in its place (above).
 
+## ElleKit
+
+`sibootx/assets/CydiaSubstrate` is [ElleKit](https://github.com/tealbathingsuit/ellekit),
+built from the source SideInstaller vendors (its `scripts/build-ellekit.sh`).
+It goes into an app only when a tweak added in Customize needs it. BSD
+3-Clause; the licence is in `sibootx/assets/ElleKit-LICENSE.txt`.
+
+## The map in Tools › Location
+
+Map pictures, streets and speed limits are © OpenStreetMap contributors
+(ODbL). siboot X asks three free public servers for them as they're needed:
+OpenStreetMap's own for the pictures, FOSSGIS's Valhalla for routes and
+komoot's Photon for searches.
+
 ## What it runs on
 
 a-Shell's own Python (3.13) and its standard library, and `cryptography`
 (Apache-2.0 OR BSD-3-Clause), which a-Shell ships (3.4.8): nothing is
-installed with pip, and no library is carried here. TLS to the web is
+installed with pip, and the one library carried here is ElleKit, for tweaks. TLS to the web is
 Python's `ssl`; the tunnel's TLS-PSK is BariStore's own.
 
 Test-only (not in the program): `tests/peers/smolpeer` uses `smoltcp` (0BSD) as

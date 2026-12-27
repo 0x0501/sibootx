@@ -43,6 +43,18 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.10.2
+
+Tested on Linux only: **not run on an iPhone yet**.
+
+- **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
+  as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
+  21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
+  Xcode, before the password is sent. Sign-ins that work go on as they are.
+- **From [BariStore](https://github.com/barismd/BariStore) 1.7.2**: a library whose signature is damaged is signed, not
+  left out; a refresh signs an app again when another tool installed it since; an anisette server that doesn't answer in
+  time is asked once more.
+
 ## What's new in 1.10.1
 
 As siboot X 2.11.1 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2111)), with the same words on the page:
@@ -931,6 +943,7 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
+- **siboot X 1.10.2 for iSH** (27 December 2026): on Linux, every test. **Not yet run on an iPhone.**
 - **siboot X 1.10.1 for iSH** (26 December 2026): on Linux, then confirmed working on an iPhone by its owner, as said
   [above](#whats-new-in-1101).
 - **siboot X 1.10.0 for iSH** (25 December 2026): confirmed working on an iPhone, Direct Connection included. On

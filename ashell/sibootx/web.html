@@ -4022,6 +4022,13 @@ function settingsBody() {
                'Custom with the install options kept.'),
         cmdRow('sibootx install IPA --lc', 'Hands the IPA to LiveContainer instead: a link LiveContainer downloads ' +
                'itself; a file needs siboot X running.'),
+        cmdRow('sibootx location PLACE', 'Sets this iPhone’s location: a saved place, an address or 45, 9. sibootx location reset gives its own back.'),
+        cmdRow('sibootx route from PLACE to PLACE', 'Moves along the way there; walk, cycle or drive after it. sibootx route FILE ' +
+               'goes along a GPX file, and sibootx route stop stops.'),
+        cmdRow('sibootx places', 'Lists the saved places; sibootx places add NAME PLACE saves one.'),
+        cmdRow('sibootx pairing save', 'Saves the pairing file; pairing import FILE takes one, pairing apps puts it into your apps.'),
+        cmdRow('sibootx devmode', 'Shows Developer Mode in Settings.'),
+        cmdRow('sibootx loopback', 'Says whether Loopback is on.'),
         cmdRow('sibootx update', 'Puts the published build in place of this one.'),
         cmdRow('sibootx log', 'Prints siboot X’s log, to share when something goes wrong.'),
         cmdRow('sibootx --version', 'Its version.')),

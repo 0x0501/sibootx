@@ -1,6 +1,6 @@
 # siboot X for Node.js Lab
 
-siboot X 2.11.1 (`2.11.1-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
+siboot X 2.11.2 (`2.11.2-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
 free on the App Store: siboot X for a-Shell ([`../ashell`](../ashell#readme)) written again in
 JavaScript for Node.js Lab's Node 18, module for module, with the same page (iLoader X's tabs) in
 Node.js Lab's browser. Nothing from npm: one file, `sibootx.js`, and Node's own modules.
@@ -136,6 +136,18 @@ As in a-Shell: siboot X's page is served on the iPhone's loopback (127.0.0.1) un
 128-bit key, and every request's host and origin are checked. Without the key, the address answers
 only with the way to the page, and only for 10 minutes after siboot X starts (or `app.js` is run
 again) and until the page is opened. Port 80 answers only with the way to siboot X's port.
+
+## Sign-in and signing fixes (2.11.2-nodelab.1)
+
+Tested on Linux only: **not run on an iPhone yet**.
+
+- **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
+  as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
+  21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
+  Xcode, before the password is sent. Sign-ins that work go on as they are.
+- **From [BariStore](https://github.com/barismd/BariStore) 1.7.2**: a library whose signature is damaged is signed, not
+  left out; a refresh signs an app again when another tool installed it since; an anisette server that doesn't answer in
+  time is asked once more.
 
 ## Developer portal, stores signed in, anisette on this iPhone (2.11.1-nodelab.1)
 
