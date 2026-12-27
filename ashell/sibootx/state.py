@@ -95,12 +95,13 @@ def read_text(name, default=""):
 # pause_vpn: an install through the backup connection waits before the sign-in and before installing, for a VPN Apple
 # is only reached through; store_sign_in: SideStore and AltStore open signed in, store_password: with the password where
 # a token isn't enough (courier.py); anisette_client: what this iPhone's own anisette engine says it is
-# (apple/clientconfig.py), keep_anisette_client: a reset of adi.pb leaves it; color, color2: the page's main and secondary color, six hex digits ("" = garnet).
+# (apple/clientconfig.py), keep_anisette_client: a reset of adi.pb leaves it;
+# device_ip: where the loopback finds this iPhone ("": 10.7.0.1), for a LocalDevVPN whose addresses were changed; color, color2: the page's main and secondary color, six hex digits ("" = garnet).
 DEFAULTS = {"theme": "system", "oled": False, "increased_memory": True, "remove_extensions": False,
             "main_profile": True, "anisette": "", "anisette_before": "", "anisette_servers": [], "jit_scripts": {},
             "quick_refresh": True, "full_screen": False, "direct_connection": True, "pause_vpn": False,
             "color": "", "color2": "", "store_sign_in": True, "store_password": False, "anisette_client": {},
-            "keep_anisette_client": True}
+            "keep_anisette_client": True, "device_ip": ""}
 
 _settings_lock = threading.Lock()
 
@@ -113,6 +114,13 @@ def _merge(into, patch):
                 into[k] = v
 
 
+def ipv4(text):
+    """The IPv4 address typed ("10.7.0.1/32" too), or "". With commas too: in
+    many countries that's all an iPhone's number keyboard has."""
+    m = re.fullmatch(r"((?:\d{1,3}\.){3}\d{1,3})(?:/\d+)?", text.strip().replace(",", "."))
+    return ".".join(str(int(n)) for n in m[1].split(".")) if m and max(map(int, m[1].split("."))) < 256 else ""
+
+
 def settings():
     s = json.loads(json.dumps(DEFAULTS))
     try:
@@ -122,6 +130,7 @@ def settings():
         pass
     if s["theme"] not in ("system", "light", "dark"):
         s["theme"] = "system"
+    s["device_ip"] = ipv4(s["device_ip"])
     for k in ("color", "color2"):
         if not re.fullmatch(r"[0-9A-Fa-f]{6}", s[k]):
             s[k] = ""

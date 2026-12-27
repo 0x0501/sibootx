@@ -916,6 +916,18 @@ class App:
         if why:
             raise session_mod.NoRoute(why)
 
+    def set_loopback_ip(self, typed):
+        """Settings' Device IP, for a LocalDevVPN whose addresses were
+        changed; empty, or the default, for `session.LOOPBACK`."""
+        ip = state.ipv4(typed)
+        if typed.strip() and not ip:
+            raise Failure("That isn't an IP address. Loopback's is %s." % session_mod.LOOPBACK)
+        if ip and ip in session_mod.own_addresses():
+            raise Failure("%s is this iPhone's own address. Type the one the loopback hands back to it." % ip)
+        state.save_settings({"device_ip": "" if ip == session_mod.LOOPBACK else ip})
+        with self.lock:
+            self.i["device"].update(vpn=None, via=None)
+
     def check_loopback(self):
         """Turn on Loopback's Check again: one quick try, then the whole
         route check when it answers. Why not, or None."""

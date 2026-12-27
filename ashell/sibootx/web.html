@@ -3843,6 +3843,14 @@ function accountCard() {
         onok: () => { changed(); act('sign_out', {email: a.email}); }}), {danger: true, disabled: busy()})));
 }
 
+const LOOPBACK_IP = '10.7.0.1';
+function deviceIp() {
+  localPopup({icon: 'link', title: 'Device IP', ok: 'Save',
+    message: 'Where Loopback finds this iPhone. Leave it at ' + LOOPBACK_IP + ' unless you changed LocalDevVPN’s addresses.',
+    input: {type: 'text', value: (S.settings || {}).device_ip || '', placeholder: LOOPBACK_IP, inputmode: 'decimal', enterkeyhint: 'done'},
+    check: async typed => (await act('settings', {settings: {device_ip: typed}})).ok === true});
+}
+
 function settingsBody() {
   const a = S.account, d = S.device;
   const radio = (label, on, pick) => h('button', {class: 'row choice' + (on ? ' on' : ''), type: 'button', 'data-k': label, onclick: pick},
@@ -3928,6 +3936,8 @@ function settingsBody() {
       h('div', {class: 'rows'},
         kv('Loopback', d.vpn == null ? 'Not checked' : d.vpn && !d.direct ? (d.via ? 'On · ' + d.via : 'On') : d.vpn ? 'Not needed now' : 'Off'),
         S.loopback.wireguard && S.loopback.wireguard.error && kv('WireGuard', 'Another app answers it'),
+        h('button', {class: 'row choice', type: 'button', 'data-k': 'Device IP', onclick: deviceIp}, h('span', {class: 'grow'}, 'Device IP'),
+          h('span', {class: 'meta'}, (S.settings || {}).device_ip || LOOPBACK_IP), icon('chevron', 'muted')),
         toggleRow('pause_vpn', 'Pause to switch VPNs', 'Where Apple is only reached through a VPN of yours: an install stops before ' +
           'the sign-in, for you to turn it on, and again before installing, to go back to Loopback.',
           (S.settings || {}).pause_vpn, v => { saveSetting({pause_vpn: v}); })),

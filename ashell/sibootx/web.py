@@ -613,7 +613,10 @@ def action(app, r, web):
             # Options: the theme, the black background, Full screen, Quick refresh and the install defaults
             # (BariStore's).
             before = state.settings()
-            state.save_settings(r.get("settings") if isinstance(r.get("settings"), dict) else {})
+            patch = dict(r.get("settings")) if isinstance(r.get("settings"), dict) else {}
+            if isinstance(patch.get("device_ip"), str):
+                app.set_loopback_ip(patch.pop("device_ip"))
+            state.save_settings(patch)
             after = state.settings()
             if after["full_screen"] != before["full_screen"]:
                 return {"ok": True, "own": web.full_screen(after["full_screen"], after["theme"])}
