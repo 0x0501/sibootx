@@ -469,10 +469,13 @@ class Anisette:
     @staticmethod
     def _get_headers(client, server, body, tries):
         """POST /v3/get_headers; a 5xx is asked again (servers have answered
-        one request in three with 502 at times), `tries` times in all."""
+        one request in three with 502 at times), `tries` times in all. A
+        server no other stands in for (3 tries) that doesn't answer in time
+        is asked once more, for twice as long (BariStore's issue 132)."""
+        seconds = 20
         for asked in range(1, tries + 1):
             try:
-                r = client.post(server + "/v3/get_headers", json=body, timeout=20)
+                r = client.post(server + "/v3/get_headers", json=body, timeout=seconds)
                 if r.status >= 500 and asked < tries:
                     r.read()
                     log("anisette: %s answered %d; asking again" % (server, r.status))
@@ -483,6 +486,10 @@ class Anisette:
                 reply = r.json()
                 return reply if isinstance(reply, dict) else {}
             except http.HttpError as e:
+                if e.timeout and tries > 2 and seconds == 20 and asked < tries:
+                    log("anisette: %s: %s; asking again" % (server, e))
+                    seconds = 40
+                    continue
                 raise RuntimeError("%s: %s" % (server, e)) from e
         raise RuntimeError("%s: no answer" % server)
 

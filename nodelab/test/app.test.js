@@ -475,6 +475,28 @@ describe('Tools', { skip: !ident && 'openssl is needed for a certificate' }, () 
   });
   afterEach(() => patch.restore());
 
+  test('an app another tool installed again is signed again', async () => {
+    // BariStore's issue 127: its folder on the iPhone is another; new profiles alone may not keep it running.
+    const slow = 'com.example.slow.TEAM123456';
+    const listed = services.installedApps;
+    let place = '/a';
+    patch(services, 'installedApps', async s => (await listed(s)).map(a => ({ ...a, Path: place, CFBundleShortVersionString: '1' })));
+    fake.appIds = async () => [new portal.AppId('A2', slow, 'Slow', {}, 0)];
+    install.save(install.installed().map(e => Object.assign(e, { cert_serial: 'SERIAL', version: '1' })));
+    const siboot = new App();
+    await task(siboot, 'apps', a => a.loadApps());
+    assert.deepStrictEqual([...new Set(install.installed().map(e => e.path))], ['/a']);
+    await task(siboot, 'apps', a => a.refresh(slow));
+    assert.deepStrictEqual([profiles.length, signedIpas.length], [1, 0], 'where siboot X put it: new profiles');
+    place = '/b';
+    const t = await task(siboot, 'apps', a => a.refresh(slow));
+    assert.match(t.result, /Slow was signed again: another tool had installed it\./);
+    assert.deepStrictEqual([profiles.length, signedIpas.length], [1, 1]);
+    const e = install.installed().find(x => x.bundle_id === slow);
+    assert.strictEqual(e.path, '/b', 'its new place is kept');
+    assert.strictEqual(install.replaced(e, { Path: '/c', CFBundleShortVersionString: '2' }), false);
+  });
+
   test('with Quick refresh off every app is signed again', async () => {
     state.saveSettings({ quick_refresh: false });
     try {

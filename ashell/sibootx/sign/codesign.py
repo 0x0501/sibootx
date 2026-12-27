@@ -17,6 +17,14 @@ PAGE = 1 << PAGE_SHIFT
 LC_SEGMENT_64 = 0x19
 LC_CODE_SIGNATURE = 0x1D
 LC_UUID = 0x1B
+LC_SYMTAB = 0x2
+LC_DYSYMTAB = 0xB
+LC_DYLD_INFO = 0x22
+LC_NOTE = 0x31
+# The commands that name one piece of __LINKEDIT (linkedit_data_command), the
+# signature's left out: split info, function starts, data in code, the
+# libraries' requirements, the linker's hints, exports, fixups, atoms.
+LINKEDIT_DATA = (0x1E, 0x26, 0x29, 0x2B, 0x2E, 0x33, 0x34, 0x36)
 LC_LOAD_WEAK_DYLIB = 0x80000018
 MH_EXECUTE = 2
 
@@ -127,6 +135,7 @@ class Thin:
         if head[:4] != THIN:
             raise SignError("not a little-endian 64-bit Mach-O")
         self.head, self.len = head, length
+        self.named = 0      # where the last piece of the file a command names ends, the signature left out
         self.filetype, self.ncmds, self.sizeofcmds = _le32(head, 12), _le32(head, 16), _le32(head, 20)
         end = 32 + self.sizeofcmds
         if end > len(head):
@@ -160,6 +169,8 @@ class Thin:
                 self.signature = (off, _le32(head, off + 8), _le32(head, off + 12))
             elif cmd == LC_UUID and size >= 24:
                 self.uuid = bytes(head[off + 8:off + 24]).hex().upper()
+            else:
+                self.named = max([self.named] + [at + n for at, n in self._pieces(off, cmd, size) if at and n])
             off += size
         if text is None:
             raise SignError("no __TEXT segment")
@@ -167,18 +178,41 @@ class Thin:
             raise SignError("no __LINKEDIT segment")
         self.text, self.linkedit, self.last_fileoff, self.first_section = text, linkedit, last, first_section
 
+    def _pieces(self, off, cmd, size):
+        """(where, how long) of what a load command names in __LINKEDIT."""
+        n = lambda i: _le32(self.head, off + i)
+        if cmd in LINKEDIT_DATA and size >= 16:
+            return [(n(8), n(12))]
+        if cmd == LC_SYMTAB and size >= 24:
+            return [(n(8), n(12) * 16), (n(16), n(20))]
+        if cmd == LC_DYSYMTAB and size >= 80:
+            # Contents, modules, references, indirect symbols, relocations.
+            return [(n(at), n(at + 4) * each) for at, each in ((32, 8), (40, 56), (48, 4), (56, 4), (64, 8), (72, 8))]
+        if cmd & 0x7FFFFFFF == LC_DYLD_INFO and size >= 48:
+            return [(n(at), n(at + 4)) for at in range(8, 48, 8)]
+        if cmd == LC_NOTE and size >= 40:
+            return [(_le64(self.head, off + 24), _le64(self.head, off + 32))]
+        return []
+
     def code_end(self):
+        """Where the code to sign ends and its signature goes: over the one it
+        has. Tools that change a library often leave that one badly: with
+        bytes after it, shorter than the file, empty, or cut off (BariStore's
+        issue 133). It is replaced all the same when nothing a load command
+        names lies behind it, as ldid and SideStore do; bytes after
+        __LINKEDIT, which nothing loads, are left out."""
         if self.linkedit.fileoff != self.last_fileoff:
             raise SignError("__LINKEDIT is not the last segment; this binary cannot be re-signed safely")
-        linkedit_end = self.linkedit.fileoff + self.linkedit.filesize
+        end = max(self.linkedit.fileoff + self.linkedit.filesize, self.named)
         if self.signature:
             _, dataoff, datasize = self.signature
-            if dataoff + datasize != self.len or linkedit_end != self.len:
-                raise SignError("the existing signature is not at the end of the binary")
-            return dataoff
-        if linkedit_end != self.len:
-            raise SignError("the binary has data after __LINKEDIT")
-        return self.len
+            if dataoff + datasize == self.len == self.linkedit.fileoff + self.linkedit.filesize:
+                return dataoff
+            if self.linkedit.fileoff <= dataoff <= self.len and self.named <= dataoff:
+                return dataoff
+        if end > self.len:
+            raise SignError("the binary ends early")
+        return end
 
     def patched(self, dataoff, datasize):
         """The head with the load commands announcing a signature of

@@ -517,7 +517,7 @@ async function install(session, prepared, status) {
 
 // What siboot X remembers about an app it installed (installed.json).
 const FIELDS = { bundle_id: '', original_id: '', name: '', version: '', build: '', channel: '', ipa: '', team: '', cert_serial: '',
-  expires: 0, installed_at: 0, source_url: '', origin: '', store_key: '' };
+  expires: 0, installed_at: 0, source_url: '', origin: '', store_key: '', path: '' };
 
 class Installed {
   constructor(kw = {}) {
@@ -567,6 +567,26 @@ const QUICK_AT_ONCE = 8;      // profiles asked of Apple at the same time (BariS
 const ANOTHER_CERTIFICATE = 'it was signed with another certificate';
 const APP_ID_EXPIRED = 'its App ID had expired';
 const NO_NEW_PROFILE = 'its new profile could not be installed';
+const REPLACED = 'another tool had installed it';
+
+/** Whether another tool installed `entry` again since siboot X did (BariStore's issue 127): its folder on the iPhone
+ *  (`app`, as installation_proxy lists it) is another. New profiles alone may not keep that copy running, so it's
+ *  signed again, where siboot X has the IPA of the version that is there. */
+function replaced(entry, app) {
+  if (!entry.path || typeof app.Path !== 'string' || !app.Path || app.Path === entry.path) return false;
+  log(`refresh: ${entry.name}: its folder on the iPhone changed: another tool installed it again`);
+  let there = false;
+  try { there = fs.statSync(entry.ipa).isFile(); } catch (e) { /* gone */ }
+  return there && app.CFBundleShortVersionString === entry.version;
+}
+
+/** Keeps the folder of each app siboot X installed since it last looked (`path`). */
+function notePlaces(apps) {
+  const at = new Map(apps.filter(a => typeof a.Path === 'string').map(a => [a.CFBundleIdentifier, a.Path]));
+  const entries = installed(), fresh = entries.filter(e => !e.path && at.get(e.bundle_id));
+  for (const e of fresh) e.path = at.get(e.bundle_id);
+  if (fresh.length) save(entries);
+}
 
 /** One app's quick refresh: the App IDs whose new profiles it needs (`appIds`: [appId, groups, caps], what each
  *  profile must grant), or why it can't have one (`why`, for the log; `short`, for the answer). */
@@ -703,4 +723,4 @@ module.exports = { INCREASED_MEMORY, INCREASED_MEMORY_ENTITLEMENT, OFF, REQUIRED
   ALTSTORE, STIKSTORE, STORES, KEEP_IT, LIVECONTAINER_COPIES, InstallError, Options, applyInfo, runsOn, checkIos, THREE_APPS, customIdentifier, specialOf, Shared, Context,
   date, leftOut, certificate, shared, Prepared, newIdentifier, identifiers, landed, Unconfirmed, appIdName, fewer, INTERMEDIATES, ROOTS, chain, sealPairing,
   appIdCost, sign, signedPath, install, FIELDS, Installed, installed, remember, save, now, APP_GROUPS, QUICK_AT_ONCE,
-  ANOTHER_CERTIFICATE, APP_ID_EXPIRED, NO_NEW_PROFILE, Quick, wantedBy, quickPlans, fetchQuick, installQuick };
+  ANOTHER_CERTIFICATE, APP_ID_EXPIRED, NO_NEW_PROFILE, REPLACED, replaced, notePlaces, Quick, wantedBy, quickPlans, fetchQuick, installQuick };

@@ -406,11 +406,13 @@ class Anisette {
     throw first;
   }
 
-  /** POST /v3/get_headers; a 5xx is asked again, `tries` times in all. */
+  /** POST /v3/get_headers; a 5xx is asked again, `tries` times in all. A server no other stands in for (3 tries)
+   *  that doesn't answer in time is asked once more, for twice as long (BariStore's issue 132). */
   static async getHeaders(client, server, body, tries) {
+    let wait = 20000;
     for (let asked = 1; asked <= tries; asked++) {
       try {
-        const r = await client.post(server + '/v3/get_headers', { json: body, timeout: 20000 });
+        const r = await client.post(server + '/v3/get_headers', { json: body, timeout: wait });
         if (r.status >= 500 && asked < tries) {
           await r.read().catch(() => {});
           log('anisette: ' + server + ' answered ' + r.status + '; asking again');
@@ -421,6 +423,11 @@ class Anisette {
         const reply = await r.json();
         return reply && typeof reply === 'object' && !Array.isArray(reply) ? reply : {};
       } catch (e) {
+        if (e instanceof http.HttpError && e.timeout && tries > 2 && wait === 20000 && asked < tries) {
+          log('anisette: ' + server + ': ' + e.message + '; asking again');
+          wait = 40000;
+          continue;
+        }
         if (e instanceof http.HttpError) throw new Error(server + ': ' + e.message);
         throw e;
       }

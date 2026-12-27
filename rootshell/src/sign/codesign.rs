@@ -89,6 +89,30 @@ struct Thin<'a> {
     first_section: Option<u32>,
     signature: Option<(usize, u32, u32)>, // (cmd offset, dataoff, datasize)
     uuid: Option<String>,
+    /// Where the last piece of the file a command names ends, the signature left out.
+    named: u64,
+}
+
+/// The commands that name one piece of __LINKEDIT (linkedit_data_command), the
+/// signature's left out: split info, function starts, data in code, the
+/// libraries' requirements, the linker's hints, exports, fixups, atoms.
+const LINKEDIT_DATA: [u32; 8] = [0x1E, 0x26, 0x29, 0x2B, 0x2E, 0x33, 0x34, 0x36];
+
+/// (where, how long) of what the load command at `off` names in __LINKEDIT.
+fn pieces(data: &[u8], off: usize, cmd: u32, size: usize) -> Vec<(u64, u64)> {
+    let n = |i: usize| u64::from(le32(data, off + i));
+    match cmd {
+        c if LINKEDIT_DATA.contains(&c) && size >= 16 => vec![(n(8), n(12))],
+        // LC_SYMTAB
+        0x2 if size >= 24 => vec![(n(8), n(12) * 16), (n(16), n(20))],
+        // LC_DYSYMTAB: contents, modules, references, indirect symbols, relocations
+        0xB if size >= 80 => [(32, 8), (40, 56), (48, 4), (56, 4), (64, 8), (72, 8)].iter().map(|&(at, each)| (n(at), n(at + 4) * each)).collect(),
+        // LC_DYLD_INFO, LC_DYLD_INFO_ONLY
+        0x22 | 0x8000_0022 if size >= 48 => (8..48).step_by(8).map(|at| (n(at), n(at + 4))).collect(),
+        // LC_NOTE
+        0x31 if size >= 40 => vec![(le64(data, off + 24), le64(data, off + 32))],
+        _ => vec![],
+    }
 }
 
 fn le32(d: &[u8], o: usize) -> u32 {
@@ -114,6 +138,7 @@ impl<'a> Thin<'a> {
             return Err("Mach-O load commands run past the file".into());
         }
         let (mut text, mut linkedit, mut last, mut first_section, mut signature, mut uuid) = (None, None, 0u64, None, None, None);
+        let mut named = 0u64;
         let mut off = 32;
         for _ in 0..ncmds {
             if off + 8 > end {
@@ -150,7 +175,13 @@ impl<'a> Thin<'a> {
                 }
                 LC_CODE_SIGNATURE if size >= 16 => signature = Some((off, le32(data, off + 8), le32(data, off + 12))),
                 LC_UUID if size >= 24 => uuid = Some(hex::encode_upper(&data[off + 8..off + 24])),
-                _ => {}
+                _ => {
+                    for (at, n) in pieces(data, off, cmd, size) {
+                        if at != 0 && n != 0 {
+                            named = named.max(at.saturating_add(n));
+                        }
+                    }
+                }
             }
             off += size;
         }
@@ -158,25 +189,36 @@ impl<'a> Thin<'a> {
             data, filetype, ncmds, sizeofcmds,
             text: text.ok_or("no __TEXT segment")?,
             linkedit: linkedit.ok_or("no __LINKEDIT segment")?,
-            last_fileoff: last, first_section, signature, uuid,
+            last_fileoff: last, first_section, signature, uuid, named,
         })
     }
 
+    /// Where the code to sign ends and its signature goes: over the one it has.
+    /// Tools that change a library often leave that one badly: with bytes after
+    /// it, shorter than the file, empty, or cut off (BariStore's issue 133). It
+    /// is replaced all the same when nothing a load command names lies behind
+    /// it, as ldid and SideStore do; bytes after __LINKEDIT, which nothing
+    /// loads, are left out.
     fn code_end(&self) -> Result<usize, String> {
         if self.linkedit.fileoff != self.last_fileoff {
             return Err("__LINKEDIT is not the last segment; this binary cannot be re-signed safely".into());
         }
-        let linkedit_end = (self.linkedit.fileoff + self.linkedit.filesize) as usize;
+        let len = self.data.len() as u64;
+        let linkedit_end = self.linkedit.fileoff.saturating_add(self.linkedit.filesize);
         if let Some((_, dataoff, datasize)) = self.signature {
-            if (dataoff + datasize) as usize != self.data.len() || linkedit_end != self.data.len() {
-                return Err("the existing signature is not at the end of the binary".into());
+            let dataoff = u64::from(dataoff);
+            if dataoff + u64::from(datasize) == len && linkedit_end == len {
+                return Ok(dataoff as usize);
             }
-            return Ok(dataoff as usize);
+            if self.linkedit.fileoff <= dataoff && dataoff <= len && self.named <= dataoff {
+                return Ok(dataoff as usize);
+            }
         }
-        if linkedit_end != self.data.len() {
-            return Err("the binary has data after __LINKEDIT".into());
+        let end = linkedit_end.max(self.named);
+        if end > len {
+            return Err("the binary ends early".into());
         }
-        Ok(self.data.len())
+        Ok(end as usize)
     }
 
     fn patched(&self, dataoff: usize, datasize: usize) -> Result<Vec<u8>, String> {
@@ -664,6 +706,49 @@ pub mod tests {
         let mut full = exe.clone();
         full[104 + 48..104 + 52].copy_from_slice(&(at as u32 + 40).to_le_bytes()); // the code starts right after
         assert!(weak_load(&full, PATH).is_err());
+    }
+
+    /// BariStore's issue 133: a signature with bytes after it, of a wrong length, empty or cut off is replaced, and
+    /// nothing a load command names is lost.
+    #[test]
+    fn a_signature_left_badly_is_replaced() {
+        let id = identity();
+        let target = Target { identifier: "WCDuoStyle.dylib", entitlements: None, info_plist: None, code_resources: None, load: None };
+        let sign = |d: &[u8]| sign_macho(d, &target, &id);
+        let changed = |d: &[u8], values: &[(usize, u32)]| {
+            let mut d = d.to_vec();
+            for &(o, v) in values {
+                d[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            d
+        };
+        let longer = |d: &[u8]| [d, &[0u8; 16][..]].concat();
+        let good = sign(&macho(0x8000)).unwrap();
+        let (command, at, size) = Thin::parse(&good).unwrap().signature.unwrap();
+        let at = at as usize;
+        for bad in [longer(&good), changed(&good, &[(command + 12, size - 8)]), changed(&good, &[(command + 12, size + 8)]),
+                    good[..at + 100].to_vec(), good[..at].to_vec()] {
+            assert_eq!(sign(&bad).unwrap()[..at], good[..at]);
+        }
+        let empty = changed(&good, &[(command + 8, 0), (command + 12, 0)]);
+        for bad in [longer(&empty), empty, longer(&macho(0x8000))] {
+            let signed = sign(&bad).unwrap();
+            let (_, from, length) = Thin::parse(&signed).unwrap().signature.unwrap();
+            assert_eq!((from + length) as usize, signed.len());
+        }
+        // A symbol table behind the old signature stays.
+        let plain = macho(0x8000);
+        let n = le32(&plain, 20) as usize;
+        let symbols = changed(&plain, &[(16, 3), (20, n as u32 + 24), (32 + n, 2), (36 + n, 24), (40 + n, 0x8000), (44 + n, 4),
+                                        (48 + n, 0xBFF0), (52 + n, 16)]);
+        let signed = sign(&symbols).unwrap();
+        let (command, from, _) = Thin::parse(&signed).unwrap().signature.unwrap();
+        assert_eq!((Thin::parse(&signed).unwrap().named, from), (0xC000, 0xC000));
+        let early = sign(&changed(&signed, &[(command + 8, 0x9000)])).unwrap();
+        assert_eq!(early[0x8000..0xC000], signed[0x8000..0xC000]);
+        for cut in [&symbols[..0xBFF8], &signed[..0xBFF8], &macho(0x8000)[..0xB000]] {
+            assert!(sign(cut).unwrap_err().contains("ends early"));
+        }
     }
 
     #[test]

@@ -634,16 +634,25 @@ impl Anisette {
     }
 
     /// POST /v3/get_headers; a 5xx is asked again (servers have answered one
-    /// request in three with 502 at times), `tries` times in all.
+    /// request in three with 502 at times), `tries` times in all. A server no
+    /// other stands in for (3 tries) that doesn't answer in time is asked once
+    /// more, for twice as long (BariStore's issue 132).
     async fn get_headers(http: &crate::http::Client, server: String, body: &serde_json::Value, tries: u32)
         -> Result<serde_json::Value, String>
     {
-        let mut asked = 0;
+        let (mut asked, mut seconds) = (0, 20);
         loop {
             asked += 1;
-            let resp = http.post(format!("{server}/v3/get_headers"))
-                .json(body).timeout(Duration::from_secs(20)).send().await
-                .map_err(|e| format!("{server}: {e}"))?;
+            let sent = http.post(format!("{server}/v3/get_headers"))
+                .json(body).timeout(Duration::from_secs(seconds)).send().await;
+            let resp = match sent {
+                Err(e) if e.is_timeout() && tries > 2 && seconds == 20 && asked < tries => {
+                    logf!("anisette: {server}: {e}; asking again");
+                    seconds = 40;
+                    continue;
+                }
+                sent => sent.map_err(|e| format!("{server}: {e}"))?,
+            };
             if resp.status().is_server_error() && asked < tries {
                 logf!("anisette: {server} answered {}; asking again", resp.status());
                 crate::rt::time::sleep(Duration::from_secs(1)).await;

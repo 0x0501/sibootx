@@ -1955,6 +1955,7 @@ class App {
       log(`apps: no profiles (${e.message})`);
       profiles = [];
     }
+    install.notePlaces(apps);
     const kept = forgetMissing(install.installed(), apps.map(a => text(a, 'CFBundleIdentifier')));
     const listed = [];
     for (const a of apps) {
@@ -2061,8 +2062,10 @@ class App {
       log('refresh: Quick refresh is off: every app is signed again');
       slow = todo.map(e => [e, '']);
     } else {
-      slow = [];
-      const plans = install.quickPlans(sign.sh, todo, entitlements);
+      const there = new Map(listed.map(a => [text(a, 'CFBundleIdentifier'), a]));
+      const gone = new Set(todo.filter(e => install.replaced(e, there.get(e.bundle_id) || {})));
+      slow = [...gone].map(e => [e, install.REPLACED]);
+      const plans = install.quickPlans(sign.sh, todo.filter(e => !gone.has(e)), entitlements);
       this.status('Getting new profiles');
       const fetched = await install.fetchQuick(sign.ctx, sign.sh, plans.filter(p => !p.why));
       const results = await install.installQuick(session, plans, fetched, t => this.status(t));
@@ -3633,6 +3636,7 @@ function resigned(entry, prepared, team) {
   entry.bundle_id = prepared.bundleId; entry.team = team;
   entry.jit_requests = [...prepared.requests]; entry.jit_read = true;
   entry.ext_ids = [...(prepared.extIds || [])];
+  entry.path = '';
   install.save(install.installed().filter(e => e.bundle_id !== old && e.bundle_id !== entry.bundle_id).concat([entry]));
 }
 

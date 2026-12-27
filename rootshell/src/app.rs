@@ -1838,7 +1838,7 @@ impl App {
             expires: prepared.expires, installed_at: install::now(),
             jit_requests: prepared.requests.clone(), jit_read: true,
             source_url: field("url"), origin: field("origin"), store_key: field("key"), options: opts.clone(),
-            ext_ids: prepared.ext_ids.clone(),
+            ext_ids: prepared.ext_ids.clone(), path: String::new(),
         });
         {
             let mut i = lock(&self.inner);
@@ -1888,6 +1888,7 @@ impl App {
         let profiles: Vec<Dictionary> = services::profiles(&s).await.unwrap_or_default().iter()
             .filter_map(|p| crate::sign::bundle::profile_plist(p).ok()).collect();
         let on_device: Vec<String> = apps.iter().map(|a| text(a, "CFBundleIdentifier")).collect();
+        install::note_places(&apps);
         let mut kept = forget_missing(install::installed(), &on_device);
         let mut list: Vec<Json> = apps.iter().filter(|a| a.get("ProfileValidated").and_then(Value::as_boolean) == Some(true))
             .filter(|a| text(a, "SignerIdentity") != "Apple iPhone OS Application Signing").map(|a| {
@@ -2067,6 +2068,10 @@ impl App {
                 let ctx = install::Context { portal: portal::Portal { gs: &apple.0, account: &apple.1 }, team, udid,
                                              device_name, ask: ask.as_ref(), status: &status, progress: &progress,
                                              courier: None };
+                let (gone, todo): (Vec<Installed>, Vec<Installed>) = todo.into_iter().partition(|e| {
+                    listed.iter().find(|a| text(a, "CFBundleIdentifier") == e.bundle_id).is_some_and(|a| install::replaced(e, a))
+                });
+                slow.extend(gone.into_iter().map(|e| (e, install::REPLACED)));
                 let plans = install::quick_plans(shared, todo, &entitlements);
                 self.status("Getting new profiles");
                 let fetched = install::fetch_quick(&ctx, shared, &plans).await;
@@ -3653,6 +3658,7 @@ fn resigned(mut entry: Installed, prepared: &install::Prepared, team: &str) {
     entry.jit_requests = prepared.requests.clone();
     entry.jit_read = true;
     entry.ext_ids = prepared.ext_ids.clone();
+    entry.path = String::new();
     let mut list = install::installed();
     list.retain(|e| e.bundle_id != old && e.bundle_id != entry.bundle_id);
     list.push(entry);

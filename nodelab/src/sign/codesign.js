@@ -13,7 +13,7 @@ const plist = require('../plist');
 
 const PAGE_SHIFT = 14;
 const PAGE = 1 << PAGE_SHIFT;
-const LC_SEGMENT_64 = 0x19, LC_CODE_SIGNATURE = 0x1D, LC_UUID = 0x1B, LC_LOAD_WEAK_DYLIB = 0x80000018, MH_EXECUTE = 2;
+const LC_SEGMENT_64 = 0x19, LC_CODE_SIGNATURE = 0x1D, LC_UUID = 0x1B, LC_SYMTAB = 0x2, LC_DYSYMTAB = 0xB, LC_DYLD_INFO = 0x22, LC_NOTE = 0x31, LC_LOAD_WEAK_DYLIB = 0x80000018, MH_EXECUTE = 2;
 const CSMAGIC_REQUIREMENT = 0xFADE0C00, CSMAGIC_REQUIREMENTS = 0xFADE0C01, CSMAGIC_CODEDIRECTORY = 0xFADE0C02;
 const CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0, CSMAGIC_ENTITLEMENTS = 0xFADE7171, CSMAGIC_DER_ENTITLEMENTS = 0xFADE7172;
 const CSMAGIC_BLOBWRAPPER = 0xFADE0B01;
@@ -66,6 +66,10 @@ const le32 = (d, o) => d.readUInt32LE(o);
 const le64 = (d, o) => Number(d.readBigUInt64LE(o));
 const sha256 = b => nodeCrypto.createHash('sha256').update(b).digest();
 
+/** The commands that name one piece of __LINKEDIT (linkedit_data_command), the signature's left out: split info,
+ *  function starts, data in code, the libraries' requirements, the linker's hints, exports, fixups, atoms. */
+const LINKEDIT_DATA = [0x1E, 0x26, 0x29, 0x2B, 0x2E, 0x33, 0x34, 0x36];
+
 /** A thin Mach-O's header: its first bytes (`readHead`) and its size. */
 class Thin {
   constructor(head, length) {
@@ -79,6 +83,7 @@ class Thin {
     if (end > head.length) throw new SignError('Mach-O load commands run past the file');
     let text = null, linkedit = null, last = 0, firstSection = null;
     this.signature = null; this.uuid = null;
+    this.named = 0; // where the last piece of the file a command names ends, the signature left out
     let off = 32;
     for (let k = 0; k < this.ncmds; k++) {
       if (off + 8 > end) throw new SignError('truncated load command');
@@ -101,6 +106,8 @@ class Thin {
         this.signature = [off, le32(head, off + 8), le32(head, off + 12)];
       } else if (cmd === LC_UUID && size >= 24) {
         this.uuid = head.subarray(off + 8, off + 24).toString('hex').toUpperCase();
+      } else {
+        for (const [at, n] of this.pieces(off, cmd, size)) if (at && n) this.named = Math.max(this.named, at + n);
       }
       off += size;
     }
@@ -109,16 +116,35 @@ class Thin {
     this.text = text; this.linkedit = linkedit; this.lastFileoff = last; this.firstSection = firstSection;
   }
 
+  /** [where, how long] of what a load command names in __LINKEDIT. */
+  pieces(off, cmd, size) {
+    const n = i => le32(this.head, off + i);
+    if (LINKEDIT_DATA.includes(cmd) && size >= 16) return [[n(8), n(12)]];
+    if (cmd === LC_SYMTAB && size >= 24) return [[n(8), n(12) * 16], [n(16), n(20)]];
+    if (cmd === LC_DYSYMTAB && size >= 80) {
+      // Contents, modules, references, indirect symbols, relocations.
+      return [[32, 8], [40, 56], [48, 4], [56, 4], [64, 8], [72, 8]].map(([at, each]) => [n(at), n(at + 4) * each]);
+    }
+    if ((cmd & 0x7FFFFFFF) === LC_DYLD_INFO && size >= 48) return [8, 16, 24, 32, 40].map(at => [n(at), n(at + 4)]);
+    if (cmd === LC_NOTE && size >= 40) return [[le64(this.head, off + 24), le64(this.head, off + 32)]];
+    return [];
+  }
+
+  /** Where the code to sign ends and its signature goes: over the one it has. Tools that change a library often leave
+   *  that one badly: with bytes after it, shorter than the file, empty, or cut off (BariStore's issue 133). It is
+   *  replaced all the same when nothing a load command names lies behind it, as ldid and SideStore do; bytes after
+   *  __LINKEDIT, which nothing loads, are left out. */
   codeEnd() {
     if (this.linkedit.fileoff !== this.lastFileoff) throw new SignError('__LINKEDIT is not the last segment; this binary cannot be re-signed safely');
     const linkeditEnd = this.linkedit.fileoff + this.linkedit.filesize;
     if (this.signature) {
       const [, dataoff, datasize] = this.signature;
-      if (dataoff + datasize !== this.len || linkeditEnd !== this.len) throw new SignError('the existing signature is not at the end of the binary');
-      return dataoff;
+      if (dataoff + datasize === this.len && linkeditEnd === this.len) return dataoff;
+      if (this.linkedit.fileoff <= dataoff && dataoff <= this.len && this.named <= dataoff) return dataoff;
     }
-    if (linkeditEnd !== this.len) throw new SignError('the binary has data after __LINKEDIT');
-    return this.len;
+    const end = Math.max(linkeditEnd, this.named);
+    if (end > this.len) throw new SignError('the binary ends early');
+    return end;
   }
 
   /** The head with the load commands announcing a signature of `datasize` bytes at `dataoff`. */

@@ -2103,6 +2103,7 @@ class App:
         except Exception as e:
             log("apps: no profiles (%s)" % e)
             profiles = []
+        install.note_places(apps)
         kept = forget_missing(install.installed(), [_text(a, "CFBundleIdentifier") for a in apps])
         listed = []
         for a in apps:
@@ -2221,7 +2222,9 @@ class App:
             log("refresh: Quick refresh is off: every app is signed again")
             slow = [(e, "") for e in todo]
         else:
-            slow = []
+            there = {_text(a, "CFBundleIdentifier"): a for a in listed}
+            slow = [(e, install.REPLACED) for e in todo if install.replaced(e, there.get(e.bundle_id) or {})]
+            todo = [e for e in todo if all(e is not x for x, _ in slow)]
             plans = install.quick_plans(sign.sh, todo, entitlements)
             self.status("Getting new profiles")
             fetched = install.fetch_quick(sign.ctx, sign.sh, [p for p in plans if not p.why])
@@ -4046,6 +4049,7 @@ def resigned(entry, prepared, team):
     entry.bundle_id, entry.team = prepared.bundle_id, team
     entry.jit_requests, entry.jit_read = prepared.requests, True
     entry.ext_ids = list(getattr(prepared, "ext_ids", []))
+    entry.path = ""
     install.save([e for e in install.installed() if e.bundle_id not in (old, entry.bundle_id)] + [entry])
 
 

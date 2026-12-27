@@ -946,6 +946,9 @@ pub struct Installed {
     /// Its extensions' own App IDs, when it was signed without Use main
     /// profile (their profiles are refreshed with the app's).
     pub ext_ids: Vec<String>,
+    /// Its folder on the iPhone since siboot X installed it (`note_places`),
+    /// "" until looked at: another one means another tool installed it again.
+    pub path: String,
 }
 
 /// The selected iPhone's list (Tools › Devices).
@@ -987,6 +990,39 @@ pub const QUICK_AT_ONCE: usize = 8;
 pub const ANOTHER_CERTIFICATE: &str = "it was signed with another certificate";
 pub const APP_ID_EXPIRED: &str = "its App ID had expired";
 pub const NO_NEW_PROFILE: &str = "its new profile could not be installed";
+pub const REPLACED: &str = "another tool had installed it";
+
+/// Whether another tool installed `entry` again since siboot X did
+/// (BariStore's issue 127): its folder on the iPhone (`app`, as
+/// installation_proxy lists it) is another. New profiles alone may not keep
+/// that copy running, so it's signed again, where siboot X has the IPA of the
+/// version that is there.
+pub fn replaced(entry: &Installed, app: &Dictionary) -> bool {
+    let at = app.get("Path").and_then(Value::as_string).unwrap_or_default();
+    if entry.path.is_empty() || at.is_empty() || at == entry.path {
+        return false;
+    }
+    logf!("refresh: {}: its folder on the iPhone changed: another tool installed it again", entry.name);
+    Path::new(&entry.ipa).is_file()
+        && app.get("CFBundleShortVersionString").and_then(Value::as_string) == Some(entry.version.as_str())
+}
+
+/// Keeps the folder of each app siboot X installed since it last looked (`path`).
+pub fn note_places(apps: &[Dictionary]) {
+    let text = |a: &Dictionary, k: &str| a.get(k).and_then(Value::as_string).unwrap_or_default().to_string();
+    let at: HashMap<String, String> = apps.iter().map(|a| (text(a, "CFBundleIdentifier"), text(a, "Path"))).collect();
+    let mut entries = installed();
+    let mut new = false;
+    for e in entries.iter_mut().filter(|e| e.path.is_empty()) {
+        if let Some(path) = at.get(&e.bundle_id).filter(|p| !p.is_empty()) {
+            e.path = path.clone();
+            new = true;
+        }
+    }
+    if new {
+        save(&entries);
+    }
+}
 
 /// One app's quick refresh: the App IDs whose new profiles it needs, each
 /// with the app groups and capabilities its profile must grant, or why it
@@ -1264,6 +1300,27 @@ mod tests {
         assert_eq!(quick_check("U", &a, &full, cert, &groups, &caps), "the new profile is for another App ID");
         let old = quick_profile("T", "com.x.T", cert, &[], 1);
         assert_eq!(quick_check("T", &a, &old, cert, &[], &[]), "the new profile has expired already");
+    }
+
+    /// BariStore's issue 127.
+    #[test]
+    fn an_app_another_tool_installed_again_is_told_by_its_folder() {
+        let dir = crate::state::scratch("replaced");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ipa = dir.join("a.ipa");
+        std::fs::write(&ipa, b"PK").unwrap();
+        let at = |path: &str, version: &str| {
+            let mut d = Dictionary::new();
+            d.insert("Path".into(), Value::String(path.into()));
+            d.insert("CFBundleShortVersionString".into(), Value::String(version.into()));
+            d
+        };
+        let mut e = Installed { version: "1".into(), ipa: ipa.to_string_lossy().into(), ..Default::default() };
+        assert!(!replaced(&e, &at("/b", "1")), "its place isn't known yet");
+        e.path = "/a".into();
+        assert_eq!([("/a", "1"), ("/b", "1"), ("/b", "2"), ("", "1")].map(|(p, v)| replaced(&e, &at(p, v))), [false, true, false, false]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!replaced(&e, &at("/b", "1")), "no IPA to sign it again from");
     }
 
     #[test]

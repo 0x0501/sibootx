@@ -1427,6 +1427,35 @@ class Tools(unittest.TestCase):
         self.assertEqual(apps["com.example.quick.TEAM123456"]["expires"], 1893553445)
         self.assertTrue(apps["com.example.quick.TEAM123456"]["by_siboot"])
 
+    def test_an_app_another_tool_installed_again_is_signed_again(self):
+        # BariStore's issue 127: its folder on the iPhone is another; new profiles alone may not keep it running.
+        slow = "com.example.slow.TEAM123456"
+        listed = services.installed_apps
+        place = ["/a"]
+        self.patch(services, "installed_apps", lambda s: [
+            dict(a, Path=place[0], CFBundleShortVersionString="1") for a in listed(s)])
+        self.fake.app_ids = lambda team: [portal.AppId("A2", slow, "Slow", {}, 0)]
+        entries = install.installed()
+        for e in entries:
+            e.cert_serial, e.version = "SERIAL", "1"
+        install.save(entries)
+        siboot = app_mod.App()
+        self.task(siboot, "apps", lambda a: a.load_apps())
+        self.assertEqual({e.path for e in install.installed()}, {"/a"})
+        self.assertIsNone(self.task(siboot, "apps", lambda a: a.refresh(slow))["error"] or None)
+        self.assertEqual((len(self.profiles), len(self.signed)), (1, 0), "where siboot X put it: new profiles")
+        place[0] = "/b"
+        t = self.task(siboot, "apps", lambda a: a.refresh(slow))
+        self.assertIn("Slow was signed again: another tool had installed it.", t["result"])
+        self.assertEqual((len(self.profiles), len(self.signed)), (1, 1))
+        self.assertEqual({e.bundle_id: e.path for e in install.installed()}[slow], "/b", "its new place is kept")
+        # Another version there, or its IPA gone: new profiles, as before.
+        e = next(e for e in install.installed() if e.bundle_id == slow)
+        self.assertFalse(install.replaced(e, {"Path": "/c", "CFBundleShortVersionString": "2"}))
+        self.assertTrue(install.replaced(e, {"Path": "/c", "CFBundleShortVersionString": "1"}))
+        e.ipa = "/nowhere.ipa"
+        self.assertFalse(install.replaced(e, {"Path": "/c", "CFBundleShortVersionString": "1"}))
+
     def test_quick_refresh_off_signs_every_app_again(self):
         state.save_settings({"quick_refresh": False})
         try:

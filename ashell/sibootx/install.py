@@ -661,7 +661,7 @@ def install(session, prepared, status):
 # another app), `ipa` the IPA it was signed from, kept for signing it again.
 FIELDS = {"bundle_id": "", "original_id": "", "name": "", "version": "", "build": "", "channel": "", "ipa": "",
           "team": "", "cert_serial": "", "expires": 0, "installed_at": 0, "source_url": "", "origin": "",
-          "store_key": ""}
+          "store_key": "", "path": ""}
 
 
 class Installed:
@@ -728,6 +728,29 @@ ANOTHER_CERTIFICATE = "it was signed with another certificate"
 APP_ID_EXPIRED = "its App ID had expired"
 NO_NEW_PROFILE = "its new profile could not be installed"
 QUICK_OFF = "Quick refresh is off"
+REPLACED = "another tool had installed it"
+
+
+def replaced(entry, app):
+    """Whether another tool installed `entry` again since siboot X did (BariStore's issue 127): its folder on the
+    iPhone (`app`, as installation_proxy lists it) is another. New profiles alone may not keep that copy running, so
+    it's signed again, where siboot X has the IPA of the version that is there."""
+    at = app.get("Path")
+    if not entry.path or not isinstance(at, str) or not at or at == entry.path:
+        return False
+    log("refresh: %s: its folder on the iPhone changed: another tool installed it again" % entry.name)
+    return os.path.isfile(entry.ipa) and app.get("CFBundleShortVersionString") == entry.version
+
+
+def note_places(apps):
+    """Keeps the folder of each app siboot X installed since it last looked (`path`)."""
+    at = {a.get("CFBundleIdentifier"): a["Path"] for a in apps if isinstance(a.get("Path"), str)}
+    entries = installed()
+    new = [e for e in entries if not e.path and at.get(e.bundle_id)]
+    for e in new:
+        e.path = at[e.bundle_id]
+    if new:
+        save(entries)
 
 
 class Quick:
