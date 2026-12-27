@@ -41,7 +41,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import app as app_mod
-from . import ashell, catalog, fullscreen, location, maps, routes, state, switch
+from . import ashell, catalog, fullscreen, location, maps, routes, sounds, state, switch
 from .apple import anisette
 from .device import direct, wireguard
 from .log import line as log
@@ -306,6 +306,10 @@ class Handler(BaseHTTPRequestHandler):
             self._body(1 << 10)
             app.hidden_at = time.time()
             return self._send(204)
+        if route == "/api/sound":
+            self._body(1 << 10)
+            self._send(204)
+            return sounds.play(query)
         if route == "/api/switch":
             # Settings › Switching from another version?: the switch file's
             # text (or a file found in a-Shell's folder) and its password.
@@ -938,8 +942,12 @@ def action(app, r, web):
             return {"ok": True, "message": app.report(a == "checks")}
         if a == "report":
             out = app.report_issue("bug" if _s(r, "kind") == "bug" else "idea", _s(r, "title"), _s(r, "text"),
-                             r.get("logs") is True)
+                                   r.get("logs") is True, r.get("crashes") is True)
             return dict(out, ok=True)
+        if a == "crashes":
+            return task("crashes", "Looking for crash logs", lambda x: x.find_crashes())
+        if a == "crash_log":
+            return dict(app.crash_log(_s(r, "name")), ok=True)
         if a == "open_shortcuts":
             return {"ok": app.open_app("shortcuts://")}
         if a == "quit":

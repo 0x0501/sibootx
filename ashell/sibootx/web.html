@@ -588,6 +588,7 @@ const ICONS = {
   person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5a7.5 7.5 0 0 1 15 0',
   list: 'M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01',
   sliders: 'M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4M4 12h3M11 12h9M9 10v4',
+  sound: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11',
   sun: 'M12 16.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4',
   help: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.6 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.7M12 16.9v.01',
   heart: 'M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.4 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z',
@@ -1047,7 +1048,7 @@ async function act(action, args, quiet) {
     const r = await fetch('api/action', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                          body: JSON.stringify(Object.assign({action}, args || {}))});
     const j = await r.json();
-    if (j && j.ok === false && j.message && !quiet) toast(j.message, true);
+    if (j && j.ok === false && j.message && !quiet) { sound('error'); toast(j.message, true); }
     return j || {};
   } catch (e) {
     if (!quiet) toast('siboot X isn’t answering.', true);
@@ -1197,7 +1198,7 @@ function toPip() {
 /** Called straight from a tap: kind "pair" or "certs". */
 function startPip(kind) {
   pipWanted = kind; pipSince = Date.now(); pipWentHidden = false; pipSeen = false;
-  pipDraw(); toPip(); pipVid.play().catch(() => {});
+  soundsRest(); pipDraw(); toPip(); pipVid.play().catch(() => {});
 }
 function stopPip() {
   if (!pipWanted) return;
@@ -1248,9 +1249,105 @@ function pipFollow() {
 /** Its button, in the popup that waits, once it had time to open (or after it closed). */
 const offerPip = () => !!pipWanted && !inPip() && (pipSeen || Date.now() - pipSince > 4000);
 
+// ------------------------------------------------------------------ sounds
+
+/** iLoader X's sound effects. In a-Shell siboot X plays them as system sounds (sounds.py); elsewhere this page draws them,
+ *  note by note as iLoader X does, and plays them as ambient sound: Silent Mode mutes them, and other apps' sound goes on. */
+function sound(name) {
+  if (!S || !S.settings || !S.settings.sounds || document.hidden) return;
+  if (S.sounds) { try { navigator.sendBeacon('api/sound?' + name); } catch (e) { /* no beacon */ } return; }
+  try { playSound(name); } catch (e) { /* a browser without Web Audio */ }
+}
+// A note: [pitch, ring, {at, to, glide, level, attack, over: [[overtone, level, ring]]}]. A sound: [notes, click, s, loudest].
+const SOUNDS = (() => {
+  const WOOD = [[2, .3, .6], [3, .08, .4]], MALLET = [[2, .28, .55], [3, .1, .35], [4.2, .05, .25]],
+        GLASS = [[2, .22, .5], [3.01, .08, .3], [5.4, .035, .15]], MUTED = [[2, .45, .45], [3, .12, .3]], SOFT = [[2, .2, .5]];
+  return {
+    press: [[[640, .035, {to: 420, glide: .05, attack: .001, over: WOOD}], [1760, .018, {level: .16, attack: .001}]], .3, .18, .5],
+    tap: [[[1900, .012, {to: 1450, glide: .012, attack: .0008, over: [[2, .25, .5]]}]], .22, .07, .32],
+    tick: [[[2600, .006, {to: 2250, glide: .006, attack: .0005}]], .12, .04, .2],
+    rise: [[[990, .04, {over: SOFT}], [1480, .07, {at: .05, over: SOFT}]], 0, .26, .3],
+    fall: [[[1480, .04, {over: SOFT}], [990, .07, {at: .05, over: SOFT}]], 0, .26, .26],
+    dismiss: [[[1150, .05, {to: 540, glide: .09, attack: .003, over: [[2, .15, .5]]}]], 0, .2, .24],
+    success: [[880, 1108.73, 1318.51, 1760].map((p, i) => [p, i === 3 ? .42 : .16, {at: i * .075, level: .8 + i * .065, over: MALLET}]), 0, 1.35, .5],
+    error: [[[659.25, .11, {to: 650, glide: .1, attack: .004, over: MUTED}],
+             [523.25, .2, {at: .14, to: 512, glide: .25, attack: .004, over: MUTED}]], 0, .95, .52],
+    attention: [[[784, .05, {level: .55, over: GLASS}], [1046.5, .34, {at: .065, over: GLASS}]], 0, 1.2, .45],
+  };
+})();
+function drawSound([notes, click, length, peak], rate) {
+  const count = Math.floor(length * rate), mix = new Float32Array(count);
+  for (const [pitch, ring, {at = 0, to = 0, glide = 0, level = 1, attack = .002, over = []}] of notes) {
+    const first = Math.floor(at * rate), last = Math.min(count, first + Math.floor(ring * 9 * rate));
+    const slide = to && glide ? Math.log(to / pitch) : 0, partials = [[1, 1, ring], ...over.map(([r, l, s]) => [r, l, ring * s])];
+    for (let i = first, phase = 0; i < last; i++) {
+      const t = (i - first) / rate;
+      phase += 2 * Math.PI * pitch * Math.exp(slide * Math.min(slide ? t / glide : 0, 1)) / rate;
+      let v = 0;
+      for (const [ratio, part, rings] of partials) v += part * Math.sin(phase * ratio) * Math.exp(-t / rings);
+      mix[i] += level * (t < attack ? Math.sin(Math.PI / 2 * t / attack) ** 2 : 1) * v;
+    }
+  }
+  for (let i = 0, before = 0; click && i < Math.min(count, rate / 100); i++) {
+    const noise = Math.random() * 2 - 1;
+    mix[i] += click * (noise - before) * Math.exp(-i / rate / .0012);
+    before = noise;
+  }
+  const fade = Math.min(count, Math.floor(.008 * rate));
+  for (let i = 0; i < fade; i++) mix[count - 1 - i] *= i / fade;
+  const loudest = mix.reduce((m, v) => Math.max(m, Math.abs(v)), 1e-6);
+  return mix.map(v => v / loudest * peak);
+}
+let audio = null, audioRests = 0;
+const pictureOn = () => typeof pipWanted !== 'undefined' && (!!pipWanted || inPip());
+const drawnSounds = {};
+function playSound(name) {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  // The Picture in Picture that keeps the app running has the page's audio session: it's left alone.
+  if (!SOUNDS[name] || !Context || pictureOn()) return;
+  if (navigator.audioSession) navigator.audioSession.type = 'ambient';
+  audio = audio || new Context();
+  const rate = audio.sampleRate;
+  if (!drawnSounds[name]) {
+    const made = drawSound(SOUNDS[name], rate);
+    drawnSounds[name] = audio.createBuffer(1, made.length, rate);
+    drawnSounds[name].getChannelData(0).set(made);
+  }
+  const play = () => { const s = audio.createBufferSource(); s.buffer = drawnSounds[name]; s.connect(audio.destination); s.start(); };
+  // Suspended while quiet. It wakes only in a tap: a sound nobody tapped for may stay out.
+  if (audio.state === 'running') play(); else audio.resume().then(play, () => {});
+  clearTimeout(audioRests);
+  audioRests = setTimeout(() => { if (audio) audio.suspend().catch(() => {}); }, 60000);
+}
+/** Before a video plays: the page's audio session is the video's again. */
+function soundsRest() {
+  if (audio) { audio.suspend().catch(() => {}); }
+  if (navigator.audioSession) navigator.audioSession.type = 'auto';
+}
+document.addEventListener('click', e => {
+  // A switch says what it did itself (`change`).
+  const el = e.target.closest && e.target.tagName !== 'INPUT' && e.target.closest('button, a, summary, [role=button]');
+  if (!el || el.disabled) return;
+  const closes = el.closest('.popup') && /^(Cancel|Close|Done|Later|Not now|OK)$/.test(el.textContent.trim()) && !el.matches('.primary');
+  sound(closes ? 'dismiss' : el.matches('.btn.primary') ? 'press' : el.matches('.btn') ? 'tap' : 'tick');
+}, true);
+document.addEventListener('change', e => { if (e.target.type === 'checkbox') sound(e.target.checked ? 'rise' : 'fall'); }, true);
+
+/** What there is to say since the last poll, once: something wrong before something done, before what waits for you. */
+function soundOf(old, next) {
+  const a = [old.run, old.task || {}], b = [next.run, next.task || {}];
+  const ended = i => !b[i].running && (a[i].running || b[i].error !== a[i].error || b[i].result !== a[i].result);
+  if ([0, 1].some(i => ended(i) && b[i].error && !cancelled(b[i].error))) return 'error';
+  if ((ended(0) && a[0].running && b[0].done) || (ended(1) && b[1].result)) return 'success';
+  const asks = s => [s.question && s.question.id, s.pairing && s.pairing.code];
+  return asks(next).some((v, i) => v && v !== asks(old)[i]) ? 'attention' : '';
+}
+
 /** What changed since the last poll that the page reacts to on its own. */
 function track(old, next) {
   if (!old) return;
+  const says = soundOf(old, next);
+  if (says) sound(says);
   if (JSON.stringify(old.choice) !== JSON.stringify(next.choice)) ui.versionsAsked = null;
   // A list read again (after an install, say) is read when its page next opens.
   if (old.apps && !next.apps) { delete ui.loaded.myapps; delete ui.loaded['tools/apps']; }
@@ -1268,6 +1365,7 @@ function toolShown(tool) {
   const r = ui.route;
   if (tool === 'settings') return ui.settings;
   if (tool === 'about') return ui.settings || r === 'about';
+  if (tool === 'crashes') return ui.settings;
   if (tool === 'install') return r === 'install' || r.startsWith('tools/sources');
   if (tool === 'apps') return r === 'myapps' || r === 'tools/apps';
   if (tool === 'customize') return r === 'install/customize';
@@ -3808,7 +3906,7 @@ function drawSheet() {
   const sig = JSON.stringify([S.account, S.accounts, S.anisette, S.anisette_servers, S.anisette_added, ui.anisette && [ui.anisette.http, ui.anisette.busy, ui.anisette.error], ui.sheetRedraw,
                              S.device, S.downloads, ui.log, ui.sizes, ui.checking, S.settings, S.direct, (S.devices || {}).target, S.enterprise, ui.switchFiles,
                              taskFor('settings'), taskFor('about'), S.version, busy(),
-                             ui.report && [ui.report.kind, ui.report.logs, ui.report.sent], wg && wg.error]);
+                             ui.report && [ui.report.kind, ui.report.logs, ui.report.crashes, ui.report.sent], S.crashes, taskFor('crashes'), wg && wg.error]);
   if (el._body._sig !== sig) {
     const at = el._body._sig === undefined ? null : measure(el._body);
     patch(el._body, sig, settingsBody);
@@ -3984,6 +4082,9 @@ function settingsBody() {
           'without ' + APP() + '’s bar, above the keyboard, turning with the iPhone. Quit siboot X (below) brings the ' +
           'terminal back.', (S.settings || {}).full_screen === true, v => saveSetting({full_screen: v})))),
     colorsCard(),
+    card(sectionTitle('sound', 'Sounds'), h('div', {class: 'rows'},
+      toggleRow('sounds', 'Sound effects', 'For taps, and when something is done or needs you. Silent Mode mutes them.',
+        (S.settings || {}).sounds, v => { saveSetting({sounds: v}); }))),
     card(sectionTitle('file', 'Storage'),
       meta('The IPAs installed apps are signed from are stored: a refresh that signs an app again needs its IPA. ' +
            'The rest is cache.'),
@@ -3998,6 +4099,7 @@ function settingsBody() {
           onok: async () => { const j = await act('clear_ipas'); if (j.ok) toast(j.message); loadSizes(); }}),
           {danger: true, disabled: busy()}))),
     helpCard(),
+    crashCard(),
     card(sectionTitle('list', 'Log'),
       meta('One block of text to share when something fails. Never includes passwords, codes, tokens or keys; the ' +
            'email and UDID are shortened.'),
@@ -4074,12 +4176,31 @@ function colorsCard() {
     rows('color2', 'Secondary color', 'The page, cards, popups and quiet buttons use a faint shade of it.'));
 }
 
+/** Settings › Crash logs: those iOS keeps of the apps siboot X installs, what each says, and the file. */
+function crashCard() {
+  const show = async c => {
+    const j = await act('crash_log', {name: c.name});
+    if (!j.ok) return;
+    localPopup({icon: 'warn', title: c.app + ' crash', message: crashDate(c), extra: h('pre', {class: 'log'}, j.brief),
+      ok: 'Save the file', onok: () => saveFile(j.file), also: ['Copy', () => copyText(j.brief)]});
+  };
+  return card(sectionTitle('file', 'Crash logs'), taskBox('crashes'),
+    S.crashes && S.crashes.length > 0 && h('div', {class: 'rows'}, S.crashes.map(c =>
+      h('button', {class: 'row choice', type: 'button', 'data-k': c.name, onclick: () => show(c)},
+        h('span', {class: 'grow text'}, h('div', {class: 'strong'}, c.app), h('div', {class: 'meta'}, crashDate(c) + ' · ' + c.why)),
+        icon('chevron', 'muted')))),
+    h('div', {class: 'btns'}, secondary(S.crashes ? 'Look again' : 'Look for crash logs', () => act('crashes'),
+      {icon: 'search', disabled: busy() || !S.device.paired})),
+    meta('Those of ' + APP() + ' and of the apps siboot X installs, from the last 30 days. Report a problem can send what they say.'));
+}
+const crashDate = c => new Date(c.date * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+
 /** Settings › Help (BariStore 1.3.4): Report a problem or Request or suggestion, written here and opened as a new
  *  GitHub issue on siboot X's repository. The Apple ID, names and the device's name never reach it; the log only with
  *  Send logs. */
 function helpCard() {
   const r = ui.report;
-  const pick = kind => { ui.report = {kind, title: '', text: '', logs: true, sent: null}; render(); };
+  const pick = kind => { ui.report = {kind, title: '', text: '', logs: true, crashes: true, sent: null}; render(); };
   if (!r) {
     return card(sectionTitle('help', 'Help'),
       meta('Something not working, or an idea? It goes to siboot X’s GitHub as a new issue, which you check and ' +
@@ -4089,7 +4210,8 @@ function helpCard() {
   }
   const bug = r.kind === 'bug';
   const send = async () => {
-    const j = await act('report', {kind: r.kind, title: r.title, text: r.text, logs: bug && r.logs});
+    const j = await act('report', {kind: r.kind, title: r.title, text: r.text, logs: bug && r.logs,
+                                  crashes: bug && r.crashes && (S.crashes || []).length > 0});
     if (!j.ok) return;
     r.sent = j;
     toast(j.message, !j.opened && !j.url);
@@ -4104,7 +4226,9 @@ function helpCard() {
       placeholder: bug ? 'What you did, what you expected, what happened.' : 'What it should do, and why.',
       oninput: e => { r.text = e.target.value; }}),
     bug && h('div', {class: 'rows'}, toggleRow('report-logs', 'Send logs', 'The log has no password, token or key.',
-      r.logs, v => { r.logs = v; render(); })),
+      r.logs, v => { r.logs = v; render(); }),
+      (S.crashes || []).length > 0 && toggleRow('report-crashes', 'Send crash logs', 'What the ' + S.crashes.length + ' found below say.',
+        r.crashes, v => { r.crashes = v; render(); })),
     h('div', {class: 'btns'}, primary(r.sent ? 'Make it again' : 'Continue on GitHub', send, {disabled: busy()}),
       r.sent && r.sent.url && !r.sent.opened && h('a', {class: 'btn secondary', href: r.sent.url, target: '_blank',
         rel: 'noopener'}, 'Open GitHub'),

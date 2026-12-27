@@ -164,15 +164,19 @@ def redact(text, words):
     return scrub(text)
 
 
-def issue(app, kind, title, text, logs, words=None):
+def issue(app, kind, title, text, logs, crashes=(), words=None):
     """A GitHub issue to open (`kind` "bug": Report a problem, "idea":
     Request or suggestion): (its address, the whole report, whether the
     address holds less: the log's oldest lines, or all of it when the text
-    alone is too long, are then left for the clipboard)."""
+    alone is too long, are then left for the clipboard). `crashes`: the crash
+    logs that go with it, each in a few lines (crashes.brief)."""
     words = private_words() if words is None else words
     title = redact(" ".join(title.split()) or " ".join(text.split())[:80], words)
     title = ("[Bug] " if kind == "bug" else "[Feature Request] ") + title
     head = "%s\n\n%s" % (redact(text.strip(), words), environment())
+    if kind == "bug":
+        head += "".join("\n\n<details><summary>%s crash, %s</summary>\n\n```\n%s\n```\n</details>" % (
+            c["app"], time.strftime("%Y-%m-%d %H:%M", time.localtime(c["date"])), redact(c["brief"], words)) for c in crashes)
     log = redact(report(app, False), words).splitlines() if kind == "bug" and logs else []
 
     def body(lines):

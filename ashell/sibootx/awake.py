@@ -58,6 +58,10 @@ class ObjC:
     def string(self, text):
         return self.call(ID, self.cls("NSString"), "stringWithUTF8String:", (ctypes.c_char_p, text.encode()))
 
+    def text(self, string):
+        """An NSString's text."""
+        return (self.call(ctypes.c_char_p, string, "UTF8String") or b"").decode() if string else ""
+
     def pool(self):
         return self.lib.objc_autoreleasePoolPush()
 

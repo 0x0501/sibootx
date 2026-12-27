@@ -37,7 +37,7 @@ import textwrap
 import threading
 import time
 
-from . import VERSION, ashell, held, state
+from . import VERSION, ashell, held, sounds, state
 from .log import line as log
 
 COMMANDS = ("location", "places", "route", "pairing", "devmode", "loopback")       # commands.py
@@ -762,6 +762,7 @@ def serve(saved, restarted, kept):
         say(style(DIM, "its log, refresh to refresh your"))
         say(style(DIM, "apps."))
     app.refresh_catalog()
+    sounds.prepare()
 
     typed = kept.get("lines")
     if typed is None:

@@ -17,6 +17,7 @@ INSTALL = ("com.apple.mobile.installation_proxy.shim.remote",)
 HOUSE_ARREST = ("com.apple.mobile.house_arrest.shim.remote",)
 MISAGENT = ("com.apple.misagent.shim.remote",)
 HEARTBEAT = ("com.apple.mobile.heartbeat.shim.remote",)
+CRASHES = ("com.apple.crashreportcopymobile.shim.remote",)
 AMFI = ("com.apple.amfi.lockdown.shim.remote",)
 
 
@@ -227,6 +228,22 @@ class Afc:
             except Exception:
                 pass
         return bytes(out)
+
+
+def crash_reports(session, pick, most):
+    """The crash reports iOS keeps for Analytics Data that `pick` chooses from
+    their paths: [(path, bytes)], `most` bytes of each. Nothing is removed
+    from the iPhone."""
+    afc = Afc(ServiceConn.open(session, CRASHES))
+    try:
+        paths = afc.read_dir("/")
+        try:
+            paths += ["Retired/" + name for name in afc.read_dir("/Retired")]
+        except ServiceError:
+            pass                # nothing retired yet
+        return [(path, afc.read_file("/" + path, most)) for path in pick(paths)]
+    finally:
+        afc.close()
 
 
 # --- installation_proxy -----------------------------------------------------------

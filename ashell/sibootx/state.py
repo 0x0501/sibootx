@@ -96,12 +96,12 @@ def read_text(name, default=""):
 # is only reached through; store_sign_in: SideStore and AltStore open signed in, store_password: with the password where
 # a token isn't enough (courier.py); anisette_client: what this iPhone's own anisette engine says it is
 # (apple/clientconfig.py), keep_anisette_client: a reset of adi.pb leaves it;
-# device_ip: where the loopback finds this iPhone ("": 10.7.0.1), for a LocalDevVPN whose addresses were changed; color, color2: the page's main and secondary color, six hex digits ("" = garnet).
+# sounds: the page's sound effects (sounds.py); device_ip: where the loopback finds this iPhone ("": 10.7.0.1), for a LocalDevVPN whose addresses were changed; color, color2: the page's main and secondary color, six hex digits ("" = garnet).
 DEFAULTS = {"theme": "system", "oled": False, "increased_memory": True, "remove_extensions": False,
             "main_profile": True, "anisette": "", "anisette_before": "", "anisette_servers": [], "jit_scripts": {},
             "quick_refresh": True, "full_screen": False, "direct_connection": True, "pause_vpn": False,
             "color": "", "color2": "", "store_sign_in": True, "store_password": False, "anisette_client": {},
-            "keep_anisette_client": True, "device_ip": ""}
+            "keep_anisette_client": True, "device_ip": "", "sounds": True}
 
 _settings_lock = threading.Lock()
 

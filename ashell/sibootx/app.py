@@ -18,8 +18,8 @@ import threading
 import time
 import traceback
 
-from . import VERSION, ashell, catalog, courier, customize, devices, enterprise, expiry, handoff, held, http, install, lcapps, location, loopback, maps, \
-    mobiledata, planner, routes, sources, state, switch
+from . import VERSION, ashell, catalog, courier, crashes, customize, devices, enterprise, expiry, handoff, held, http, install, lcapps, location, loopback, maps, \
+    mobiledata, planner, routes, sounds, sources, state, switch
 from .apple import accounts, anisette, clientconfig, gsa, portal as portal_mod
 from .device import direct, dvt, jit, lockdown, services, session as session_mod, tcp, tls_psk, xpc
 from .log import line as log
@@ -367,6 +367,7 @@ class App:
         self.session = None
         self.facts = None           # the iPhone's model and iOS (RSD's ProductType, OSVersion), once connected
         self.apple_pair = None      # (GrandSlam, Account)
+        self.crash_logs = []        # what find_crashes read (crashes.kept)
         self.answers = {}           # question id -> [Event, answer]
         self.job = 0                # which install or task runs: a cancelled one ends without a word
         self.current = None         # its Cancel (an Event), which its thread also has in `local`
@@ -407,7 +408,7 @@ class App:
             "enterprise": [], "self_update": None,
             "run": self._run(catalog.ILOADERX), "task": None,
             "question": None, "next_id": 0, "pairing": None, "versions": None, "madeira_stable": None,
-            "apps": None, "profiles": None, "certs": None, "certs_xcode": 0, "targets": None, "app_ids": None, "app_ids_info": None, "portal": None, "jit_apps": None, "jit_txm": False,
+            "apps": None, "profiles": None, "certs": None, "certs_xcode": 0, "targets": None, "app_ids": None, "app_ids_info": None, "portal": None, "crashes": None, "jit_apps": None, "jit_txm": False,
             "lc_apps": None, "discovered": None,
             "catalog": sources.cached_catalog(), "sources": sources.sources(), "refreshing": False,
         }
@@ -497,6 +498,7 @@ class App:
                 "anisette_client": self.anisette_client(),
                 "anisette_added": anisette.added(), "enterprise": i["enterprise"],
                 "self_update": i["self_update"], "mobile": dict(i["mobile"]), "loopback": loopback.info(),
+                "crashes": i["crashes"], "sounds": sounds.ready(),
                 "self_pair": flow.can_self_pair(), "lockdown_works": flow.lockdown_works(),
                 "this_ios": ashell.ios_text(), "direct": direct_view,
             }
@@ -3689,6 +3691,8 @@ class App:
         """Settings › Reset siboot X: forgets the Apple ID session, the
         pairing, sources, settings, downloads and its app list. Apps stay on
         the iPhone."""
+        with self.lock:
+            self.crash_logs, self.i["crashes"] = [], None
         with self.apple_lock:
             self.apple_pair = self.typed = None
         self.drop_session()
@@ -4038,7 +4042,29 @@ class App:
         threading.Thread(target=restart, daemon=True).start()
         return "Updated to %s. siboot X starts again; this page reloads by itself." % version
 
-    def report_issue(self, kind, title, text, logs):
+    def find_crashes(self):
+        """Settings › Crash logs: the newest ones of the apps siboot X
+        installs, and of the app it runs in."""
+        s = self.device_for_tool()
+        self.status("Looking for crash logs")
+        installed = [e.name for e in install.installed()]
+        found = [crashes.kept(path, data, installed) for path, data in
+                 services.crash_reports(s, lambda paths: crashes.pick(paths, installed), crashes.MOST)]
+        log("crashes: %d on this iPhone from the last %d days" % (len(found), crashes.DAYS))
+        with self.lock:
+            self.crash_logs = found
+            self.i["crashes"] = [{k: c[k] for k in ("name", "app", "date", "why")} for c in found]
+        return "" if found else "No crash logs from the last %d days." % crashes.DAYS
+
+    def crash_log(self, name):
+        """One of those found, to read and to save."""
+        c = next((c for c in self.crash_logs if c["name"] == name), None)
+        if c is None:
+            raise Failure("That crash log isn't here any more. Look again.")
+        return {"brief": c["brief"], "file": {"name": c["name"] + ".txt", "type": "text/plain",
+                                                "data": base64.b64encode(c["text"].encode()).decode()}}
+
+    def report_issue(self, kind, title, text, logs, with_crashes=False):
         """Settings › Help › Report a problem or Request or suggestion: a new
         GitHub issue with it, opened in the browser (`doctor.issue`). The
         whole report is copied when the address holds less, or when the
@@ -4046,7 +4072,7 @@ class App:
         from . import doctor
         if not (title.strip() or text.strip()):
             raise Failure("Write what happened first." if kind == "bug" else "Write your request first.")
-        url, whole, cut = doctor.issue(self, kind, title, text, logs)
+        url, whole, cut = doctor.issue(self, kind, title, text, logs, self.crash_logs if with_crashes else ())
         opened = self.open_app(url)
         copied = bool((cut or not opened) and ashell.copy(whole))
         if not opened:
