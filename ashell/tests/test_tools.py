@@ -228,6 +228,17 @@ class ClientConfiguration(Patched):
         self.assertEqual(anisette.Anisette("https://ani.example", anisette.claim_info(anisette.CURRENT_MAC, adv)).info,
                          anisette.claim_info(anisette.CURRENT_MAC, None))
 
+    def test_an_identity_is_made_with_a_macs_serial_number(self):
+        """What -29004 was about: Apple refuses one made without, or with SideStore's 0."""
+        app = app_mod.App()
+        sent = lambda a: a._provisioning_headers()["X-Apple-I-SRL-NO"]
+        server = anisette.Anisette("https://ani.example", anisette.claim_info(anisette.CURRENT_MAC, None))
+        self.assertEqual((sent(server), sent(anisette.OnDevice())), ("C02000000000", "C02000000000"))
+        for own, told in (("0", "C02000000000"), ("X", "C02000000000"), ("C02ABCDEFGHJ", "C02ABCDEFGHJ")):
+            app.set_anisette_client({"customSerialNumber": own})
+            self.assertEqual(sent(anisette.OnDevice()), told)
+            self.assertEqual(sent(server), "C02000000000")
+
     def test_what_couldnt_be_sent_is_refused(self):
         app = app_mod.App()
         for values in ({"clientInfo": "a Mac"}, {"userAgent": "akd\r\nX: y"}, {"customDeviceID": "123"},

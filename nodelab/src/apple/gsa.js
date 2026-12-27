@@ -61,11 +61,15 @@ const MAX_IDENTITIES = 20;
 const MAX_MISMATCHED = 2;
 // On this iPhone's own engine, which has no second server to go on with and asks nobody but Apple: on 2026-12-26 Apple
 // took 3 of 93 new identities, so twenty failed about every second time. A hundred fail about once in 25; the average is
-// two minutes.
+// two minutes. Both are from before an identity was made with a serial number (anisette.SERIAL): on 2026-12-27 Apple took
+// the first one each time, and these are only what's left if it changes its mind again.
 const MAX_ON_DEVICE = 100;
 /** The app the password exchange (`init`, `complete`) says it comes from: since 2026-12-25 Apple answers an `init` that
  *  names none with -20970, whatever the address (SideInstaller 2.7.1). The other requests are read without a name. */
 const APP_HEADERS = { 'X-Apple-I-Client-Bundle-Id': 'com.iamgasgass.sibootx', 'X-Apple-Client-App-Name': 'siboot X' };
+/** What iloader names since 2.4.8, there and in `cpd`: asked once more with, when Apple answers siboot X's own name with
+ *  -20970. That answer comes before the password is sent, so asking again risks no lock. */
+const XCODE_HEADERS = { 'X-Apple-I-Client-Bundle-Id': 'com.apple.dt.Xcode', 'X-Apple-Client-App-Name': 'Xcode' };
 /** gsa.apple.com didn't answer its first request, which uses no anisette data: every server would fail it the same way. */
 class AppleUnreachable extends Error {}
 class ServiceRefused extends LoginError {
@@ -268,14 +272,21 @@ async function srpLogin(gs, email, password) {
   const url = await other(() => gs.url('gsService'));
   let headers = await other(() => gs.headers());
   const client = new srp.Client(srp.GRANDSLAM);
-  const init = h => requestBody({ A2k: client.public(), cpd: h.cpd(), o: 'init', ps: ['s2k', 's2k_fo'], u: email });
+  let app = APP_HEADERS;
+  const cpd = () => (app === XCODE_HEADERS ? { ...headers.cpd(), capp: 'Xcode' } : headers.cpd());
+  const init = () => post(gs, url, requestBody({ A2k: client.public(), cpd: cpd(), o: 'init', ps: ['s2k', 's2k_fo'], u: email }), app);
 
-  let r1 = await post(gs, url, init(headers), APP_HEADERS);
+  let r1 = await init();
   const sim = resyncSim(r1);
   if (sim !== null) {
     log('gsa: Apple asked for an anisette resync (hsc 434)');
     headers = await other(() => gs.resync(sim));
-    r1 = await post(gs, url, init(headers), APP_HEADERS);
+    r1 = await init();
+  }
+  if (isDict(r1.Status) && Number(r1.Status.ec) === -20970) {
+    log("gsa: Apple answered -20970 to siboot X's name; asking once more with Xcode's");
+    app = XCODE_HEADERS;
+    r1 = await init();
   }
   check(r1);
   const data = (d, k) => {
@@ -295,7 +306,7 @@ async function srpLogin(gs, email, password) {
   const x = srp.xWithoutUser(srp.GRANDSLAM, salt, derived);
   const session = await other(() => client.process(Buffer.from(email, 'utf8'), salt, bPub, x));
 
-  const r2 = await post(gs, url, requestBody({ M1: session.clientProof, c, cpd: headers.cpd(), o: 'complete', u: email }), APP_HEADERS);
+  const r2 = await post(gs, url, requestBody({ M1: session.clientProof, c, cpd: cpd(), o: 'complete', u: email }), app);
   check(r2);
   if (!srp.same(data(r2, 'M2'), session.serverProof)) throw new Other("Apple's server proof did not verify");
   const sealed = data(r2, 'spd');

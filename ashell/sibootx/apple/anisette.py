@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import threading
 import time
 import uuid
@@ -192,6 +193,14 @@ AKD_USER_AGENT = "akd/1.0 CFNetwork/808.1.4"
 # `<Mac OS X;26.6;25F84>` is taken.
 CURRENT_MAC_CLIENT_INFO = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 CURRENT_MAC_USER_AGENT = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
+# The Mac's serial number Apple is told as it provisions an identity (`_provisioning_headers`), iloader's (2.4.7). It's
+# what -29004 was about: since December 2026 Apple turns down, at the first sign-in, nearly every identity provisioned
+# without one, and adding it later doesn't help. On 2026-12-27, through this engine and with made-up accounts, Apple
+# took 20 of 20 identities provisioned with it and 1 of 21 without, whether or not the sign-in's own requests said it.
+# So it's sent there alone, and an identity from before that Apple took is kept. It has to look like a Mac's: 0, what
+# SideStore's configuration files say, is refused like none.
+SERIAL = "C02000000000"
+MAC_SERIAL = re.compile("[A-Z0-9]{10,12}")
 # Stock client infos of anisette-v3-server/omnisette: every public server
 # that still hands them out runs Apple's Android library.
 STOCK_CLIENTS = ("<MacBookPro13,2> <macOS;13.1;22C65>", "<MacBookPro15,1> <Mac OS X;10.15.2;19C57>")
@@ -375,6 +384,14 @@ class Anisette:
     def local_user(self):
         return hashlib.sha256(self.keychain_id).hexdigest()
 
+    def serial(self):
+        return SERIAL
+
+    def _provisioning_headers(self):
+        """Which Mac asks Apple for an identity."""
+        return {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id(),
+                "X-Apple-I-SRL-NO": self.serial()}
+
     def forget(self):
         self.keychain_id, self.adi_pb = os.urandom(16), None
         try:
@@ -477,7 +494,7 @@ class Anisette:
             ws = http.websocket(ws_url, timeout=30)
         except http.HttpError as e:
             raise RuntimeError("anisette provisioning socket: %s" % e) from e
-        extra = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()}
+        extra = self._provisioning_headers()
         try:
             while True:
                 try:
@@ -572,6 +589,10 @@ class OnDevice(Anisette):
     def local_user(self):
         return self.config.get("customLocalUserID") or super().local_user()
 
+    def serial(self):
+        own = self.config.get("customSerialNumber") or ""
+        return own if MAC_SERIAL.fullmatch(own) else SERIAL
+
     def forget(self, saved=True):
         self.keychain_id, self.host, self.adi_pb, self.routing = os.urandom(16), os.urandom(16), None, ""
         if saved:
@@ -624,7 +645,7 @@ class OnDevice(Anisette):
         """Has Apple provision a new identity: the two requests a new Mac
         makes, with no Apple Account in them. Its first passwords."""
         start, finish = gs.url("midStartProvisioning"), gs.url("midFinishProvisioning")
-        extra = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()}
+        extra = self._provisioning_headers()
         log("anisette: provisioning this iPhone's identity with Apple")
         spim = _blob(gs.plist_post(start, {"Header": {}, "Request": {}}, extra), "spim")
         with macadi.Adi(daemon, self.host) as adi:

@@ -166,6 +166,7 @@ impl Anisette {
         let mut extra = crate::http::HeaderMap::new();
         extra.insert("X-Apple-I-MD-LU", self.local_user());
         extra.insert("X-Mme-Device-Id", self.device_id());
+        extra.insert("X-Apple-I-SRL-NO", self.serial());
         let asking = |request: Dictionary| {
             let mut body = Dictionary::new();
             body.insert("Header".into(), Value::Dictionary(Dictionary::new()));
@@ -336,11 +337,16 @@ mod tests {
             "clientInfo": mac, "userAgent": "akd/9", "customDeviceID": device, "customLocalUserID": "0",
             "customSerialNumber": "C02X", "customRoutingInfo": "42", "customLocale": "it_IT", "customTimeZone": "CET",
             "customXcodeVersion": "26.0 (26A242)"})).unwrap());
-        let a = Anisette::of_this_iphone();
+        let mut a = Anisette::of_this_iphone();
         assert_eq!((a.info.client_info.as_str(), a.info.user_agent.as_str(), a.info.xcode(), a.info.locale()),
                    (mac, "akd/9", "26.0 (26A242)", "it_IT"));
         assert!(a.adi_pb.is_none() && a.state_path() != own.state_path());
         assert_eq!((a.device_id().as_str(), a.local_user().as_str()), (device, "0"));
+        // -29004: an identity is made with a Mac's serial number, whatever else a file says (SideStore's: 0).
+        assert_eq!(a.serial(), "C02000000000");
+        a.config.insert("customSerialNumber".into(), "C02ABCDEFGHJ".into());
+        assert_eq!(a.serial(), "C02ABCDEFGHJ");
+        a.config.insert("customSerialNumber".into(), "C02X".into());
         let extra = configured_headers(&a.config, std::time::UNIX_EPOCH + Duration::from_millis(1500));
         assert_eq!(extra.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>(), [
             "X-Apple-I-MD-LU: 0", "X-Apple-I-SRL-NO: C02X", "X-Apple-I-MD-RINFO: 42", "X-Apple-Locale: it_IT",

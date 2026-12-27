@@ -139,6 +139,13 @@ const siblings = server => (chosen() ? [] : sameLibrary(server).slice(1));
 const AKD_USER_AGENT = 'akd/1.0 CFNetwork/808.1.4';
 const CURRENT_MAC_CLIENT_INFO = '<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>';
 const CURRENT_MAC_USER_AGENT = 'AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)';
+// The Mac's serial number Apple is told as it provisions an identity, iloader's (2.4.7). It's what -29004 was about: since
+// December 2026 Apple turns down, at the first sign-in, nearly every identity provisioned without one, and adding it later
+// doesn't help. On 2026-12-27, with made-up accounts, Apple took 20 of 20 identities provisioned with it and 1 of 21
+// without, whether or not the sign-in's own requests said it. So it's sent there alone, and an identity from before that
+// Apple took is kept. It has to look like a Mac's: 0, what SideStore's configuration files say, is refused like none.
+const SERIAL = 'C02000000000';
+const MAC_SERIAL = /^[A-Z0-9]{10,12}$/;
 const STOCK_CLIENTS = ['<MacBookPro13,2> <macOS;13.1;22C65>', '<MacBookPro15,1> <Mac OS X;10.15.2;19C57>'];
 
 const isUrl = u => u.startsWith('https://') || u.startsWith('http://');
@@ -327,6 +334,12 @@ class Anisette {
 
   deviceId() { return uuidFromBytes(this.keychainId); }
   localUser() { return crypto.createHash('sha256').update(this.keychainId).digest('hex'); }
+  serial() { return SERIAL; }
+
+  /** Which Mac asks Apple for an identity. */
+  provisioningHeaders() {
+    return { 'X-Apple-I-MD-LU': this.localUser(), 'X-Mme-Device-Id': this.deviceId(), 'X-Apple-I-SRL-NO': this.serial() };
+  }
 
   forget() {
     this.keychainId = crypto.randomBytes(16); this.adiPb = null;
@@ -423,7 +436,7 @@ class Anisette {
       if (e instanceof http.HttpError) throw new Error('anisette provisioning socket: ' + e.message);
       throw e;
     }
-    const extra = { 'X-Apple-I-MD-LU': this.localUser(), 'X-Mme-Device-Id': this.deviceId() };
+    const extra = this.provisioningHeaders();
     try {
       for (;;) {
         let text;
@@ -481,6 +494,7 @@ class OnDevice extends Anisette {
 
   deviceId() { return this.config.customDeviceID || super.deviceId(); }
   localUser() { return this.config.customLocalUserID || super.localUser(); }
+  serial() { return MAC_SERIAL.test(this.config.customSerialNumber || '') ? this.config.customSerialNumber : SERIAL; }
 
   renew() { this.keychainId = crypto.randomBytes(16); this.host = crypto.randomBytes(16); this.adiPb = null; this.routing = ''; }
 
@@ -525,7 +539,7 @@ class OnDevice extends Anisette {
    *  them. Its first passwords. */
   async provision(gs, binary) {
     const start = gs.url('midStartProvisioning'), finish = gs.url('midFinishProvisioning');
-    const extra = { 'X-Apple-I-MD-LU': this.localUser(), 'X-Mme-Device-Id': this.deviceId() };
+    const extra = this.provisioningHeaders();
     log("anisette: provisioning this iPhone's identity with Apple");
     const spim = blob(await gs.plistPost(start, { Header: {}, Request: {} }, extra), 'spim');
     const made = await macadi.withAdi({ binary, host: this.host }, async adi => {

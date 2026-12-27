@@ -68,7 +68,9 @@ const MAX_MISMATCHED: usize = 2;
 /// On this iPhone's own engine, which has no second server to go on with and
 /// asks nobody but Apple: on 2026-12-26 Apple took 3 of 93 new identities, so
 /// twenty failed about every second time. A hundred fail about once in 25;
-/// the average is two minutes.
+/// the average is two minutes. Both are from before an identity was made with
+/// a serial number (`anisette::SERIAL`): on 2026-12-27 Apple took the first one
+/// each time, and these are only what's left if it changes its mind again.
 const MAX_ON_DEVICE: u32 = 100;
 /// What an answer gsa.apple.com didn't give starts with.
 const NO_APPLE: &str = "gsa.apple.com: ";
@@ -142,9 +144,14 @@ pub struct GrandSlam {
     renewing: tokio::sync::Mutex<()>,
 }
 
+fn status_code(response: &Dictionary) -> i64 {
+    response.get("Status").and_then(Value::as_dictionary).and_then(|s| s.get("ec"))
+        .and_then(Value::as_signed_integer).unwrap_or(0)
+}
+
 fn check(response: &Dictionary) -> Result<(), LoginError> {
     let status = response.get("Status").and_then(Value::as_dictionary);
-    let code = status.and_then(|s| s.get("ec")).and_then(Value::as_signed_integer).unwrap_or(0);
+    let code = status_code(response);
     if code == 0 {
         return Ok(());
     }
@@ -166,11 +173,22 @@ fn check(response: &Dictionary) -> Result<(), LoginError> {
 /// since 2026-12-25 Apple answers an `init` that names none with -20970,
 /// whatever the address (SideInstaller 2.7.1). The other requests are read
 /// without a name.
-fn app_headers() -> crate::http::HeaderMap {
+/// `xcode`: what iloader names since 2.4.8, there and in `cpd`, asked once
+/// more with when Apple answers siboot X's own name with -20970. That answer
+/// comes before the password is sent, so asking again risks no lock.
+fn app_headers(xcode: bool) -> crate::http::HeaderMap {
     let mut h = crate::http::HeaderMap::new();
-    h.insert("X-Apple-I-Client-Bundle-Id", "com.iamgasgass.sibootx");
-    h.insert("X-Apple-Client-App-Name", "siboot X");
+    h.insert("X-Apple-I-Client-Bundle-Id", if xcode { "com.apple.dt.Xcode" } else { "com.iamgasgass.sibootx" });
+    h.insert("X-Apple-Client-App-Name", if xcode { "Xcode" } else { "siboot X" });
     h
+}
+
+fn cpd_as(headers: &Headers, xcode: bool) -> Dictionary {
+    let mut d = headers.cpd();
+    if xcode {
+        d.insert("capp".into(), Value::String("Xcode".into()));
+    }
+    d
 }
 
 impl GrandSlam {
@@ -391,23 +409,28 @@ async fn srp_login(gs: &GrandSlam, email: &str, password: &str) -> Result<Stage,
     let group = srp::Group::rfc5054_2048_sha256();
     let client = srp::Client::new(&group);
 
-    let init = |headers: &Headers| {
+    let init = |headers: &Headers, xcode: bool| {
         let mut init = Dictionary::new();
         init.insert("A2k".into(), Value::Data(client.public()));
-        init.insert("cpd".into(), Value::Dictionary(headers.cpd()));
+        init.insert("cpd".into(), Value::Dictionary(cpd_as(headers, xcode)));
         init.insert("o".into(), Value::String("init".into()));
         init.insert("ps".into(), Value::Array(vec![Value::String("s2k".into()), Value::String("s2k_fo".into())]));
         init.insert("u".into(), Value::String(email.into()));
         request_body(init)
     };
-    let mut r1 = gs.plist_post(&url, &init(&headers), Some(app_headers())).await.map_err(gsa_failure)?;
+    let mut r1 = gs.plist_post(&url, &init(&headers, false), Some(app_headers(false))).await.map_err(gsa_failure)?;
     // Windows-library servers get hsc 434 (-22421) on a machine's first
     // sign-in, with resync data for ADI; once applied, the same request works.
     let mut headers = headers;
     if let Some(sim) = resync_sim(&r1) {
         logf!("gsa: Apple asked for an anisette resync (hsc 434)");
         headers = gs.resync(&sim).await.map_err(other)?;
-        r1 = gs.plist_post(&url, &init(&headers), Some(app_headers())).await.map_err(gsa_failure)?;
+        r1 = gs.plist_post(&url, &init(&headers, false), Some(app_headers(false))).await.map_err(gsa_failure)?;
+    }
+    let xcode = status_code(&r1) == -20970;
+    if xcode {
+        logf!("gsa: Apple answered -20970 to siboot X's name; asking once more with Xcode's");
+        r1 = gs.plist_post(&url, &init(&headers, true), Some(app_headers(true))).await.map_err(gsa_failure)?;
     }
     check(&r1)?;
     let data = |d: &Dictionary, k: &str| d.get(k).and_then(Value::as_data).map(<[u8]>::to_vec)
@@ -430,10 +453,10 @@ async fn srp_login(gs: &GrandSlam, email: &str, password: &str) -> Result<Stage,
     let mut complete = Dictionary::new();
     complete.insert("M1".into(), Value::Data(session.proof.clone()));
     complete.insert("c".into(), Value::String(c));
-    complete.insert("cpd".into(), Value::Dictionary(headers.cpd()));
+    complete.insert("cpd".into(), Value::Dictionary(cpd_as(&headers, xcode)));
     complete.insert("o".into(), Value::String("complete".into()));
     complete.insert("u".into(), Value::String(email.into()));
-    let r2 = gs.plist_post(&url, &request_body(complete), Some(app_headers())).await.map_err(gsa_failure)?;
+    let r2 = gs.plist_post(&url, &request_body(complete), Some(app_headers(xcode))).await.map_err(gsa_failure)?;
     check(&r2)?;
     if !session.verify_server(&data(&r2, "M2")?) {
         return Err(other("Apple's server proof did not verify"));

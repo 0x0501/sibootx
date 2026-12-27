@@ -226,6 +226,12 @@ fn siblings(server: &str) -> Vec<String> {
     if chosen().is_some() { Vec::new() } else { same_library(server).split_off(1) }
 }
 
+/// The Mac's serial number Apple is told as it provisions an identity, iloader's (2.4.7). It's what -29004 was about: since
+/// December 2026 Apple turns down, at the first sign-in, nearly every identity provisioned without one, and adding it later
+/// doesn't help. On 2026-12-27, with made-up accounts, Apple took 20 of 20 identities provisioned with it and 1 of 21
+/// without, whether or not the sign-in's own requests said it. So it's sent there alone, and an identity from before that
+/// Apple took is kept. It has to look like a Mac's: 0, what SideStore's configuration files say, is refused like none.
+const SERIAL: &str = "C02000000000";
 const AKD_USER_AGENT: &str = "akd/1.0 CFNetwork/808.1.4";
 /// "Mac OS X", not "macOS": since 2026-11-19 Apple answers a client info
 /// with `<macOS;` with HTTP 503 (iloader #1203/#1205; 1.1.1's current Mac
@@ -504,6 +510,12 @@ impl Anisette {
         state_path(&self.server, &self.info)
     }
 
+    /// The serial number said as an identity is provisioned (`SERIAL`).
+    fn serial(&self) -> String {
+        let mac = |s: &&String| (10..=12).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+        self.config.get("customSerialNumber").filter(mac).cloned().unwrap_or_else(|| SERIAL.into())
+    }
+
     fn local_user(&self) -> String {
         self.config.get("customLocalUserID").cloned().unwrap_or_else(|| hex::encode(Sha256::digest(self.keychain_id)))
     }
@@ -653,6 +665,7 @@ impl Anisette {
         let mut extra = crate::http::HeaderMap::new();
         extra.insert("X-Apple-I-MD-LU", self.local_user());
         extra.insert("X-Mme-Device-Id", self.device_id());
+        extra.insert("X-Apple-I-SRL-NO", self.serial());
         loop {
             let text = crate::rt::time::timeout(Duration::from_secs(30), ws.next_text()).await
                 .map_err(|_| "anisette provisioning timed out".to_string())?
