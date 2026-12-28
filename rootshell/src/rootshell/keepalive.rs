@@ -16,8 +16,10 @@
 //!   (iSH lets go of its location manager) and opening it again asks: siboot
 //!   X does as soon as the positions stop coming, and each time iOS let iSH
 //!   run again. In the background iOS allows it with Location on Always.
-//! * A second that took five or more: iOS stopped iSH meanwhile (the wall
-//!   clock goes on). The log, the page and a task that failed say so.
+//! * A second that took five or more, in which nothing else of siboot X ran
+//!   either (`beat`): iOS stopped iSH meanwhile (the wall clock goes on). The
+//!   log, the page and a task that failed say so. Where siboot X's work went
+//!   on, only this thread waited for its turn: iSH ran.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -28,8 +30,10 @@ const DEVICE: &str = "/dev/location";
 /// Positions come each second or so; quiet for this long after a steady
 /// run, iOS has paused them.
 const QUIET_STEADY: Duration = Duration::from_secs(5);
-/// The same when they came now and then (indoors, Precise Location off).
-const QUIET: Duration = Duration::from_secs(15);
+/// The same when they came now and then (indoors, Precise Location off). iOS
+/// takes an app without them out of the background within some 10 seconds:
+/// asked again before that (1.12.1; 15 seconds were too many).
+const QUIET: Duration = Duration::from_secs(6);
 /// The most between two tries that brought nothing.
 const QUIET_MOST: Duration = Duration::from_secs(60);
 /// Positions this close together, `STEADY_RUN` times: a steady run.
@@ -55,6 +59,19 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static MISSING: AtomicBool = AtomicBool::new(false);
 static LAST_FIX: Mutex<Option<Instant>> = Mutex::new(None);
 static LAST_HOLD: Mutex<Option<Hold>> = Mutex::new(None);
+/// When siboot X was last seen running, and the longest it wasn't since
+/// `second` began.
+static BEATS: Mutex<Option<(SystemTime, Duration)>> = Mutex::new(None);
+
+/// siboot X runs: its event loop, its signing, a position that came.
+pub fn beat() {
+    let now = SystemTime::now();
+    let mut beats = lock(&BEATS);
+    if let Some((last, longest)) = beats.as_mut() {
+        *longest = (*longest).max(now.duration_since(*last).unwrap_or_default());
+        *last = now;
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -125,6 +142,7 @@ fn read_all(path: &str, r: &Reader) {
                 }
                 last = Some(now);
                 *lock(&LAST_FIX) = Some(now);
+                beat();
                 r.fixes.fetch_add(1, Ordering::SeqCst);
             }
             Ok(_) => {}
@@ -233,14 +251,23 @@ fn watch(path: &'static str) {
 
 /// Waits a second. Whether iOS stopped iSH in it.
 fn second() -> bool {
+    let fix = lock(&LAST_FIX).map(|t| t.elapsed().as_secs());
     let before = SystemTime::now();
+    *lock(&BEATS) = Some((before, Duration::ZERO));
     super::nap(Duration::from_secs(1));
     let Some(secs) = held_for(before, SystemTime::now()) else { return false };
+    beat();
+    let still = lock(&BEATS).map_or(Duration::ZERO, |(_, longest)| longest);
+    if still < HELD {
+        crate::logf!("keepalive: waited {secs} s for its turn; iSH kept running");
+        return false;
+    }
     let mut last = lock(&LAST_HOLD);
     let number = last.map_or(0, |h| h.number) + 1;
     *last = Some(Hold { number, secs, at: SystemTime::now() });
     drop(last);
-    crate::logf!("keepalive: iOS stopped iSH for {secs} s");
+    let fix = fix.map_or("no position yet".to_string(), |s| format!("the last position {s} s before"));
+    crate::logf!("keepalive: iOS stopped iSH for {secs} s ({fix})");
     true
 }
 
@@ -277,12 +304,33 @@ pub const WHY: &str = "Set Settings › Privacy & Security › Location Services
 mod tests {
     use super::*;
 
+    /// `BEATS` is one for the tests that look at it.
+    static ONE: Mutex<()> = Mutex::new(());
+
     #[test]
     fn waits() {
         assert_eq!(patience(true, 0), QUIET_STEADY);
         assert_eq!(patience(false, 0), QUIET);
         assert_eq!(patience(false, 1), QUIET * 2);
         assert_eq!(patience(false, 9), QUIET_MOST);
+    }
+
+    /// Work that went on in the gap: iSH wasn't stopped.
+    #[test]
+    fn beats() {
+        let ago = |s| SystemTime::now() - Duration::from_secs(s);
+        let _one = lock(&ONE);
+        *lock(&BEATS) = Some((ago(20), Duration::ZERO));
+        beat();
+        assert!(lock(&BEATS).unwrap().1 >= Duration::from_secs(19));
+        *lock(&BEATS) = Some((ago(3), Duration::from_secs(2)));
+        beat();
+        beat();
+        let longest = lock(&BEATS).unwrap().1;
+        assert!(longest >= Duration::from_secs(3) && longest < HELD, "{longest:?}");
+        *lock(&BEATS) = None;
+        beat(); // nothing watches: nothing kept
+        assert!(lock(&BEATS).is_none());
     }
 
     #[test]
@@ -297,6 +345,7 @@ mod tests {
     /// A read that waits for ever ends when it's told to (a FIFO in place of the device).
     #[test]
     fn a_waiting_read_ends() {
+        let _one = lock(&ONE);
         use std::io::Write;
         let path = std::env::temp_dir().join(format!("sibootx-location-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);

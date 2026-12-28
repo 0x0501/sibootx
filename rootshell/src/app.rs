@@ -840,7 +840,7 @@ impl App {
             None if direct_only => return Ok(None),
             None => self.dial(&record, kept, &move |pct| {
                 me.progress(format!("{} ({pct}%).", session::SEARCHING), pct);
-            }).await?,
+            }).await.map_err(|e| self.name_other_network(e))?,
         });
         let values = services::device_values(&s).await.unwrap_or_default();
         let dm = services::developer_mode(&s).await.ok().flatten();
@@ -4505,6 +4505,7 @@ fn host_info() -> Json {
         use crate::rootshell::keepalive;
         // iOS stopped iSH in the last ten minutes: the page says so.
         let stopped = keepalive::last_hold().filter(|h| h.at.elapsed().is_ok_and(|d| d.as_secs() < 600))
+            .filter(|h| h.secs >= 30 || !keepalive::working()) // short, and over: the log has it
             .map(|h| json!({"number": h.number, "secs": h.secs}));
         json!({"name": crate::rootshell::HOST, "ish": true, "background": keepalive::working(),
                "missing": keepalive::missing(), "stopped": stopped})

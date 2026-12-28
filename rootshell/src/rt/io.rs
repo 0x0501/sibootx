@@ -526,6 +526,7 @@ fn live<T>(list: &'static std::thread::LocalKey<RefCell<Vec<Weak<T>>>>, wants: i
 /// `SLICE` at most).
 #[cfg(feature = "ish")]
 pub fn turn(deadline: Option<Instant>) {
+    crate::rootshell::keepalive::beat();
     use rs::Want;
     let now = Instant::now();
     let end = deadline.unwrap_or(now + SLICE).min(now + SLICE);

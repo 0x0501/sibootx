@@ -43,6 +43,18 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.12.1
+
+From a log of 1.12.0 on an iPhone with iOS 27: an install went well, but siboot X noted twice that iOS had stopped iSH.
+
+- **Asked again sooner.** Where positions come now and then (indoors), siboot X waited 15 seconds before asking iOS for
+  them again, and iOS stopped iSH before that. It asks after 6 now.
+- **"iOS stopped iSH" only when it did.** While iSH is busy signing, siboot X's watch can wait seconds for its turn, and
+  took that for a stop. It looks at whether the work went on now, and the log says how old the last position was.
+- **A short stop that's over** (under 30 seconds) stays in the log and no longer in the page.
+- **With Direct Connection set up**, a task that can't reach the iPhone says to join Wi-Fi or turn on Personal Hotspot,
+  not only Loopback, which is the backup.
+
 ## What's new in 1.12.0
 
 **siboot X watches that iOS keeps iSH running while you're in Safari**, and says so when it can't.
@@ -1007,9 +1019,10 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
-- **siboot X 1.12.0 for iSH** (28 December 2026): on Linux, every test, and the i586 binary with a stand-in for
-  `/dev/location` that comes, stops, pauses and is refused. **Not yet run on an iPhone:** how long iOS keeps iSH running
-  behind Safari is still to be seen there.
+- **siboot X 1.12.1 for iSH** (28 December 2026): on Linux, every test, and the i586 binary in iSH's own code with a
+  stand-in for `/dev/location`. **Not yet run on an iPhone.**
+- **siboot X 1.12.0 for iSH** (28 December 2026): on an iPhone with iOS 27, iLoader X installed over Direct Connection:
+  30 MB signed in 33 seconds and sent in 75. iOS stopped iSH meanwhile, and it went on.
 - **siboot X 1.11.4 for iSH** (28 December 2026): on Linux, every test. **Not yet run on an iPhone.**
 - **siboot X 1.11.3 for iSH** (28 December 2026): on Linux, every test, with stand-ins for an iPhone that drops what
   doesn't fit and for a tunnel that falls silent. **Not yet run on an iPhone.**

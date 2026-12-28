@@ -168,6 +168,19 @@ impl App {
         (i.device.direct.as_deref() == Some("") && !i.device.direct_why.is_empty()).then(|| i.device.direct_why.clone())
     }
 
+    /// `e`, where Loopback isn't on and Direct Connection is set up: what
+    /// brings that back comes first, Loopback is only the backup (1.12.1).
+    pub(super) fn name_other_network(&self, e: OpenError) -> OpenError {
+        match (&e, self.direct_silent()) {
+            (OpenError::NoVpn(why), Some(silent)) if why == session::NO_VPN && silent == direct::NO_ADDRESS =>
+                OpenError::NoVpn(format!("{silent} Or turn on Loopback, the backup.")),
+            (OpenError::NoVpn(why), Some(silent)) if why == session::NO_VPN =>
+                OpenError::NoVpn(format!("{silent} Join Wi-Fi, or, on mobile data, turn on Personal Hotspot with Wi-Fi left on. \
+                                          Or turn on Loopback, the backup.")),
+            _ => e,
+        }
+    }
+
     /// Turn on Loopback, as the install's first step asks for it: WireGuard,
     /// Loopback.conf and siboot X's own server (siboot 2.3.0's popup). Where
     /// Direct Connection is set up, Loopback is the backup (SideInstaller
@@ -700,6 +713,11 @@ mod tests {
             assert!(direct::held().is_none(), "looked for again the next time");
             let why = lock(&app.inner).device.direct_why.clone();
             assert!(why.contains("refused the connection") && !why.contains("ffff"), "{why}");
+            // A task says what brings this iPhone back, not only Loopback.
+            let said = app.name_other_network(OpenError::NoVpn(session::NO_VPN.into())).to_string();
+            assert!(said.starts_with(&why) && said.contains("Personal Hotspot") && said.ends_with("Loopback, the backup."), "{said}");
+            let other = app.name_other_network(OpenError::NoVpn(session::NO_ROUTE.into())).to_string();
+            assert_eq!(other, session::NO_ROUTE);
         });
     }
 

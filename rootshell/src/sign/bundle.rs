@@ -826,7 +826,10 @@ fn pack(path: &str, entry: &Entry) -> Result<Vec<u8>, String> {
         .unix_permissions(entry.mode & 0o7777);
     let mut one = zip::ZipWriter::new(Cursor::new(Vec::with_capacity(entry.data.len() / 2 + 512)));
     one.start_file(path, options).map_err(|e| e.to_string())?;
-    one.write_all(&entry.data).map_err(|e| e.to_string())?;
+    for part in entry.data.chunks(256 * 1024) {
+        crate::rt::check_in();
+        one.write_all(part).map_err(|e| e.to_string())?;
+    }
     Ok(one.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
@@ -889,6 +892,7 @@ fn read_entry(zip: &mut zip::ZipArchive<Source>, i: usize) -> Result<(String, En
         if n == 0 {
             break;
         }
+        crate::rt::check_in();
         sha1.update(&buf[..n]);
         sha256.update(&buf[..n]);
     }
