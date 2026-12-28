@@ -670,7 +670,17 @@ fn open_page(url: &str) {
 
 /// What to set once, before the first start, in iSH: lines of 34 columns
 /// at most. ../ish/README.md says the same in more words.
-#[cfg(feature = "ish")]
+#[cfg(feature = "swipterm")]
+const CHECKLIST: &[&str] = &[
+    "Before you start (experimental):",
+    "1. Enable iOS Developer Mode",
+    "2. Use swipterm caffeinate if available",
+    "3. Forward the WebUI port if needed",
+    "4. Use a valid device pairing file",
+    "5. Guest-to-iOS networking is unverified",
+];
+
+#[cfg(all(feature = "ish", not(feature = "swipterm")))]
 const CHECKLIST: &[&str] = &[
     "Before you start:",
     "",
@@ -796,7 +806,7 @@ async fn open() -> i32 {
     logf!("siboot X {} starting on port {} in {}", env!("CARGO_PKG_VERSION"), running.port, rootshell::HOST);
     open_page(&running.url());
     say("");
-    say(if cfg!(feature = "ish") { "siboot X runs in iSH. It quits" } else { "siboot X runs in this tab. It quits" });
+    say(if cfg!(feature = "swipterm") { "siboot X runs in Swipterm. It quits" } else if cfg!(feature = "ish") { "siboot X runs in iSH. It quits" } else { "siboot X runs in this tab. It quits" });
     say(&style(DIM, "after 10 idle minutes, with Quit"));
     say(&style(DIM, "in its Settings, or with Ctrl-C."));
     web::serve(app::App::new(), listener, running.key).await;
@@ -822,7 +832,13 @@ sibootx() { cd ~ || return 1; if [ -f .sibootx/live ] && sibootx.wasm --join \"$
 /// The `sibootx` command in iSH: a script in /usr/local/bin (iSH's shell
 /// runs as root) that starts siboot X again after an update
 /// (`update::UPDATED`), as ~/.rootshellrc's function does.
-#[cfg(feature = "ish")]
+#[cfg(feature = "swipterm")]
+const ISH_COMMAND: &str = "#!/bin/sh
+# Experimental Swipterm ARM64 build
+exec \"$HOME/.sibootx/bin/sibootx-aarch64\" \"$@\"
+";
+
+#[cfg(all(feature = "ish", not(feature = "swipterm")))]
 const ISH_COMMAND: &str = "#!/bin/sh
 # siboot X for iSH (https://github.com/iamgasgass/sibootX/tree/main/ish)
 while \"$HOME/.sibootx/bin/sibootx-i586\" \"$@\"; [ $? -eq 75 ]; do set --; done

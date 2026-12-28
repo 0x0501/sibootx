@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 static STATE: AtomicU8 = AtomicU8::new(0);
 
 pub fn start() {
+    // Background execution is managed by Swipterm, not iSH's /dev/location.
+    if cfg!(feature = "swipterm") { return; }
     if STATE.swap(1, Ordering::SeqCst) != 0 {
         return;
     }

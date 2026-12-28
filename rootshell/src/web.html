@@ -973,6 +973,7 @@ const answer = (id, value) => act('answer', {id, value});
 /** The terminal siboot X runs in: rootshell, or iSH (siboot X's iSH build). */
 const HOST = () => (S && S.host && S.host.name) || 'rootshell';
 const IN_ISH = () => !!(S && S.host && S.host.ish);
+const IN_SWIPTERM = () => HOST() === 'Swipterm';
 
 /** A pairing file picked from Files, handed to `done` as base64. */
 function pickPairingFile(done) {
@@ -2664,7 +2665,7 @@ function aboutBody() {
   return [
     card(h('p', null, 'siboot X installs iLoader X, SideStore, LiveContainer, Madeira, AltStore or any IPA on this iPhone, ' +
                       'with no computer, and has iLoader X’s tools.'),
-      meta((IN_ISH() ? 'It runs in iSH and shows this page in Safari. Keep Location for iSH on Always so it keeps running. '
+      meta((IN_SWIPTERM() ? 'Experimental Swipterm build. Background execution and iOS connectivity depend on Swipterm. ' : IN_ISH() ? 'It runs in iSH and shows this page in Safari. Keep Location for iSH on Always so it keeps running. '
                      : 'It runs in rootshell and shows this page in Safari. Keep rootshell’s Location Diary Mode on so it keeps running. ') +
            'Side by Side and Location spoofing are only in iLoader X.')),
     card(sectionTitle('about', 'siboot X ' + S.version), taskBox('about'),
@@ -2677,7 +2678,7 @@ function aboutBody() {
       credit('idevice', 'Device protocols (MIT)', 'https://github.com/jkcoxson/idevice'),
       credit('StikDebug', 'JIT', 'https://github.com/StephenDev0/StikDebug'),
       credit('SideStore, LiveContainer, AltStore, Madeira', 'The apps siboot X installs', null),
-      IN_ISH() ? credit('iSH', 'The terminal siboot X runs in', 'https://github.com/ish-app/ish')
+      IN_SWIPTERM() ? credit('Swipterm', 'The terminal siboot X runs in', 'https://github.com/swipt-automation/Swipterm') : IN_ISH() ? credit('iSH', 'The terminal siboot X runs in', 'https://github.com/ish-app/ish')
                : credit('rootshell', 'The terminal siboot X runs in', null))),
   ];
 }
@@ -2890,7 +2891,7 @@ function settingsBody() {
       ui.log != null && h('pre', {class: 'log'}, ui.log || 'Empty.')),
     h('div', {id: 'shortcuts', 'data-k': 'shortcuts', class: 'anchor'}),
     card(sectionTitle('bolt', 'Shortcuts'),
-      meta('Shortcuts make siboot X one tap: add iSH’s “Run Command” action with one of these commands.'),
+      meta(IN_SWIPTERM() ? 'Run these commands in Swipterm. Shortcut support has not been verified.' : 'Shortcuts make siboot X one tap: add iSH’s “Run Command” action with one of these commands.'),
       h('div', {class: 'rows'},
         cmdRow('sibootx', 'Opens siboot X.'),
         cmdRow('sibootx refresh', 'Refreshes every app and answers in one line, through the running siboot X or ' +
@@ -3097,7 +3098,7 @@ function fullScreenPopup() {
   localPopup({icon: 'about', title: 'siboot X full screen', ok: 'OK',
     message: 'The icon opens this address, which siboot X keeps from one start to the next.',
     steps: ['In Safari, tap Share, then Add to Home Screen.', 'Keep Open as Web App on, and tap Add.',
-            'From now on, while siboot X runs in iSH, open it from its icon: full screen, without Safari’s bars.']});
+            'From now on, while siboot X runs in ' + HOST() + ', open it from its icon: full screen, without Safari’s bars.']});
 }
 
 function offerFile(file) {
@@ -3301,8 +3302,8 @@ function pairingPopup() {
   const code = S.pairing.code, stopped = S.pairing.stopped;
   const status = S.run.running ? S.run.status : S.task && S.task.status;
   const away = stopped < 90 ? stopped + ' s' : Math.round(stopped / 60) + ' min';
-  const host = IN_ISH() ? 'iSH' : 'rootshell';
-  const keep = IN_ISH() ? 'Keep Location for iSH on Always' : 'Keep rootshell’s Location Diary Mode on';
+  const host = HOST();
+  const keep = IN_SWIPTERM() ? 'Keep Swipterm running in the background if supported' : IN_ISH() ? 'Keep Location for iSH on Always' : 'Keep rootshell’s Location Diary Mode on';
   return popup({art: 'PairingLogo', title: code ? 'Enter this code in Settings' : 'Waiting for Settings',
     body: code ? [h('div', {class: 'bigcode', 'aria-label': 'Code ' + code.split('').join(' ')}, code.slice(0, 3) + ' ' + code.slice(3)),
                   h('p', {class: 'msg'}, 'It was also sent as a notification.')]

@@ -70,7 +70,7 @@ pub fn nap(d: std::time::Duration) {
 
 /// The App Store terminal siboot X runs in, as its words name it: rootshell,
 /// or iSH for the build made with `--features ish` (../ish).
-pub const HOST: &str = if cfg!(feature = "ish") { "iSH" } else { "rootshell" };
+pub const HOST: &str = if cfg!(feature = "swipterm") { "Swipterm" } else if cfg!(feature = "ish") { "iSH" } else { "rootshell" };
 
 pub const AF_INET: i32 = 2;
 pub const SOCK_STREAM: i32 = 1;

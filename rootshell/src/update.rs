@@ -29,6 +29,9 @@ fn bases() -> [String; 2] {
 /// Where `sibootx` runs siboot X from.
 pub fn executable() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    if cfg!(feature = "swipterm") {
+        return home.join(".sibootx").join("bin").join("sibootx-aarch64");
+    }
     if cfg!(feature = "ish") {
         return home.join(".sibootx").join("bin").join("sibootx-i586");
     }
@@ -55,6 +58,8 @@ fn published_version(install_sh: &str) -> Option<String> {
 /// None (BariStore's: My Apps › Updates lists siboot X then). Nothing
 /// answering is None too: only the check says so.
 pub async fn newer_available() -> Option<String> {
+    // Never advertise iSH/i586 updates to the AArch64 build.
+    if cfg!(feature = "swipterm") { return None; }
     let http = crate::http::Client::builder().user_agent(concat!("sibootx/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30)).build();
     for base in bases() {
@@ -75,6 +80,9 @@ pub async fn newer_available() -> Option<String> {
 
 /// Updates ~/bin/sibootx.wasm to the published build; what it did.
 pub async fn run(progress: &dyn Fn(String)) -> Result<String, String> {
+    if cfg!(feature = "swipterm") {
+        return Err("Swipterm builds must be updated with swipterm/install.sh from 0x0501/sibootx, not the iSH updater.".into());
+    }
     let http = client();
     let mut last = String::from("nothing answered");
     for base in bases() {

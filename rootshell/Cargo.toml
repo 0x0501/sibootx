@@ -70,6 +70,8 @@ default = ["zlib-rs"]
 zlib-rs = ["flate2/zlib-rs"]
 # siboot X for iSH (App Store): a 32-bit x86 Linux binary (../ish/README.md).
 ish = ["dep:webpki-roots", "dep:dlmalloc"]
+# Native AArch64 Alpine build for Swipterm; reuse the Linux socket/TLS backend.
+swipterm = ["ish"]
 
 [profile.release]
 opt-level = 3
