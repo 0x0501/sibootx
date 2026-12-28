@@ -161,6 +161,28 @@ test('a lost answer to an install keeps the package, and a later clean-up takes 
   assert.deepStrictEqual([...phone.files.keys()], ['/PublicStaging/other.ipa']);
 });
 
+test('an upload whose connection goes is made again over a new tunnel, the install asked once', async t => {
+  const { TcpError } = require('../src/device/tcp');
+  const real = services.Afc.prototype.writeFile;
+  t.after(() => { services.Afc.prototype.writeFile = real; });
+  const ipa = path.join(process.env.SIBOOTX_HOME, 'again.ipa');
+  const run = async (fails, reopen = true) => {
+    fs.writeFileSync(ipa, 'app');
+    const phone = new Phone(), opened = [];
+    services.Afc.prototype.writeFile = async function (...a) {
+      if (fails-- > 0) throw new TcpError('reset');
+      return real.apply(this, a);
+    };
+    const again = async n => { opened.push(n); return phone.session(); };
+    let error = null;
+    try { await services.install(phone.session(), ipa, () => {}, reopen ? again : null); } catch (e) { error = e; }
+    return [opened, phone.installed.length, error && error.message];
+  };
+  assert.deepStrictEqual(await run(2), [[1, 2], 1, null]);
+  assert.deepStrictEqual(await run(3), [[1, 2], 0, 'reset']);
+  assert.deepStrictEqual(await run(1, false), [[], 0, 'reset']);
+});
+
 test('AFC read, missing file is an AFC error', async () => {
   const phone = new Phone();
   phone.files.set('/x', Buffer.alloc(600 * 1024, 7));

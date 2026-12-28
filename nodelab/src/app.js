@@ -2495,6 +2495,14 @@ class App {
   /** Installs `prepared`. When iOS refuses an app whose extensions were signed
    *  with its profile (Use main profile), the user picks another way
    *  (BariStore 1.3.4). [what was installed, the options it was signed with] */
+  /** A new tunnel for an upload whose connection went. */
+  async reopen(tries) {
+    this.checkCancel();
+    this.status(`Connecting to the iPhone again (${tries}/${services.LOST_TRIES})`);
+    await this.dropSession();
+    return this.device();
+  }
+
   async installOrAsk(session, prepared, opts, ent, again) {
     for (;;) {
       let before = null, size = 0;
@@ -2503,7 +2511,8 @@ class App {
         size = fs.statSync(prepared.ipa).size;
       } catch (e) { log(`install: no list of the apps before it: ${e.message}`); }
       try {
-        await install.install(session, prepared, (stage, pct) => this.progress(`${stage} ${pct}%`, pct));
+        await install.install(session, prepared, (stage, pct) => this.progress(`${stage} ${pct}%`, pct),
+          n => this.reopen(n));
         return [prepared, opts];
       } catch (e) {
         if (e instanceof install.Unconfirmed) {

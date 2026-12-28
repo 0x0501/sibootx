@@ -2709,7 +2709,8 @@ class App:
                 log("install: no list of the apps before it: %s" % e)
             try:
                 size = os.path.getsize(prepared.ipa) if before is not None else 0
-                install.install(session, prepared, lambda stage, pct: self.progress("%s %d%%" % (stage, pct), pct))
+                install.install(session, prepared, lambda stage, pct: self.progress("%s %d%%" % (stage, pct), pct),
+                                self.reopen)
                 return prepared, opts
             except install.Unconfirmed:
                 if before is None or not self.confirm_landed(prepared, before, size):
@@ -2723,6 +2724,13 @@ class App:
                 opts = other
                 self.status("Signing %s again" % prepared.name)
                 prepared = again(opts)
+
+    def reopen(self, tries):
+        """A new tunnel for an upload whose connection went."""
+        self.check_cancel()
+        self.status("Connecting to the iPhone again (%d/%d)" % (tries, services.LOST_TRIES))
+        self.drop_session()
+        return self.device()
 
     def confirm_landed(self, prepared, before, size):
         """Whether the app is on the iPhone after all, when iOS's answer to

@@ -266,11 +266,33 @@ def clear_staging(session):
         log("install: staging folder not cleared: %s" % e)
 
 
-def install(session, ipa, progress):
+# How many times an upload whose connection went is made again, over a new tunnel.
+LOST_TRIES = 2
+
+
+def install(session, ipa, progress, reopen=None):
     """Uploads the IPA at `ipa` (read from the file a piece at a time) to
     /PublicStaging and installs it as a developer package. InstallUnconfirmed
-    when iOS's answer to the install was lost."""
-    clear_staging(session)
+    when iOS's answer to the install was lost. `reopen` gives a new tunnel
+    when this one goes, or falls silent, before iOS has the package: it's
+    sent again there."""
+    tries = 0
+    while True:
+        clear_staging(session)
+        try:
+            remote = _upload(session, ipa, progress)
+            break
+        except (TcpError, TimeoutError) as e:
+            tries += 1
+            if reopen is None or tries > LOST_TRIES:
+                raise
+            log("install: the connection went (%s); a new tunnel, try %d of %d" % (e, tries, LOST_TRIES))
+            session = reopen(tries)
+    _install_staged(session, remote, progress)
+
+
+def _upload(session, ipa, progress):
+    """Puts the IPA in the iPhone's staging folder: its path there."""
     remote = STAGING + "/sibootx-%s.ipa" % uuid.uuid4().hex[:12]
     started = time.monotonic()
     size = os.path.getsize(ipa)
@@ -286,6 +308,10 @@ def install(session, ipa, progress):
         afc.close()
     secs = max(time.monotonic() - started, 0.001)
     log("install: sent %d MB in %.1f s (%.1f MB/s)" % (size // 1000000, secs, size / 1e6 / secs))
+    return remote
+
+
+def _install_staged(session, remote, progress):
     unconfirmed = False
     try:
         s = ServiceConn.open(session, INSTALL)

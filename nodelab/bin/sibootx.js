@@ -1,4 +1,4 @@
-// siboot X 2.12.0-nodelab.1 for Node.js Lab
+// siboot X 2.12.1-nodelab.1 for Node.js Lab
 // One file, built by nodelab/build.js from iamgasgass/sibootX (main): edit the sources, not this.
 // Run it in Node.js Lab (or through app.js, which keeps it up to date). MIT licensed.
 'use strict';
@@ -2502,6 +2502,14 @@ class App {
   /** Installs `prepared`. When iOS refuses an app whose extensions were signed
    *  with its profile (Use main profile), the user picks another way
    *  (BariStore 1.3.4). [what was installed, the options it was signed with] */
+  /** A new tunnel for an upload whose connection went. */
+  async reopen(tries) {
+    this.checkCancel();
+    this.status(`Connecting to the iPhone again (${tries}/${services.LOST_TRIES})`);
+    await this.dropSession();
+    return this.device();
+  }
+
   async installOrAsk(session, prepared, opts, ent, again) {
     for (;;) {
       let before = null, size = 0;
@@ -2510,7 +2518,8 @@ class App {
         size = fs.statSync(prepared.ipa).size;
       } catch (e) { log(`install: no list of the apps before it: ${e.message}`); }
       try {
-        await install.install(session, prepared, (stage, pct) => this.progress(`${stage} ${pct}%`, pct));
+        await install.install(session, prepared, (stage, pct) => this.progress(`${stage} ${pct}%`, pct),
+          n => this.reopen(n));
         return [prepared, opts];
       } catch (e) {
         if (e instanceof install.Unconfirmed) {
@@ -10801,8 +10810,24 @@ async function clearStaging(session) {
 /** Uploads the IPA at `ipa` to /PublicStaging and installs it as a developer
  * package. progress(status, percent). InstallUnconfirmed when iOS's answer to
  * the install was lost. */
-async function install(session, ipa, progress) {
-  await clearStaging(session);
+async function install(session, ipa, progress, reopen = null) {
+  let remote;
+  for (let tries = 0; ;) {
+    await clearStaging(session);
+    try { remote = await upload(session, ipa, progress); break; } catch (e) {
+      if (!(e instanceof TcpError || e instanceof TimeoutError) || reopen === null || ++tries > LOST_TRIES) throw e;
+      log(`install: the connection went (${e.message}); a new tunnel, try ${tries} of ${LOST_TRIES}`);
+      session = await reopen(tries);
+    }
+  }
+  await installStaged(session, remote, progress);
+}
+
+/** How many times an upload whose connection went is made again, over a new tunnel. */
+const LOST_TRIES = 2;
+
+/** Puts the IPA in the iPhone's staging folder: its path there. */
+async function upload(session, ipa, progress) {
   const remote = STAGING + '/sibootx-' + crypto.randomBytes(6).toString('hex') + '.ipa';
   const started = Date.now();
   const size = fs.statSync(ipa).size;
@@ -10819,6 +10844,10 @@ async function install(session, ipa, progress) {
   }
   const secs = Math.max((Date.now() - started) / 1000, 0.001);
   log('install: sent ' + Math.floor(size / 1e6) + ' MB in ' + secs.toFixed(1) + ' s (' + (size / 1e6 / secs).toFixed(1) + ' MB/s)');
+  return remote;
+}
+
+async function installStaged(session, remote, progress) {
   let unconfirmed = false;
   try {
     await using(session, INSTALL, async s => {
@@ -10961,7 +10990,7 @@ async function crashReports(session, pick, most) {
 }
 
 module.exports = { CRASHES, crashReports, LOCKDOWN, AFC, INSTALL, HOUSE_ARREST, MISAGENT, HEARTBEAT, AMFI, ServiceError, ServiceConn, using,
-  heartbeat, developerMode, deviceValues, Afc, clearStaging, InstallUnconfirmed, install, uninstall, installProfile, installProfiles, profiles, removeProfile, installedApps,
+  heartbeat, developerMode, deviceValues, Afc, clearStaging, InstallUnconfirmed, install, LOST_TRIES, uninstall, installProfile, installProfiles, profiles, removeProfile, installedApps,
   SHOW_DEVELOPER_MODE, TURN_ON_DEVELOPER_MODE, developerModeRequest, appContainer };
 
 };
@@ -12056,17 +12085,23 @@ MODULES["src/device/tcp.js"] = function (module, exports, require, __filename, _
 // Scope: active open, in-order delivery with an out-of-order queue, our window
 // fixed at 64 KiB (window scale option with shift 0), the peer's window scaled
 // as its SYN-ACK says (RFC 7323), at most 1 MiB in flight, MSS from the tunnel
-// MTU (at most 8192 - 60) and the SYN-ACK, timer-based retransmission of the
-// oldest unacknowledged segment with exponential back-off, and fast
-// retransmit on the third duplicate ACK.
+// MTU (at most 8192 - 60) and the SYN-ACK.
+//
+// What's in flight follows what the iPhone takes (RFC 5681): iOS drops the
+// packets that don't fit its tunnel's queue, and a megabyte sent at once lost
+// up to half of them. Lost segments go again at the third duplicate
+// acknowledgment, or when the timer runs out, and then each at the
+// acknowledgment that shows it missing (NewReno, RFC 6582).
 
 const crypto = require('crypto');
 const { TimeoutError } = require('../util');
+const { line: log } = require('../log');
 
 const FIN = 0x01, SYN = 0x02, RST = 0x04, PSH = 0x08, ACK = 0x10;
 const OUR_WINDOW = 65535;
 const SEND_BUFFER = 1 << 20;
 const SEND_WINDOW = 1 << 20;
+const FIRST_WINDOW = 64 << 10;    // in flight at first: it doubles each round trip until something is lost
 const DEFAULT_MSS = 1220;
 const TICK = 50;
 
@@ -12167,7 +12202,14 @@ class Conn {
     this.error = null;
     this.changed = new Waiters();
     this.dupAcks = 0;
-    this.recover = null;
+    // In flight at most now, where its growth slows down, and what had been sent when a segment was missing.
+    this.pace = FIRST_WINDOW; this.enough = SEND_WINDOW; this.recover = null;
+    this.resent = 0;
+  }
+  /** A segment didn't arrive: half as much in flight from now on. */
+  missing() {
+    this.enough = Math.max(this.inFlight() >>> 1, 4 * this.mss);
+    this.recover = this.sndNxt;
   }
   inFlight() { return Math.min((this.sndNxt - this.sndUna) >>> 0, this.out.length); }
 }
@@ -12198,7 +12240,11 @@ class TcpConn {
       if (c.error) throw new TcpError(c.error);
       if (c.eof) throw new TcpError('the device closed the connection');
       const left = end - now();
-      if (left <= 0) throw new TimeoutError('the device did not answer in time');
+      if (left <= 0) {
+        log(`device: port ${c.remotePort} said nothing for ${timeout} s: ${c.inFlight()} bytes on their way, ${c.out.length - c.inFlight()} `
+          + `waiting; it takes ${c.peerWindow}, ${c.pace} at once, ${c.resent} segments sent again`);
+        throw new TimeoutError('the device did not answer in time');
+      }
       await c.changed.wait(Math.min(left, 1) * 1000);
     }
   }
@@ -12229,6 +12275,9 @@ class TcpConn {
     }
     return this.readExact(Math.min(max, c.incomingLen), timeout);
   }
+
+  /** How many segments had to go again. */
+  get resent() { return this.c.resent; }
 
   close() { this.stack.close(this.c); }
 }
@@ -12279,17 +12328,42 @@ class Stack {
   pump(c) {
     if (!c.established) return;
     let sent = c.inFlight(), seq = c.sndNxt, moved = false;
-    const window = Math.min(c.peerWindow, SEND_WINDOW);
+    const window = Math.min(c.peerWindow, c.pace);
     while (sent < c.out.length) {
       const room = window - sent;
       if (room <= 0) break;
       const n = Math.min(c.out.length - sent, c.mss, room);
+      if (sent && n < Math.min(c.out.length - sent, c.mss)) break;   // no small segments: the rest once there's room for a whole one
       this.segment(c, ACK | PSH, seq, c.out.range(sent, sent + n));
       seq = (seq + n) >>> 0;
       sent += n;
       moved = true;
     }
     if (moved) { c.sndNxt = seq; c.retransmitAt = now() + c.rto; }
+  }
+
+  /** The oldest segment that isn't acknowledged, again. */
+  resend(c) {
+    this.segment(c, ACK | PSH, c.sndUna, c.out.range(0, Math.min(c.inFlight(), c.mss)));
+    c.resent++;
+    c.retransmitAt = now() + c.rto;
+  }
+
+  /** Paces what follows, once `acked` more bytes arrived; none, in a `plain` acknowledgment: a segment came after
+   *  one that's missing. */
+  acknowledged(c, acked, plain) {
+    if (acked) {
+      c.dupAcks = 0; c.rto = 0.4;
+      c.retransmitAt = now() + c.rto;
+      if (c.recover === null) {
+        c.pace = Math.min(c.pace + (c.pace < c.enough ? acked : Math.max(Math.floor(c.mss * acked / c.pace), 1)), SEND_WINDOW);
+      } else if (lt(c.sndUna, c.recover) && c.inFlight()) this.resend(c);
+      else { c.recover = null; c.pace = c.enough; }
+    } else if (plain && c.inFlight() && ++c.dupAcks === 3 && c.recover === null) {
+      c.missing();
+      c.pace = c.enough;
+      this.resend(c);
+    }
   }
 
   fail(c, why) {
@@ -12349,26 +12423,10 @@ class Stack {
     }
     if (flags & ACK && le(c.sndUna, ack) && le(ack, c.sndNxt)) {
       const acked = (ack - c.sndUna) >>> 0;
-      // Fast retransmit (RFC 5681): the third duplicate ACK resends the
-      // oldest segment at once instead of waiting for the timer.
-      // NewReno (RFC 6582): until everything sent before it is acknowledged,
-      // each partial ACK resends the next hole too.
-      let resend = false;
-      if (!acked && !payload.length && !(flags & (SYN | FIN)) && c.inFlight()) {
-        if (++c.dupAcks === 3 && c.recover === null) { resend = true; c.recover = c.sndNxt; }
-      } else if (acked) {
-        c.dupAcks = 0;
-        if (c.recover !== null) {
-          if (lt(ack, c.recover)) resend = true; else c.recover = null;
-        }
-      }
       c.out.consume(acked);
       c.sndUna = ack;
-      if (resend && c.inFlight()) {
-        this.segment(c, ACK | PSH, c.sndUna, c.out.range(0, Math.min(c.inFlight(), c.mss)));
-        c.retransmitAt = now() + c.rto;
-      }
-      if (acked && !resend) { c.rto = 0.4; c.retransmitAt = now() + c.rto; } else if (acked) c.rto = 0.4;
+      // A window that grew is news of its own: the service read what it had.
+      this.acknowledged(c, acked, !payload.length && !(flags & (SYN | FIN)) && window * 2 ** c.peerShift <= c.peerWindow);
       c.peerWindow = window * 2 ** c.peerShift;
       if (c.out.length < SEND_BUFFER) c.changed.notifyAll();
       if (c.closing !== null && !c.out.length) { this.close(c); return; }
@@ -12421,9 +12479,16 @@ class Stack {
       }
       const inFlight = c.inFlight();
       if (inFlight && t >= c.retransmitAt) {
-        this.segment(c, ACK | PSH, c.sndUna, c.out.range(0, Math.min(inFlight, c.mss)));
-        c.rto = Math.min(c.rto * 2, 4.0);
-        c.retransmitAt = t + c.rto;
+        if (c.recover === null) c.missing();
+        c.pace = 2 * c.mss; c.rto = Math.min(c.rto * 2, 4.0);
+        this.resend(c);
+      } else if (!inFlight && c.out.length && !c.peerWindow) {
+        // The iPhone takes nothing now. One byte asks again: the word that it does would be lost for good.
+        if (t >= c.retransmitAt) {
+          this.segment(c, ACK | PSH, c.sndNxt, c.out.range(0, 1));
+          c.sndNxt = (c.sndNxt + 1) >>> 0;
+          c.retransmitAt = t + c.rto;
+        }
       } else if (inFlight < c.out.length) this.pump(c);
     }
   }
@@ -12434,6 +12499,10 @@ class Stack {
     if (!c.established) { this.conns.delete(c.localPort); return; }
     if (c.closing === null) c.closing = now();
     if (!c.out.length || now() - c.closing > 15) {
+      if (c.resent) {
+        log(`device: port ${c.remotePort}: ${c.resent} segments sent again, ${c.out.length} bytes not taken; it takes ${c.peerWindow}, `
+          + `${c.pace} at once`);
+      }
       if (!c.finSent) { c.finSent = true; this.segment(c, FIN | ACK, c.sndNxt); }
       this.conns.delete(c.localPort);
       c.error = c.error || 'connection closed';
@@ -15150,7 +15219,7 @@ MODULES["src/index.js"] = function (module, exports, require, __filename, __dirn
 // module for module, with nothing from npm.
 
 module.exports = {
-  VERSION: '2.12.0-nodelab.1',
+  VERSION: '2.12.1-nodelab.1',
   // Where siboot X is published: the bootstrap and Check for updates read
   // nodelab/bin/sibootx.js and nodelab/bin/latest.json from this branch.
   REPOSITORY: 'iamgasgass/sibootX',
@@ -15679,9 +15748,9 @@ function landed(prepared, before, apps) {
 }
 
 /** Installs the signed IPA, and removes it. */
-async function install(session, prepared, status) {
+async function install(session, prepared, status, reopen = null) {
   try {
-    await services.install(session, prepared.ipa, status);
+    await services.install(session, prepared.ipa, status, reopen);
   } catch (e) {
     if (e instanceof services.InstallUnconfirmed) throw new Unconfirmed(e.message);
     const m = String(e.message).toLowerCase();

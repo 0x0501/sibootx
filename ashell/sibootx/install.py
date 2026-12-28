@@ -660,10 +660,10 @@ class Unconfirmed(InstallError):
     """The install was sent, but iOS's answer was lost: only the iPhone knows whether the app is on it (`landed`)."""
 
 
-def install(session, prepared, status):
-    """Installs the signed IPA, and removes it."""
+def install(session, prepared, status, reopen=None):
+    """Installs the signed IPA, and removes it. `reopen`: services.install's."""
     try:
-        services.install(session, prepared.ipa, status)
+        services.install(session, prepared.ipa, status, reopen)
     except services.InstallUnconfirmed as e:
         raise Unconfirmed(str(e))
     except (services.ServiceError, OSError, Exception) as e:

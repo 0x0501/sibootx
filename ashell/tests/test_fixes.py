@@ -90,6 +90,43 @@ class LostAnswer(unittest.TestCase):
         self.assertNotIsInstance(e, services.InstallUnconfirmed)
         self.assertEqual(phone.staged, ["other.ipa"])
 
+    def upload(self, *failures, reopen=True):
+        """Uploads that fail this way first: the phone, the tunnels opened for it, and the error."""
+        phone, failures, opened = Phone([{"Status": "Complete"}]), list(failures), []
+        written, sessions = phone.write_file, []
+
+        def write_file(*args):
+            written(*args)
+            if failures:
+                raise failures.pop(0)
+        phone.write_file = write_file
+        ipa = os.path.join(helpers.scratch(), "a.ipa")
+        with open(ipa, "wb") as f:
+            f.write(b"x")
+
+        def again(tries):
+            opened.append(tries)
+            return "tunnel %d" % tries
+        with mock.patch.object(services.ServiceConn, "open", lambda session, names: sessions.append(session) or phone), \
+                mock.patch.object(services.Afc, "open", lambda session: phone):
+            try:
+                services.install("tunnel 0", ipa, lambda *a: None, again if reopen else None)
+            except Exception as e:
+                return phone, opened, sessions, e
+        return phone, opened, sessions, None
+
+    def test_a_stalled_upload_goes_again_over_a_new_tunnel(self):
+        stall = TimeoutError("the device did not answer in time")
+        phone, opened, sessions, e = self.upload(stall, tcp.TcpError("reset"))
+        self.assertIsNone(e)
+        self.assertEqual(opened, [1, 2])
+        self.assertEqual(sessions, ["tunnel 2"], "the install is asked once, where the package is")
+        self.assertEqual(phone.staged, ["other.ipa"])
+        self.assertIs(self.upload(stall, stall, stall)[3], stall, "not for ever")
+        self.assertIs(self.upload(stall, reopen=False)[3], stall)
+        phone, opened, _, e = self.upload(services.ServiceError("AFC error 7"))
+        self.assertEqual((opened, str(e)), ([], "AFC error 7"), "what iOS refuses isn't asked again")
+
     def test_landed(self):
         p = install.Prepared(bundle_id="a.T", info={"CFBundleVersion": "7", "CFBundleShortVersionString": "1.2"})
         now = {"CFBundleIdentifier": "a.T", "CFBundleVersion": "7", "CFBundleShortVersionString": "1.2",
@@ -108,7 +145,7 @@ class LostAnswer(unittest.TestCase):
                              info={"CFBundleVersion": "7", "CFBundleShortVersionString": "1.2"})
         sent = []
 
-        def fake(session, prepared, status):
+        def fake(session, prepared, status, reopen):
             sent.append(prepared)
             raise install.Unconfirmed("lost")
         a.device = lambda wait=True: "new tunnel"

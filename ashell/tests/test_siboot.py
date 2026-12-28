@@ -1135,7 +1135,7 @@ class Run(unittest.TestCase):
             ipa=ipa, source=ipa, bundle_id="com.SideStore.SideStore.TEAM123456", original_id="com.SideStore.SideStore",
             name="SideStore", version="0.6.2", build=catalog.SIDESTORE, expires=1900000000, cert_serial="SERIAL",
             info={}, executable="Payload/A.app/A", sidestore_executable=None))
-        patch(install, "install", lambda session, prepared, status: status("Uploading", 50))
+        patch(install, "install", lambda session, prepared, status, reopen: status("Uploading", 50))
         self.handed = []
         patch(handoff, "hand_over", lambda *a: self.handed.append(a[1:3]) or handoff.Handed())
         install.save([])
@@ -1383,7 +1383,7 @@ class Tools(unittest.TestCase):
             ipa=ipa, source=ipa, bundle_id="com.example.slow.TEAM123456", original_id="com.example.slow", name="Slow",
             version="1", build=None, expires=1900000000, cert_serial="SERIAL", info={}, executable="",
             sidestore_executable=None))
-        patch(install, "install", lambda session, prepared, status: None)
+        patch(install, "install", lambda session, prepared, status, reopen: None)
         ipa = os.path.join(scratch("kept"), "slow.ipa")
         with open(ipa, "wb") as f:
             f.write(b"PK")
@@ -2795,7 +2795,7 @@ class MobileDataMode(unittest.TestCase):
             name="SideStore", version="0.6.2", build=catalog.SIDESTORE, expires=1900000000, cert_serial="SERIAL",
             info={}, executable="Payload/A.app/A", sidestore_executable=None))
         self.installed_on = []
-        self.patch(install, "install", lambda session, prepared, status: self.installed_on.append(self.net["now"]))
+        self.patch(install, "install", lambda session, prepared, status, reopen: self.installed_on.append(self.net["now"]))
         self.patch(handoff, "hand_over", lambda *a: handoff.Handed())
         install.save([])
 
@@ -3237,7 +3237,7 @@ class MainProfileRefused(unittest.TestCase):
             next((o for o in options if o.startswith(pick)), None) if pick else None)
         tries = [install.InstallError(error)]
 
-        def fake_install(session, prepared, status):
+        def fake_install(session, prepared, status, reopen):
             if tries:
                 raise tries.pop()
         old = install.install

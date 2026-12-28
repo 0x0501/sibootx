@@ -252,8 +252,24 @@ async function clearStaging(session) {
 /** Uploads the IPA at `ipa` to /PublicStaging and installs it as a developer
  * package. progress(status, percent). InstallUnconfirmed when iOS's answer to
  * the install was lost. */
-async function install(session, ipa, progress) {
-  await clearStaging(session);
+async function install(session, ipa, progress, reopen = null) {
+  let remote;
+  for (let tries = 0; ;) {
+    await clearStaging(session);
+    try { remote = await upload(session, ipa, progress); break; } catch (e) {
+      if (!(e instanceof TcpError || e instanceof TimeoutError) || reopen === null || ++tries > LOST_TRIES) throw e;
+      log(`install: the connection went (${e.message}); a new tunnel, try ${tries} of ${LOST_TRIES}`);
+      session = await reopen(tries);
+    }
+  }
+  await installStaged(session, remote, progress);
+}
+
+/** How many times an upload whose connection went is made again, over a new tunnel. */
+const LOST_TRIES = 2;
+
+/** Puts the IPA in the iPhone's staging folder: its path there. */
+async function upload(session, ipa, progress) {
   const remote = STAGING + '/sibootx-' + crypto.randomBytes(6).toString('hex') + '.ipa';
   const started = Date.now();
   const size = fs.statSync(ipa).size;
@@ -270,6 +286,10 @@ async function install(session, ipa, progress) {
   }
   const secs = Math.max((Date.now() - started) / 1000, 0.001);
   log('install: sent ' + Math.floor(size / 1e6) + ' MB in ' + secs.toFixed(1) + ' s (' + (size / 1e6 / secs).toFixed(1) + ' MB/s)');
+  return remote;
+}
+
+async function installStaged(session, remote, progress) {
   let unconfirmed = false;
   try {
     await using(session, INSTALL, async s => {
@@ -412,5 +432,5 @@ async function crashReports(session, pick, most) {
 }
 
 module.exports = { CRASHES, crashReports, LOCKDOWN, AFC, INSTALL, HOUSE_ARREST, MISAGENT, HEARTBEAT, AMFI, ServiceError, ServiceConn, using,
-  heartbeat, developerMode, deviceValues, Afc, clearStaging, InstallUnconfirmed, install, uninstall, installProfile, installProfiles, profiles, removeProfile, installedApps,
+  heartbeat, developerMode, deviceValues, Afc, clearStaging, InstallUnconfirmed, install, LOST_TRIES, uninstall, installProfile, installProfiles, profiles, removeProfile, installedApps,
   SHOW_DEVELOPER_MODE, TURN_ON_DEVELOPER_MODE, developerModeRequest, appContainer };

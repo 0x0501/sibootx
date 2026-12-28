@@ -6,9 +6,14 @@
 //! Scope: active open, in-order delivery with an out-of-order queue, our window
 //! fixed at 64 KiB (window scale option with shift 0), the peer's window scaled
 //! as its SYN-ACK says (RFC 7323), at most 1 MiB in flight, MSS from the
-//! tunnel MTU (at most 8192 - 60, as idevice's jktcp sets it) and the SYN-ACK,
-//! timer-based retransmission of the oldest unacknowledged segment with
-//! exponential back-off.
+//! tunnel MTU (at most 8192 - 60, as idevice's jktcp sets it) and the SYN-ACK.
+//!
+//! What's in flight follows what the iPhone takes (RFC 5681): iOS drops the
+//! packets that don't fit its tunnel's queue, and a megabyte sent at once lost
+//! up to half of them. Lost segments go again at the third duplicate
+//! acknowledgment, or when the timer runs out, and then each at the
+//! acknowledgment that shows it missing (NewReno, RFC 6582): one per time-out
+//! took longer than the minute a write has (iOS 28, December 2026).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv6Addr;
@@ -26,6 +31,9 @@ const SEND_BUFFER: usize = 1 << 20;
 const SEND_WINDOW: usize = 1 << 20;
 /// Before the SYN-ACK names one: the IPv6 minimum MTU minus headers.
 const DEFAULT_MSS: usize = 1220;
+/// In flight at first: it doubles each round trip until something is lost.
+const FIRST_WINDOW: usize = 64 << 10;
+const FIRST_RTO: Duration = Duration::from_millis(400);
 const TICK: Duration = Duration::from_millis(50);
 
 fn lt(a: u32, b: u32) -> bool {
@@ -124,6 +132,14 @@ struct Conn {
     /// The peer's window scale (from its SYN-ACK; 0 when it sent none).
     peer_shift: u8,
     mss: usize,
+    /// In flight at most now, and where its growth slows down.
+    pace: usize,
+    enough: usize,
+    /// What had been sent when a segment was missing.
+    recover: Option<u32>,
+    repeats: u32,
+    /// How many segments had to go again.
+    resent: u32,
     out: SendBuf,          // bytes from snd_una on (in flight + unsent)
     ooo: BTreeMap<u32, Vec<u8>>,
     rto: Duration,
@@ -141,6 +157,42 @@ struct Conn {
 impl Conn {
     fn in_flight(&self) -> usize {
         (self.snd_nxt.wrapping_sub(self.snd_una) as usize).min(self.out.len())
+    }
+
+    /// A segment didn't arrive: half as much in flight from now on.
+    fn missing(&mut self) {
+        self.enough = (self.in_flight() / 2).max(4 * self.mss);
+        self.recover = Some(self.snd_nxt);
+    }
+
+    /// Paces what follows, once `acked` more bytes arrived; none, in a
+    /// `plain` acknowledgment: a segment came after one that's missing.
+    /// Whether the oldest segment goes again now.
+    fn acknowledged(&mut self, acked: usize, plain: bool) -> bool {
+        if acked > 0 {
+            self.repeats = 0;
+            self.rto = FIRST_RTO;
+            self.retransmit_at = Instant::now() + self.rto;
+            match self.recover {
+                None => {
+                    let more = if self.pace < self.enough { acked } else { (self.mss * acked / self.pace).max(1) };
+                    self.pace = (self.pace + more).min(SEND_WINDOW);
+                }
+                Some(end) if lt(self.snd_una, end) && self.in_flight() > 0 => return true,
+                Some(_) => {
+                    self.recover = None;
+                    self.pace = self.enough;
+                }
+            }
+        } else if plain && self.in_flight() > 0 {
+            self.repeats += 1;
+            if self.repeats == 3 && self.recover.is_none() {
+                self.missing();
+                self.pace = self.enough;
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -202,13 +254,17 @@ impl Actor {
         let mut sent = c.in_flight();
         let mut seq = c.snd_nxt;
         let mut segments = Vec::new();
-        let window = (c.peer_window as usize).min(SEND_WINDOW);
+        let window = (c.peer_window as usize).min(c.pace);
         while sent < c.out.len() {
             let room = window.saturating_sub(sent);
             if room == 0 {
                 break;
             }
-            let n = (c.out.len() - sent).min(c.mss).min(room);
+            let whole = (c.out.len() - sent).min(c.mss);
+            let n = whole.min(room);
+            if n < whole && sent > 0 {
+                break; // no small segments: the rest once there's room for a whole one
+            }
             segments.push((seq, c.out.range(sent, sent + n).to_vec()));
             seq = seq.wrapping_add(n as u32);
             sent += n;
@@ -221,6 +277,15 @@ impl Actor {
         }
         let c = self.conns.get_mut(&id).unwrap();
         c.snd_nxt = seq;
+        c.retransmit_at = Instant::now() + c.rto;
+    }
+
+    /// The oldest segment that isn't acknowledged, again.
+    fn resend(&mut self, id: u16) {
+        let Some(c) = self.conns.get(&id) else { return };
+        self.segment(id, c, ACK | PSH, c.snd_una, c.out.range(0, c.in_flight().min(c.mss)), &[]);
+        let c = self.conns.get_mut(&id).unwrap();
+        c.resent += 1;
         c.retransmit_at = Instant::now() + c.rto;
     }
 
@@ -261,8 +326,9 @@ impl Actor {
         let now = Instant::now();
         let conn = Conn {
             remote_port: port, state: State::SynSent, iss, snd_una: iss, snd_nxt: iss.wrapping_add(1),
-            rcv_nxt: 0, peer_window: 65535, peer_shift: 0, mss: DEFAULT_MSS, out: SendBuf::default(), ooo: BTreeMap::new(),
-            rto: Duration::from_millis(400), retransmit_at: now + Duration::from_secs(1),
+            rcv_nxt: 0, peer_window: 65535, peer_shift: 0, mss: DEFAULT_MSS, pace: FIRST_WINDOW,
+            enough: SEND_WINDOW, recover: None, repeats: 0, resent: 0, out: SendBuf::default(), ooo: BTreeMap::new(),
+            rto: FIRST_RTO, retransmit_at: now + Duration::from_secs(1),
             syn_deadline: now + Duration::from_secs(10), fin_sent: false, fin_received: false, closing: None,
             connect_reply: Some(reply), to_app, from_app: Some(from_app), writers: Vec::new(),
         };
@@ -341,17 +407,21 @@ impl Actor {
             let acked = ack.wrapping_sub(c.snd_una) as usize;
             c.out.consume(acked);
             c.snd_una = ack;
-            if acked > 0 {
-                c.rto = Duration::from_millis(400);
-                c.retransmit_at = Instant::now() + c.rto;
-            }
-            c.peer_window = window << c.peer_shift;
+            let window = window << c.peer_shift;
+            // A window that grew is news of its own: the service read what it had.
+            let plain = payload.is_empty() && flags & (SYN | FIN) == 0 && window <= c.peer_window;
+            let again = c.acknowledged(acked, plain);
+            c.peer_window = window;
             Self::release_writers(c);
             if c.closing.is_some() && c.out.is_empty() {
                 self.close(dst);
                 return;
             }
+            if again {
+                self.resend(dst);
+            }
         }
+        let c = self.conns.get_mut(&dst).unwrap();
         // A segment below what is awaited is a keepalive probe (iOS sends one after some idle seconds, and resets
         // the connection when nothing comes back), or a repeat whose acknowledgment was lost: both are answered.
         let mut need_ack = !payload.is_empty() || lt(seq, c.rcv_nxt);
@@ -415,11 +485,21 @@ impl Actor {
             }
             let in_flight = c.in_flight();
             if in_flight > 0 && now >= c.retransmit_at {
-                let n = in_flight.min(c.mss);
-                self.segment(id, c, ACK | PSH, c.snd_una, c.out.range(0, n), &[]);
                 let c = self.conns.get_mut(&id).unwrap();
+                if c.recover.is_none() {
+                    c.missing();
+                }
+                c.pace = 2 * c.mss;
                 c.rto = (c.rto * 2).min(Duration::from_secs(4));
-                c.retransmit_at = now + c.rto;
+                self.resend(id);
+            } else if in_flight == 0 && !c.out.is_empty() && c.peer_window == 0 {
+                // The iPhone takes nothing now. One byte asks again: the word that it does would be lost for good.
+                if now >= c.retransmit_at {
+                    self.segment(id, c, ACK | PSH, c.snd_nxt, c.out.range(0, 1), &[]);
+                    let c = self.conns.get_mut(&id).unwrap();
+                    c.snd_nxt = c.snd_nxt.wrapping_add(1);
+                    c.retransmit_at = now + c.rto;
+                }
             } else if in_flight < c.out.len() {
                 self.pump(id);
             }
@@ -436,6 +516,10 @@ impl Actor {
         }
         let since = *c.closing.get_or_insert_with(Instant::now);
         if c.out.is_empty() || since.elapsed() > Duration::from_secs(15) {
+            if c.resent > 0 {
+                crate::logf!("device: port {}: {} segments sent again, {} bytes not taken; it takes {}, {} at once",
+                             c.remote_port, c.resent, c.out.len(), c.peer_window, c.pace);
+            }
             if !c.fin_sent {
                 c.fin_sent = true;
                 let c = &self.conns[&id];
@@ -637,8 +721,9 @@ mod tests {
                               down: None };
         let (to_app, from_app) = mpsc::unbounded_channel();
         act.conns.insert(7000, Conn { remote_port: 5000, state: State::Established, iss: 1, snd_una: 2, snd_nxt: 2,
-            rcv_nxt: 1000, peer_window: 65535, peer_shift: 0, mss: 1000, out: SendBuf::default(), ooo: BTreeMap::new(),
-            rto: Duration::from_millis(400), retransmit_at: Instant::now(), syn_deadline: Instant::now(), fin_sent: false,
+            rcv_nxt: 1000, peer_window: 65535, peer_shift: 0, mss: 1000, pace: FIRST_WINDOW,
+            enough: SEND_WINDOW, recover: None, repeats: 0, resent: 0, out: SendBuf::default(), ooo: BTreeMap::new(),
+            rto: FIRST_RTO, retransmit_at: Instant::now(), syn_deadline: Instant::now(), fin_sent: false,
             fin_received: false, closing: None, connect_reply: None, to_app, from_app: Some(from_app), writers: vec![] });
         let mut acks = |flags: u8, seq: u32, data: &[u8]| -> Vec<u32> {
             let mut t = vec![];
@@ -663,6 +748,103 @@ mod tests {
         assert_eq!(acks(SYN | ACK, 999, b""), [1005]);
         assert_eq!(acks(FIN | ACK, 1005, b""), [1006]);
         assert_eq!(acks(FIN | ACK, 1005, b""), [1006]);
+    }
+
+    /// An iPhone whose tunnel drops what doesn't fit its queue of `cap`
+    /// packets, and answers each MiB: iOS 28 dropped half of each, and each
+    /// lost segment took 0.4 s to go again. `shut`: after that many bytes it
+    /// takes nothing more, and the word that it does again is lost. How many
+    /// packets it dropped, and how long 4 MiB took.
+    async fn upload(cap: usize, mut shut: usize) -> (usize, Duration) {
+        let (a, b) = (Ipv6Addr::from([1u8; 16]), Ipv6Addr::from([2u8; 16]));
+        let (stack, mut link) = Stack::start(a, b, 16000);
+        let (phone, dropped) = (stack.clone(), std::rc::Rc::new(std::cell::Cell::new(0)));
+        let (lost, data) = (dropped.clone(), (0..1u32 << 20).map(|i| (i * 7 % 251) as u8).collect::<Vec<u8>>());
+        let want = data.clone();
+        crate::rt::spawn(async move {
+            let (mut queue, mut kept) = (std::collections::VecDeque::<Vec<u8>>::new(), HashMap::<u32, Vec<u8>>::new());
+            let (mut seq, mut rcv, mut got, mut answered) = (999u32, 0u32, 0usize, 0usize);
+            loop {
+                if queue.is_empty() {
+                    let Some(p) = link.recv().await else { return };
+                    queue.push_back(p);
+                }
+                // Whatever came while the last ones were taken, as far as it fits.
+                while let Ok(p) = link.try_recv() {
+                    if queue.len() < cap { queue.push_back(p) } else { lost.set(lost.get() + 1) }
+                }
+                let p = queue.pop_front().unwrap();
+                let (t, mut window) = (&p[40..], 65535u16);
+                let s = u32::from_be_bytes(t[4..8].try_into().unwrap());
+                let part = &t[(t[12] >> 4) as usize * 4..];
+                let mut out = |flags: u8, rcv: u32, window: u16, options: &[u8], more: &[u8]| {
+                    let mut r = 5000u16.to_be_bytes().to_vec();
+                    r.extend(&t[..2]);
+                    r.extend(seq.to_be_bytes());
+                    r.extend(rcv.to_be_bytes());
+                    r.extend([(5 + options.len() as u8 / 4) << 4, flags]);
+                    r.extend(window.to_be_bytes());
+                    r.extend([0; 4]);
+                    r.extend(options);
+                    r.extend(more);
+                    let mut p = vec![0x60, 0, 0, 0];
+                    p.extend((r.len() as u16).to_be_bytes());
+                    p.extend([6, 64]);
+                    p.extend(b.octets());
+                    p.extend(a.octets());
+                    p.extend(r);
+                    phone.deliver(p);
+                    seq += more.len() as u32 + u32::from(flags & SYN != 0);
+                };
+                if t[13] & SYN != 0 {
+                    rcv = s.wrapping_add(1);
+                    out(SYN | ACK, rcv, window, &[2, 4, 0x1f, 0xff, 1, 3, 3, 6], b"");
+                } else if !part.is_empty() {
+                    if shut > 0 && got >= shut && part.len() == 1 {
+                        shut = 0; // asked again: it takes more
+                    }
+                    kept.insert(s, part.to_vec());
+                    while let Some(d) = kept.remove(&rcv) {
+                        for (i, byte) in d.iter().enumerate() {
+                            assert_eq!(*byte, want[(got + i) % want.len()]);
+                        }
+                        got += d.len();
+                        rcv = rcv.wrapping_add(d.len() as u32);
+                    }
+                    if shut > 0 && got >= shut {
+                        window = 0;
+                    }
+                    out(ACK, rcv, window, b"", b"");
+                    while got - answered >= 1 << 20 {
+                        answered += 1 << 20;
+                        out(ACK | PSH, rcv, window, b"", b"ok");
+                    }
+                }
+                crate::rt::time::sleep(Duration::from_micros(1)).await;
+            }
+        });
+        let mut conn = stack.connect(5000).await.unwrap();
+        let started = Instant::now();
+        for _ in 0..4 {
+            conn.write_all(&data).await.unwrap();
+            let ok = crate::rt::time::timeout(Duration::from_secs(15), conn.read_exact(2)).await;
+            assert_eq!(ok.expect("answered in time").unwrap(), b"ok");
+        }
+        (dropped.get(), started.elapsed())
+    }
+
+    #[test]
+    fn an_upload_to_a_small_queue_goes_on() {
+        for cap in [5, 16, 64] {
+            let (dropped, took) = crate::rt::block_on(upload(cap, 0));
+            assert!(dropped > 0, "{cap} packets of room");
+            assert!(took < Duration::from_secs(10), "{cap} packets of room: {took:?}");
+        }
+    }
+
+    #[test]
+    fn an_upload_goes_on_after_a_window_that_shut() {
+        assert!(crate::rt::block_on(upload(1000, 300_000)).1 < Duration::from_secs(5));
     }
 
     #[test]

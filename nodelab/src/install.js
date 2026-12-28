@@ -518,9 +518,9 @@ function landed(prepared, before, apps) {
 }
 
 /** Installs the signed IPA, and removes it. */
-async function install(session, prepared, status) {
+async function install(session, prepared, status, reopen = null) {
   try {
-    await services.install(session, prepared.ipa, status);
+    await services.install(session, prepared.ipa, status, reopen);
   } catch (e) {
     if (e instanceof services.InstallUnconfirmed) throw new Unconfirmed(e.message);
     const m = String(e.message).toLowerCase();

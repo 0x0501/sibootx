@@ -15,6 +15,13 @@ pub const CRASHES: &[&str] = &["com.apple.crashreportcopymobile.shim.remote"];
 pub const AMFI: &[&str] = &["com.apple.amfi.lockdown.shim.remote"];
 pub const HEARTBEAT: &[&str] = &["com.apple.mobile.heartbeat.shim.remote"];
 
+/// What AFC does, in the minute it has: a connection that falls silent is a
+/// lost one, which a new tunnel takes up again.
+async fn in_time<T>(work: impl std::future::Future<Output = std::io::Result<T>>) -> Result<T, String> {
+    crate::rt::time::timeout(std::time::Duration::from_secs(60), work).await
+        .map_err(|_| "the device did not answer in time".to_string())?.map_err(io)
+}
+
 fn io(e: std::io::Error) -> String {
     e.to_string()
 }
@@ -185,12 +192,12 @@ impl Afc {
         out.extend_from_slice(header_payload);
         out.extend_from_slice(data);
         self.packet += 1;
-        self.s.conn.write_all(&out).await.map_err(io)
+        in_time(self.s.conn.write_all(&out)).await
     }
 
     /// The answer to the oldest request sent (AFC answers in order).
     async fn answer(&mut self, op: u64) -> Result<Vec<u8>, String> {
-        let head = self.s.conn.read_exact(40).await.map_err(io)?;
+        let head = in_time(self.s.conn.read_exact(40)).await?;
         if &head[..8] != AFC_MAGIC {
             return Err("bad AFC reply".into());
         }
@@ -199,7 +206,7 @@ impl Afc {
         if !(40..=(64 << 20)).contains(&entire) {
             return Err(format!("bad AFC length {entire}"));
         }
-        let body = if entire > 40 { self.s.conn.read_exact((entire - 40) as usize).await.map_err(io)? } else { Vec::new() };
+        let body = if entire > 40 { in_time(self.s.conn.read_exact((entire - 40) as usize)).await? } else { Vec::new() };
         match rop {
             OP_STATUS => {
                 let code = body.get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);

@@ -43,6 +43,13 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.11.1
+
+As siboot X 2.12.1 for a-Shell ([why and how](../ashell/README.md#whats-new-in-2121)): an upload over Direct Connection
+sends what the iPhone takes instead of a megabyte at once, and gets lost pieces there again at once. An iPhone that says
+nothing for a minute counts as a lost connection now, so a new tunnel goes on from where the upload was; before, iSH
+waited for it without an end.
+
 ## What's new in 1.11.0
 
 As siboot X 2.12.0 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2120)), written again in Rust, with the
@@ -966,6 +973,8 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
+- **siboot X 1.11.1 for iSH** (28 December 2026): on Linux, every test, with a stand-in for an iPhone that drops what
+  doesn't fit. **Not yet run on an iPhone.**
 - **siboot X 1.11.0 for iSH** (28 December 2026): on Linux, every test, and the new pages in Chromium, served by the i586
   binary. The map's servers couldn't be reached from there: the tests stand in for them. **Not yet run on an iPhone.**
 - **siboot X 1.10.2 for iSH** (27 December 2026): on Linux, every test. **Not yet run on an iPhone.**
