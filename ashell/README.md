@@ -320,8 +320,8 @@ and what hasn't is [below](#whats-been-tested).
 
 SideStore 0.7.0, alone or inside LiveContainer, now opens signed in: it gets a sign-in made for it, as it can't use
 siboot X's. AltStore's password is asked about before it's handed over, and the old `Account.sideconf` that had
-SideStore ask for a “File Password” at every launch is deleted ([how](#sidestore-and-altstore-open-signed-in)). Not run
-on an iPhone yet.
+SideStore ask for a “File Password” at every launch is deleted ([how](#sidestore-and-altstore-open-signed-in)). On an
+iPhone, SideStore inside LiveContainer opened signed in on 28 December 2026; SideStore alone and AltStore not tried yet.
 
 ### New in the app
 
@@ -390,7 +390,8 @@ store's Keychain and deletes it. A note nobody opens isn't used after 7 days.
   own sign-in doesn't fit, the install asks **Sign in for SideStore?**: it takes your password, if you haven't typed
   it since siboot X opened, and one code. It's kept beside your own, so the next installs ask for nothing, and
   SideStore is set to the server it was made with. After **Not now**, or if it fails, the app is installed all the
-  same and asks for the Apple ID. **This hasn't run on an iPhone yet.**
+  same and asks for the Apple ID. On an iPhone it worked for SideStore inside LiveContainer (28 December 2026);
+  **SideStore alone and AltStore haven't been tried there yet.**
 - **AltStore, and older SideStore builds, take only the password.** The install asks **Open it signed in?** and checks
   the password with Apple before the store gets it; siboot X never saves it. With **Hand over the password without
   asking** on (off by default), one typed since siboot X opened goes without the question.

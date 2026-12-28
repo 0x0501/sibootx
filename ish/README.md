@@ -138,7 +138,8 @@ As siboot X 2.11.1 for a-Shell ([how each works](../ashell/README.md#whats-new-i
 - **SideStore and AltStore open signed in** (Settings › SideStore, AltStore): with a developer-portal token where the
   build takes one; with the password only when you allow it. Since 1.10.2 the token comes from a sign-in made for the
   store, as SideStore 0.7.0 can't use siboot X's: Apple sends one more code, once
-  ([how](../ashell/README.md#sidestore-and-altstore-open-signed-in)). That part hasn't run on an iPhone yet.
+  ([how](../ashell/README.md#sidestore-and-altstore-open-signed-in)). It worked on an iPhone from a-Shell, for
+  SideStore inside LiveContainer; from iSH it hasn't been tried yet.
 - **Anisette made on this iPhone** (Settings › Anisette server), beside the servers and only when chosen: macOS's own
   ADI daemon, downloaded from Apple and run by `../rootshell/mac-adi`, iLoader X's x86-64 interpreter in Rust. In iSH
   that's one emulator inside another, on a thread of its own so that the page goes on; how long a code takes on an
