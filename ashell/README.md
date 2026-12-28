@@ -282,25 +282,29 @@ uses, and LiveContainer2/3 copies from it).
   is never sent back to the page, and the log never holds an email, a password,
   a code or the page's key.
 
+## What's new in 2.12.2
+
+**Installs over Direct Connection that stopped, again.** 2.12.1 didn't cure them, and its log showed why: on iOS 28 the
+whole tunnel falls silent within a second of a megabyte sent at once. It stays open, but nothing comes back any more,
+whatever is sent again. siboot X's own TCP isn't it: against a kernel's TCP, through the same TLS, 60 MB arrive intact.
+
+- **At most 64 KB are on their way at once,** instead of up to a megabyte. That still gives about 10 MB/s.
+- **A silent tunnel is noticed after 10 seconds,** not 60, and a new one is opened, up to 8 times. In 2.12.1 siboot X
+  first waited another minute to close the file through the silent one.
+- **The upload goes on from what the iPhone has,** as iSH does since before, instead of from the start.
+- **Each new tunnel sends less at once, in the smallest packets:** 32 KB, then 16 KB, in packets of 1,280 bytes.
+- **The message says what happened:** the connection stopped; iOS didn't refuse the app.
+- **The log says which side is silent:** when the tunnel's last packet came, and whether a write to it still waits.
+
+Why iOS 28 does it isn't known, so whether 64 KB is little enough is for an iPhone to say. The
+[iSH version](../ish/README.md#whats-new-in-1112) (1.11.2) and the
+[Node.js Lab version](../nodelab/README.md#installs-that-stood-still-2122-nodelab1) (2.12.2) have the same.
+
 ## What's new in 2.12.1
 
-**Installs that stopped with "the device did not answer in time".** On iOS 28 the sign-in and the signing went well, and
-then the upload over Direct Connection stood still for a minute and stopped. siboot X has its own TCP inside the tunnel,
-and it sent up to a megabyte at once. Whatever an iPhone's tunnel has no room for is dropped, and each lost piece took
-0.4 seconds to go again: many of them took longer than the minute a write has.
-
-- **It sends what the iPhone takes.** It starts with 64 KB on its way and sends more as long as everything arrives; when
-  something is lost, half as much (RFC 5681). What was lost goes again at once, one piece after the other (RFC 6582).
-- **An iPhone that takes nothing for a moment is asked again.** If the word that it had room again was lost, the upload
-  stood still for good.
-- **A connection that goes during the upload is made again**, up to twice, and the app is sent again over the new
-  tunnel. The install itself is still never asked twice.
-- **The log says more:** how many pieces went twice, and what the connection was waiting for when it fell silent.
-
-With a stand-in for an iPhone with room for 16 packets, one megabyte took more than 45 seconds before; 28 take about one
-second now. That iOS drops packets this way is what the log of a failed install points to; it isn't proven on an iPhone
-yet. The [iSH version](../ish/README.md#whats-new-in-1111) (1.11.1) and the
-[Node.js Lab version](../nodelab/README.md#installs-that-stood-still-2121-nodelab1) (2.12.1) have the same fix.
+**Uploads get lost packets there again at once** (RFC 5681 and 6582), instead of one every 0.4 seconds, an iPhone that
+takes nothing for a moment is asked again, and a connection that goes during the upload is made again. This was meant for
+the installs that stopped on iOS 28; they had another cause ([2.12.2](#whats-new-in-2122)).
 
 ## What's new in 2.12.0
 
@@ -1108,13 +1112,13 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
 
 ## What's been tested
 
-- **siboot X 2.12.1** (28 December 2026): on Linux, every test. `tests/test_tcp.py` uploads to a stand-in that drops
-  what doesn't fit its queue, and to one whose window shuts; the same against smoltcp, another TCP. **Not yet run on an
-  iPhone.**
+- **siboot X 2.12.2** (28 December 2026): on Linux, every test. 60 MB through the real TLS stream and threads to a
+  kernel's TCP; stand-ins that drop packets, shut their window, or fall silent for good. **Not yet run on an iPhone.**
+- **siboot X 2.12.1** (28 December 2026): on an iPhone with iOS 28 installs over Direct Connection still stopped.
 - **siboot X 2.12.0** (27 December 2026): on Linux, every test, and the new pages in Chromium with a stand-in for the
   iPhone and for the map's servers, which couldn't be reached from there. The new sign-in up to the password, against
   Apple, with made-up accounts. On an iPhone with iOS 28 it
-  starts, signs in and signs; installing over Direct Connection stopped ([fixed in 2.12.1](#whats-new-in-2121)).
+  starts, signs in and signs; installing over Direct Connection stopped ([2.12.2](#whats-new-in-2122)).
 - **siboot X 2.11.1** (26 December 2026): on Linux, every test, and the page in Chromium. With this iPhone's own
   anisette, a sign-in against Apple with a made-up address: Apple took the 37th identity and went on to the account, in
   two minutes. Then confirmed working on an iPhone by its owner ([more](#how-it-was-tested)).

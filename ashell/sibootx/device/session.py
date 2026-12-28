@@ -1080,9 +1080,15 @@ class Tunnel:
         self.rsd_port = rsd_port
         self.outgoing = queue.Queue()
         self.stack = Stack(client, server, int(mtu), self.outgoing.put)
+        self.writing = 0            # since when a write to the tunnel waits; 0: none does
+        self.stack.sending = self._sending
         self.closed = False
         threading.Thread(target=self._read, args=(reader, rest), daemon=True, name="tunnel-in").start()
         threading.Thread(target=self._write, args=(writer,), daemon=True, name="tunnel-out").start()
+
+    def _sending(self):
+        since = self.writing
+        return ", a write to it waits since %d s" % (time.monotonic() - since) if since else ", everything was sent"
 
     def _read(self, reader, rest):
         assembler = Reassembler()
@@ -1091,9 +1097,9 @@ class Tunnel:
         while True:
             try:
                 data = reader.read()
-            except tls_psk.TlsError as e:
+            except Exception as e:      # whatever it is, nobody reads from now on
                 if not self.closed:
-                    log("device: tunnel closed: %s" % e)
+                    log("device: tunnel closed: %s" % (e if isinstance(e, tls_psk.TlsError) else repr(e)))
                 self.stack.link_down("the tunnel closed: %s" % e)
                 self.outgoing.put(None)
                 return
@@ -1117,15 +1123,26 @@ class Tunnel:
                     break
                 batch.append(p)
                 size += len(p)
+            self.writing = time.monotonic()
             try:
                 writer.write(b"".join(batch))
-            except tls_psk.TlsError:
+            except Exception as e:      # or everything after it would wait for good
+                if not self.closed:
+                    log("device: the tunnel stopped sending: %s" % (e if isinstance(e, tls_psk.TlsError) else repr(e)))
+                self.stack.link_down("the tunnel closed: %s" % e)
                 return
+            self.writing = 0
 
     def close(self):
         self.closed = True
         for c in (getattr(self, "sock", None), getattr(self, "control", None)):
             if c is not None:
+                try:
+                    # Darwin: a thread that reads or writes it isn't woken by close() alone (lockdown.Conn.hang_up).
+                    if c is getattr(self, "sock", None):
+                        c.shutdown(socket.SHUT_RDWR)
+                except (OSError, ValueError):
+                    pass
                 try:
                     c.close()
                 except OSError:

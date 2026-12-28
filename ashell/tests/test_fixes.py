@@ -35,6 +35,7 @@ class Phone:
 
     def __init__(self, replies):
         self.replies, self.staged = replies, ["sibootx-old.ipa", "other.ipa"]
+        self.there, self.written = 0, []
 
     def conn(self, session, names):
         return self
@@ -60,8 +61,14 @@ class Phone:
     def remove(self, path):
         self.staged.remove(path.rsplit("/", 1)[1])
 
-    def write_file(self, path, f, total, progress):
-        self.staged.append(path.rsplit("/", 1)[1])
+    def size(self, path):
+        return self.there
+
+    def write_file(self, path, f, total, progress, there=0):
+        self.written.append((there, f.read()[there:]))
+        name = path.rsplit("/", 1)[1]
+        if name not in self.staged:
+            self.staged.append(name)
 
 
 class LostAnswer(unittest.TestCase):
@@ -97,12 +104,13 @@ class LostAnswer(unittest.TestCase):
 
         def write_file(*args):
             written(*args)
+            phone.there += 1            # a byte more got there before it went
             if failures:
                 raise failures.pop(0)
         phone.write_file = write_file
         ipa = os.path.join(helpers.scratch(), "a.ipa")
         with open(ipa, "wb") as f:
-            f.write(b"x")
+            f.write(b"abc")
 
         def again(tries):
             opened.append(tries)
@@ -122,10 +130,32 @@ class LostAnswer(unittest.TestCase):
         self.assertEqual(opened, [1, 2])
         self.assertEqual(sessions, ["tunnel 2"], "the install is asked once, where the package is")
         self.assertEqual(phone.staged, ["other.ipa"])
-        self.assertIs(self.upload(stall, stall, stall)[3], stall, "not for ever")
+        self.assertEqual(phone.written, [(0, b"abc"), (1, b"bc"), (2, b"c")], "it goes on from what the iPhone has")
+        self.assertIs(self.upload(*[stall] * (services.LOST_TRIES + 1))[3], stall, "not for ever")
         self.assertIs(self.upload(stall, reopen=False)[3], stall)
         phone, opened, _, e = self.upload(services.ServiceError("AFC error 7"))
         self.assertEqual((opened, str(e)), ([], "AFC error 7"), "what iOS refuses isn't asked again")
+
+    def test_what_stopped_it_is_said(self):
+        """A connection that went isn't iOS refusing the app, nor is a Cancel meanwhile."""
+        def run(error, reopen=None):
+            ipa = os.path.join(helpers.scratch(), "a.ipa")
+            open(ipa, "wb").close()
+
+            def fake(session, ipa, status, again):
+                if again:
+                    again(1)
+                raise error
+            with mock.patch.object(services, "install", fake):
+                with self.assertRaises(Exception) as e:
+                    install.install(None, install.Prepared(ipa=ipa), None, reopen)
+            return e.exception
+        e = run(tcp.TcpError(tcp.FELL_SILENT))
+        self.assertIsInstance(e, install.InstallError)
+        self.assertIn("The connection to the iPhone stopped", str(e))
+        self.assertIn("iOS wouldn't install", str(run(services.ServiceError("no"))))
+        cancelled = app_mod.Cancelled("Cancelled.")
+        self.assertIs(run(None, mock.Mock(side_effect=cancelled)), cancelled)
 
     def test_landed(self):
         p = install.Prepared(bundle_id="a.T", info={"CFBundleVersion": "7", "CFBundleShortVersionString": "1.2"})

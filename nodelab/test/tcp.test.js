@@ -137,10 +137,11 @@ test('TCP: an idle stack does not tick', async () => {
 
 // An iPhone whose tunnel drops what doesn't fit its queue of `cap` packets,
 // and answers each MiB. `shut`: after that many bytes it takes nothing more,
-// and the word that it does again is lost.
+// and the word that it does again is lost. `mute`: after that many it stays
+// open and says nothing, as an iOS 28 tunnel does.
 class SmallQueue {
-  constructor(cap, shut = 0) {
-    this.cap = cap; this.shut = shut; this.queue = []; this.dropped = 0; this.got = []; this.n = 0; this.answered = 0;
+  constructor(cap, shut = 0, mute = 0) {
+    this.mute = mute; this.cap = cap; this.shut = shut; this.queue = []; this.dropped = 0; this.got = []; this.n = 0; this.answered = 0;
     this.seq = 999; this.rcv = 0; this.kept = new Map(); this.running = false;
     this.stack = new tcp.Stack(OURS, THEIRS, 16000, p => {
       if (this.queue.length >= cap) { this.dropped++; return; }
@@ -164,7 +165,7 @@ class SmallQueue {
       this.seq++;
       return;
     }
-    if (!data.length) return;
+    if (!data.length || (this.mute && this.n >= this.mute)) return;
     if (this.shut && this.n >= this.shut && data.length === 1) this.shut = 0;    // asked again: it takes more
     this.kept.set(seq, data);
     for (let d; (d = this.kept.get(this.rcv)); this.rcv = (this.rcv + d.length) >>> 0) {
@@ -176,7 +177,7 @@ class SmallQueue {
   }
 }
 
-for (const [name, cap, shut, most] of [['5 packets', 5, 0, 6], ['16 packets', 16, 0, 6], ['64 packets', 64, 0, 6],
+for (const [name, cap, shut, most] of [['3 packets', 3, 0, 6], ['5 packets', 5, 0, 6],
   ['a window that shut', 1000, 300000, 4]]) {
   test('TCP upload to an iPhone that drops what does not fit: ' + name, async () => {
     const phone = new SmallQueue(cap, shut), data = Buffer.alloc(1 << 20);
@@ -193,3 +194,17 @@ for (const [name, cap, shut, most] of [['5 packets', 5, 0, 6], ['16 packets', 16
     } finally { phone.stack.linkDown('test over'); }
   });
 }
+
+test('TCP: a tunnel that falls silent is given up, and the next one sends less in the smallest packets', async t => {
+  const silence = tcp.pacing.silence;
+  t.after(() => { tcp.pacing.step = 0; tcp.pacing.silence = silence; });
+  tcp.pacing.silence = 1;
+  for (const [window, packet] of [...tcp.PACES, tcp.PACES[2]]) {
+    const { stack } = new SmallQueue(1000, 0, 300000), started = Date.now();
+    assert.deepStrictEqual([stack.window, stack.maxMss], [window, packet - 60]);
+    const conn = await stack.connect(5000);
+    await assert.rejects((async () => { await conn.writeAll(Buffer.alloc(1 << 20)); await conn.readExact(2); })(), /fell silent/);
+    assert.ok(Date.now() - started < 8000);
+    await assert.rejects(stack.connect(5000), /fell silent/);
+  }
+});

@@ -977,6 +977,7 @@ class Tunnel {
     t.writing = false;
     t.writer = writer;
     t.stack = new Stack(client, server, mtu, p => t.enqueue(p));
+    t.stack.sending = () => (t.writing ? ', a write to it waits' : ', everything was sent');
     t.readLoop(reader, rest);
     return t;
   }
@@ -998,6 +999,10 @@ class Tunnel {
       }
     } catch (e) {
       this.outgoing = [];
+      if (!this.closed) {
+        log('device: the tunnel stopped sending: ' + e.message);
+        this.stack.linkDown('the tunnel closed: ' + e.message);
+      }
     } finally {
       this.writing = false;
     }

@@ -662,11 +662,23 @@ class Unconfirmed(InstallError):
 
 def install(session, prepared, status, reopen=None):
     """Installs the signed IPA, and removes it. `reopen`: services.install's."""
+    ours = []
+
+    def again(tries):
+        try:
+            return reopen(tries)
+        except Exception as e:      # a Cancel, or no tunnel: said as it is, iOS refused nothing
+            ours.append(e)
+            raise
     try:
-        services.install(session, prepared.ipa, status, reopen)
+        services.install(session, prepared.ipa, status, again if reopen else None)
     except services.InstallUnconfirmed as e:
         raise Unconfirmed(str(e))
+    except (services.TcpError, TimeoutError) as e:
+        raise InstallError("The connection to the iPhone stopped while the app was being sent (%s). Try again." % e)
     except (services.ServiceError, OSError, Exception) as e:
+        if ours and ours[-1] is e:
+            raise
         m = str(e).lower()
         if "maximum number of installed apps" in m or "maximum number of apps for free" in m:
             raise InstallError(THREE_APPS)

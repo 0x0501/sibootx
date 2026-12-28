@@ -132,7 +132,8 @@ def device_values(session):
 AFC_MAGIC = b"CFA6LPAA"
 OP_STATUS, OP_DATA, OP_READ_DIR, OP_REMOVE, OP_MKDIR = 0x01, 0x02, 0x03, 0x08, 0x09
 OP_OPEN, OP_OPEN_RESULT, OP_READ, OP_WRITE, OP_CLOSE = 0x0D, 0x0E, 0x0F, 0x10, 0x14
-READ, WRITE_TRUNCATE = 1, 3
+OP_FILE_INFO = 0x0A
+READ, WRITE_TRUNCATE, APPEND = 1, 3, 5
 
 
 class Afc:
@@ -182,6 +183,14 @@ class Afc:
     def remove(self, path):
         self._op(OP_REMOVE, self._path(path))
 
+    def size(self, path):
+        """How long the file is, 0 when there's none."""
+        try:
+            fields = self._op(OP_FILE_INFO, self._path(path)).split(b"\0")
+            return int(dict(zip(fields[::2], fields[1::2])).get(b"st_size", 0))
+        except (ServiceError, ValueError):
+            return 0
+
     def _fopen(self, path, mode):
         body = self._op(OP_OPEN, struct.pack("<Q", mode) + self._path(path))
         if len(body) < 8:
@@ -191,12 +200,13 @@ class Afc:
     def _fclose(self, handle):
         self._op(OP_CLOSE, struct.pack("<Q", handle))
 
-    def write_file(self, path, f, total, progress=lambda done, total: None):
-        """Writes `total` bytes from the file object `f` to `path`, 1 MiB per
-        write, as libimobiledevice's afcclient and idevice use (each write is
+    def write_file(self, path, f, total, progress=lambda done, total: None, there=0):
+        """Writes `total` bytes from the file object `f` to `path`, after the
+        `there` of them it has already, 1 MiB per write, as libimobiledevice's afcclient and idevice use (each write is
         a round trip to the device)."""
-        handle = self._fopen(path, WRITE_TRUNCATE)
-        sent = 0
+        handle = self._fopen(path, APPEND if there else WRITE_TRUNCATE)
+        sent = there
+        f.seek(there)
         try:
             while True:
                 chunk = f.read(1 << 20)
@@ -267,20 +277,20 @@ def clear_staging(session):
 
 
 # How many times an upload whose connection went is made again, over a new tunnel.
-LOST_TRIES = 2
+LOST_TRIES = 8
 
 
 def install(session, ipa, progress, reopen=None):
     """Uploads the IPA at `ipa` (read from the file a piece at a time) to
     /PublicStaging and installs it as a developer package. InstallUnconfirmed
     when iOS's answer to the install was lost. `reopen` gives a new tunnel
-    when this one goes, or falls silent, before iOS has the package: it's
-    sent again there."""
-    tries = 0
+    when this one goes, or falls silent, before iOS has the package: the
+    upload goes on there from what the iPhone has."""
+    remote, tries = STAGING + "/sibootx-%s.ipa" % uuid.uuid4().hex[:12], 0
+    clear_staging(session)
     while True:
-        clear_staging(session)
         try:
-            remote = _upload(session, ipa, progress)
+            _upload(session, ipa, remote, progress)
             break
         except (TcpError, TimeoutError) as e:
             tries += 1
@@ -291,9 +301,8 @@ def install(session, ipa, progress, reopen=None):
     _install_staged(session, remote, progress)
 
 
-def _upload(session, ipa, progress):
-    """Puts the IPA in the iPhone's staging folder: its path there."""
-    remote = STAGING + "/sibootx-%s.ipa" % uuid.uuid4().hex[:12]
+def _upload(session, ipa, remote, progress):
+    """Puts the IPA at `remote`, going on from what is there already."""
     started = time.monotonic()
     size = os.path.getsize(ipa)
     afc = Afc.open(session)
@@ -302,13 +311,17 @@ def _upload(session, ipa, progress):
             afc.mkdir(STAGING)
         except ServiceError:
             pass
+        there = afc.size(remote)
+        if not 0 < there <= size:
+            there = 0
+        if there:
+            log("install: %d of %d MB on the iPhone already: going on from there" % (there // 1000000, size // 1000000))
         with open(ipa, "rb") as f:
-            afc.write_file(remote, f, size, lambda done, total: progress("Sending", done * 100 // max(total, 1)))
+            afc.write_file(remote, f, size, lambda done, total: progress("Sending", done * 100 // max(total, 1)), there)
     finally:
         afc.close()
     secs = max(time.monotonic() - started, 0.001)
-    log("install: sent %d MB in %.1f s (%.1f MB/s)" % (size // 1000000, secs, size / 1e6 / secs))
-    return remote
+    log("install: sent %d MB in %.1f s (%.1f MB/s)" % ((size - there) // 1000000, secs, (size - there) / 1e6 / secs))
 
 
 def _install_staged(session, remote, progress):

@@ -1,4 +1,4 @@
-// siboot X 2.12.1-nodelab.1 for Node.js Lab
+// siboot X 2.12.2-nodelab.1 for Node.js Lab
 // One file, built by nodelab/build.js from iamgasgass/sibootX (main): edit the sources, not this.
 // Run it in Node.js Lab (or through app.js, which keeps it up to date). MIT licensed.
 'use strict';
@@ -10671,9 +10671,9 @@ async function deviceValues(session) {
 // --- AFC --------------------------------------------------------------------
 
 const AFC_MAGIC = Buffer.from('CFA6LPAA');
-const OP_STATUS = 0x01, OP_DATA = 0x02, OP_READ_DIR = 0x03, OP_REMOVE = 0x08, OP_MKDIR = 0x09;
+const OP_STATUS = 0x01, OP_DATA = 0x02, OP_READ_DIR = 0x03, OP_REMOVE = 0x08, OP_MKDIR = 0x09, OP_FILE_INFO = 0x0A;
 const OP_OPEN = 0x0D, OP_OPEN_RESULT = 0x0E, OP_READ = 0x0F, OP_WRITE = 0x10, OP_CLOSE = 0x14;
-const READ = 1, WRITE_TRUNCATE = 3;
+const READ = 1, WRITE_TRUNCATE = 3, APPEND = 5;
 const CHUNK = 1 << 20;
 
 const u64 = (...values) => {
@@ -10717,6 +10717,15 @@ class Afc {
   }
   remove(path) { return this.op(OP_REMOVE, cpath(path)); }
 
+  /** How long the file is, 0 when there's none. */
+  async size(path) {
+    try {
+      const fields = (await this.op(OP_FILE_INFO, cpath(path))).toString().split('\0');
+      for (let i = 0; i + 1 < fields.length; i += 2) if (fields[i] === 'st_size') return parseInt(fields[i + 1], 10) || 0;
+    } catch (e) { if (!(e instanceof ServiceError)) throw e; }
+    return 0;
+  }
+
   async fopen(path, mode) {
     const body = await this.op(OP_OPEN, Buffer.concat([u64(mode), cpath(path)]));
     if (body.length < 8) throw new ServiceError('AFC open without handle');
@@ -10725,20 +10734,20 @@ class Afc {
 
   fclose(handle) { return this.op(OP_CLOSE, u64(handle)); }
 
-  /** Writes the local file `file` (`total` bytes) to `path`, 1 MiB per write
+  /** Writes the local file `file` (`total` bytes) to `path`, after the `there` of them it has already, 1 MiB per write
    * (each write is a round trip). The next megabyte is read from disk while
    * the current one travels. */
-  async writeFile(path, file, total, progress = () => {}) {
-    const handle = await this.fopen(path, WRITE_TRUNCATE);
+  async writeFile(path, file, total, progress = () => {}, there = 0) {
+    const handle = await this.fopen(path, there ? APPEND : WRITE_TRUNCATE);
     const fd = fs.openSync(file, 'r');
-    let sent = 0;
+    let sent = there;
     const readAt = pos => new Promise((resolve, reject) => {
       const buf = Buffer.allocUnsafe(Math.min(CHUNK, Math.max(total - pos, 0)));
       if (!buf.length) { resolve(buf); return; }
       fs.read(fd, buf, 0, buf.length, pos, (err, n) => (err ? reject(err) : resolve(buf.subarray(0, n))));
     });
     try {
-      let next = readAt(0);
+      let next = readAt(there);
       for (;;) {
         const chunk = await next;
         if (!chunk.length) break;
@@ -10811,10 +10820,10 @@ async function clearStaging(session) {
  * package. progress(status, percent). InstallUnconfirmed when iOS's answer to
  * the install was lost. */
 async function install(session, ipa, progress, reopen = null) {
-  let remote;
+  const remote = STAGING + '/sibootx-' + crypto.randomBytes(6).toString('hex') + '.ipa';
+  await clearStaging(session);
   for (let tries = 0; ;) {
-    await clearStaging(session);
-    try { remote = await upload(session, ipa, progress); break; } catch (e) {
+    try { await upload(session, ipa, remote, progress); break; } catch (e) {
       if (!(e instanceof TcpError || e instanceof TimeoutError) || reopen === null || ++tries > LOST_TRIES) throw e;
       log(`install: the connection went (${e.message}); a new tunnel, try ${tries} of ${LOST_TRIES}`);
       session = await reopen(tries);
@@ -10824,27 +10833,29 @@ async function install(session, ipa, progress, reopen = null) {
 }
 
 /** How many times an upload whose connection went is made again, over a new tunnel. */
-const LOST_TRIES = 2;
+const LOST_TRIES = 8;
 
-/** Puts the IPA in the iPhone's staging folder: its path there. */
-async function upload(session, ipa, progress) {
-  const remote = STAGING + '/sibootx-' + crypto.randomBytes(6).toString('hex') + '.ipa';
+/** Puts the IPA at `remote`, going on from what is there already. */
+async function upload(session, ipa, remote, progress) {
   const started = Date.now();
   const size = fs.statSync(ipa).size;
+  let there = 0;
   const afc = await Afc.open(session);
   try {
     try { await afc.mkdir(STAGING); } catch (e) { if (!(e instanceof ServiceError)) throw e; }
+    there = await afc.size(remote);
+    if (there > size) there = 0;
+    if (there) log(`install: ${Math.floor(there / 1e6)} of ${Math.floor(size / 1e6)} MB on the iPhone already: going on from there`);
     let last = -1;
     await afc.writeFile(remote, ipa, size, (done, total) => {
       const pct = Math.floor(done * 100 / Math.max(total, 1));
       if (pct !== last) { last = pct; progress('Sending', pct); }
-    });
+    }, there);
   } finally {
     afc.close();
   }
   const secs = Math.max((Date.now() - started) / 1000, 0.001);
-  log('install: sent ' + Math.floor(size / 1e6) + ' MB in ' + secs.toFixed(1) + ' s (' + (size / 1e6 / secs).toFixed(1) + ' MB/s)');
-  return remote;
+  log('install: sent ' + Math.floor((size - there) / 1e6) + ' MB in ' + secs.toFixed(1) + ' s (' + ((size - there) / 1e6 / secs).toFixed(1) + ' MB/s)');
 }
 
 async function installStaged(session, remote, progress) {
@@ -11974,6 +11985,7 @@ class Tunnel {
     t.writing = false;
     t.writer = writer;
     t.stack = new Stack(client, server, mtu, p => t.enqueue(p));
+    t.stack.sending = () => (t.writing ? ', a write to it waits' : ', everything was sent');
     t.readLoop(reader, rest);
     return t;
   }
@@ -11995,6 +12007,10 @@ class Tunnel {
       }
     } catch (e) {
       this.outgoing = [];
+      if (!this.closed) {
+        log('device: the tunnel stopped sending: ' + e.message);
+        this.stack.linkDown('the tunnel closed: ' + e.message);
+      }
     } finally {
       this.writing = false;
     }
@@ -12087,11 +12103,15 @@ MODULES["src/device/tcp.js"] = function (module, exports, require, __filename, _
 // as its SYN-ACK says (RFC 7323), at most 1 MiB in flight, MSS from the tunnel
 // MTU (at most 8192 - 60) and the SYN-ACK.
 //
-// What's in flight follows what the iPhone takes (RFC 5681): iOS drops the
-// packets that don't fit its tunnel's queue, and a megabyte sent at once lost
-// up to half of them. Lost segments go again at the third duplicate
-// acknowledgment, or when the timer runs out, and then each at the
-// acknowledgment that shows it missing (NewReno, RFC 6582).
+// On iOS 28 a tunnel can stop for good after a megabyte sent at once: it stays
+// open, and nothing comes back, whatever is sent again (December 2026). So at
+// most 64 KiB are in flight, and a tunnel that says nothing for 10 s while
+// something is awaited is given up: the next one sends less, in the smallest
+// packets (PACES).
+//
+// Lost segments go again at the third duplicate acknowledgment, or when the
+// timer runs out, and then each at the acknowledgment that shows it missing
+// (NewReno, RFC 6582); what's in flight halves then (RFC 5681).
 
 const crypto = require('crypto');
 const { TimeoutError } = require('../util');
@@ -12100,8 +12120,10 @@ const { line: log } = require('../log');
 const FIN = 0x01, SYN = 0x02, RST = 0x04, PSH = 0x08, ACK = 0x10;
 const OUR_WINDOW = 65535;
 const SEND_BUFFER = 1 << 20;
-const SEND_WINDOW = 1 << 20;
-const FIRST_WINDOW = 64 << 10;    // in flight at first: it doubles each round trip until something is lost
+// [bytes in flight at most, whatever the peer's window says; bytes a packet at most]: the first until a tunnel falls
+// silent, then the next, for as long as siboot X runs.
+const PACES = [[64 << 10, 8192], [32 << 10, 1280], [16 << 10, 1280]];
+const pacing = { step: 0, silence: 10 };    // seconds
 const DEFAULT_MSS = 1220;
 const TICK = 50;
 
@@ -12186,7 +12208,7 @@ class Waiters {
 }
 
 class Conn {
-  constructor(localPort, remotePort, iss) {
+  constructor(localPort, remotePort, iss, window) {
     this.localPort = localPort; this.remotePort = remotePort;
     this.established = false; this.iss = iss;
     this.sndUna = iss; this.sndNxt = (iss + 1) >>> 0; this.rcvNxt = 0;
@@ -12203,8 +12225,10 @@ class Conn {
     this.changed = new Waiters();
     this.dupAcks = 0;
     // In flight at most now, where its growth slows down, and what had been sent when a segment was missing.
-    this.pace = FIRST_WINDOW; this.enough = SEND_WINDOW; this.recover = null;
+    this.pace = window; this.enough = window; this.recover = null;
     this.resent = 0;
+    // When something came last, and how often the oldest segment went again since.
+    this.heard = now(); this.unanswered = 0;
   }
   /** A segment didn't arrive: half as much in flight from now on. */
   missing() {
@@ -12287,7 +12311,11 @@ class TcpConn {
 class Stack {
   constructor(local, remote, mtu, send) {
     this.local = local; this.remote = remote;
-    this.maxMss = Math.min(Math.max(mtu, 1280), 8192) - 60;
+    const [window, packet] = PACES[pacing.step];
+    this.window = window;
+    this.maxMss = Math.min(Math.max(mtu, 1280), packet) - 60;
+    this.heard = now();
+    this.sending = () => '';    // what the link says of its sending side, for the log
     this.send = send;
     this.conns = new Map();
     this.down = null;
@@ -12356,7 +12384,7 @@ class Stack {
       c.dupAcks = 0; c.rto = 0.4;
       c.retransmitAt = now() + c.rto;
       if (c.recover === null) {
-        c.pace = Math.min(c.pace + (c.pace < c.enough ? acked : Math.max(Math.floor(c.mss * acked / c.pace), 1)), SEND_WINDOW);
+        c.pace = Math.min(c.pace + (c.pace < c.enough ? acked : Math.max(Math.floor(c.mss * acked / c.pace), 1)), this.window);
       } else if (lt(c.sndUna, c.recover) && c.inFlight()) this.resend(c);
       else { c.recover = null; c.pace = c.enough; }
     } else if (plain && c.inFlight() && ++c.dupAcks === 3 && c.recover === null) {
@@ -12376,7 +12404,7 @@ class Stack {
     if (this.down) throw new TcpError(this.down);
     let local;
     do { local = 40000 + crypto.randomInt(20000); } while (this.conns.has(local));
-    const c = new Conn(local, port, crypto.randomBytes(4).readUInt32BE(0));
+    const c = new Conn(local, port, crypto.randomBytes(4).readUInt32BE(0), this.window);
     this.conns.set(local, c);
     this.ticking();
     this.segment(c, SYN, c.iss, Buffer.alloc(0), this.synOptions());
@@ -12407,6 +12435,8 @@ class Stack {
     const payload = t.subarray(off);
     const c = this.conns.get(dst);
     if (!c || c.remotePort !== src) return;
+    c.heard = this.heard = now();
+    c.unanswered = 0;
     if (flags & RST) { this.fail(c, 'the device reset the connection'); return; }
     if (!c.established) {
       if (flags & SYN && flags & ACK && ack === ((c.iss + 1) >>> 0)) {
@@ -12482,6 +12512,10 @@ class Stack {
         if (c.recover === null) c.missing();
         c.pace = 2 * c.mss; c.rto = Math.min(c.rto * 2, 4.0);
         this.resend(c);
+        if (++c.unanswered >= 3 && t - c.heard >= pacing.silence) {
+          this.silent(c, t);
+          if (this.stopped) return;
+        }
       } else if (!inFlight && c.out.length && !c.peerWindow) {
         // The iPhone takes nothing now. One byte asks again: the word that it does would be lost for good.
         if (t >= c.retransmitAt) {
@@ -12491,6 +12525,16 @@ class Stack {
         }
       } else if (inFlight < c.out.length) this.pump(c);
     }
+  }
+
+  /** Gives up on a connection that answers nothing, and on the tunnel when nothing else came either. */
+  silent(c, t) {
+    log(`device: port ${c.remotePort}: nothing for ${Math.floor(t - c.heard)} s, ${c.inFlight()} bytes on their way, `
+      + `${c.out.length - c.inFlight()} waiting; packets of ${c.mss + 60}, ${this.window} at once; the tunnel's last packet `
+      + `${Math.floor(t - this.heard)} s ago${this.sending()}`);
+    pacing.step = Math.min(pacing.step + 1, PACES.length - 1);
+    if (t - this.heard >= pacing.silence) this.linkDown('the tunnel fell silent');
+    else this.fail(c, 'the device stopped answering');
   }
 
   /** FIN once everything written has been acknowledged (or after 15 s). */
@@ -12537,7 +12581,7 @@ class Reassembler {
   }
 }
 
-module.exports = { Stack, TcpConn, TcpError, Reassembler, checksum, tcpOption, FIN, SYN, RST, PSH, ACK };
+module.exports = { pacing, PACES, Stack, TcpConn, TcpError, Reassembler, checksum, tcpOption, FIN, SYN, RST, PSH, ACK };
 
 };
 MODULES["src/device/tls_psk.js"] = function (module, exports, require, __filename, __dirname) {
@@ -15219,7 +15263,7 @@ MODULES["src/index.js"] = function (module, exports, require, __filename, __dirn
 // module for module, with nothing from npm.
 
 module.exports = {
-  VERSION: '2.12.1-nodelab.1',
+  VERSION: '2.12.2-nodelab.1',
   // Where siboot X is published: the bootstrap and Check for updates read
   // nodelab/bin/sibootx.js and nodelab/bin/latest.json from this branch.
   REPOSITORY: 'iamgasgass/sibootX',
@@ -15246,6 +15290,8 @@ const state = require('./state');
 const resources = require('./resources');
 const portalMod = require('./apple/portal');
 const services = require('./device/services');
+const { TcpError } = require('./device/tcp');
+const { TimeoutError } = require('./util');
 const { line: log } = require('./log');
 const bundle = require('./sign/bundle');
 const codesign = require('./sign/codesign');
@@ -15749,10 +15795,16 @@ function landed(prepared, before, apps) {
 
 /** Installs the signed IPA, and removes it. */
 async function install(session, prepared, status, reopen = null) {
+  let ours = null;      // a Cancel, or no tunnel: said as it is, iOS refused nothing
+  const again = reopen && (async n => { try { return await reopen(n); } catch (e) { ours = e; throw e; } });
   try {
-    await services.install(session, prepared.ipa, status, reopen);
+    await services.install(session, prepared.ipa, status, again);
   } catch (e) {
     if (e instanceof services.InstallUnconfirmed) throw new Unconfirmed(e.message);
+    if (ours !== null && ours === e) throw e;
+    if (e instanceof TcpError || e instanceof TimeoutError) {
+      throw new InstallError(`The connection to the iPhone stopped while the app was being sent (${e.message}). Try again.`);
+    }
     const m = String(e.message).toLowerCase();
     if (m.includes('maximum number of installed apps') || m.includes('maximum number of apps for free')) {
       throw new InstallError(THREE_APPS);

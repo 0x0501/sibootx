@@ -873,7 +873,7 @@ impl App {
     /// ended on, for what comes after (the hand-off).
     async fn install_prepared(&self, prepared: &install::Prepared, progress: &dyn Fn(&str, u32))
                               -> Result<Arc<Session>, String> {
-        const LOST_TRIES: u32 = 4;
+        const LOST_TRIES: u32 = 8;
         let remote = services::staging_path();
         let size = std::fs::metadata(&prepared.ipa).map_or(0, |m| m.len());
         let mut before = None;
@@ -905,13 +905,16 @@ impl App {
                     logf!("install: the connection went ({why}); a new tunnel, try {lost} of {LOST_TRIES}");
                     *self.session.lock().await = None;
                     self.status(format!("Connecting to the iPhone again ({lost}/{LOST_TRIES})"));
-                    rt::time::sleep(Duration::from_millis(500 * u64::from(lost))).await;
+                    rt::time::sleep(Duration::from_millis(500 * u64::from(lost.min(4)))).await;
                     if let (true, Some(before)) = (sent, &before) {
                         if let Some(s) = self.confirm_landed(prepared, before, size).await {
                             logf!("install: {} is on the iPhone: the lost answer was only the answer", prepared.name);
                             break Ok(s);
                         }
                     }
+                }
+                Err(services::Fault::Lost(why)) => {
+                    break Err(format!("the connection to the iPhone stopped while the app was being sent ({why}). Try again"))
                 }
                 Err(f) => break Err(f.text()),
             }

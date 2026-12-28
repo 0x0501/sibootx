@@ -288,6 +288,7 @@ class TlsStream:
         """The next application data. Raises TlsError."""
         while True:
             with self.lock:
+                writing = self.outgoing.pending
                 try:
                     data = self.tls.read(65536)
                 except ssl.SSLWantReadError:
@@ -296,7 +297,9 @@ class TlsStream:
                     data = b""
                 except ssl.SSLError as e:
                     raise TlsError(str(e)) from e
-            if self.outgoing.pending:
+                # What the writer made is the writer's to send: a reader never waits for an iPhone that isn't reading.
+                own = not writing and self.outgoing.pending
+            if own:
                 self._flush()
             if data is None:
                 self._fill()

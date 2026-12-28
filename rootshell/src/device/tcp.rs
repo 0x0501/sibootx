@@ -5,15 +5,18 @@
 //!
 //! Scope: active open, in-order delivery with an out-of-order queue, our window
 //! fixed at 64 KiB (window scale option with shift 0), the peer's window scaled
-//! as its SYN-ACK says (RFC 7323), at most 1 MiB in flight, MSS from the
+//! as its SYN-ACK says (RFC 7323), MSS from the
 //! tunnel MTU (at most 8192 - 60, as idevice's jktcp sets it) and the SYN-ACK.
 //!
-//! What's in flight follows what the iPhone takes (RFC 5681): iOS drops the
-//! packets that don't fit its tunnel's queue, and a megabyte sent at once lost
-//! up to half of them. Lost segments go again at the third duplicate
-//! acknowledgment, or when the timer runs out, and then each at the
-//! acknowledgment that shows it missing (NewReno, RFC 6582): one per time-out
-//! took longer than the minute a write has (iOS 28, December 2026).
+//! On iOS 28 a tunnel can stop for good after a megabyte sent at once: it
+//! stays open, and nothing comes back, whatever is sent again (December 2026).
+//! So at most 64 KiB are in flight, and a tunnel that says nothing for 10 s
+//! while something is awaited is given up: the next one sends less, in the
+//! smallest packets (`PACES`).
+//!
+//! Lost segments go again at the third duplicate acknowledgment, or when the
+//! timer runs out, and then each at the acknowledgment that shows it missing
+//! (NewReno, RFC 6582); what's in flight halves then (RFC 5681).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv6Addr;
@@ -27,12 +30,14 @@ const PSH: u8 = 0x08;
 const ACK: u8 = 0x10;
 const OUR_WINDOW: u16 = 65535;
 const SEND_BUFFER: usize = 1 << 20;
-/// Bytes in flight at most, whatever the peer's window says.
-const SEND_WINDOW: usize = 1 << 20;
+/// (bytes in flight at most, whatever the peer's window says; bytes a packet
+/// at most): the first until a tunnel falls silent, then the next.
+const PACES: [(usize, usize); 3] = [(64 << 10, 8192), (32 << 10, 1280), (16 << 10, 1280)];
+/// Which of them new tunnels take, for as long as siboot X runs.
+static PACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const SILENCE: Duration = Duration::from_secs(10);
 /// Before the SYN-ACK names one: the IPv6 minimum MTU minus headers.
 const DEFAULT_MSS: usize = 1220;
-/// In flight at first: it doubles each round trip until something is lost.
-const FIRST_WINDOW: usize = 64 << 10;
 const FIRST_RTO: Duration = Duration::from_millis(400);
 const TICK: Duration = Duration::from_millis(50);
 
@@ -140,6 +145,9 @@ struct Conn {
     repeats: u32,
     /// How many segments had to go again.
     resent: u32,
+    /// When something came last, and how often the oldest segment went again since.
+    heard: Instant,
+    unanswered: u32,
     out: SendBuf,          // bytes from snd_una on (in flight + unsent)
     ooo: BTreeMap<u32, Vec<u8>>,
     rto: Duration,
@@ -168,7 +176,7 @@ impl Conn {
     /// Paces what follows, once `acked` more bytes arrived; none, in a
     /// `plain` acknowledgment: a segment came after one that's missing.
     /// Whether the oldest segment goes again now.
-    fn acknowledged(&mut self, acked: usize, plain: bool) -> bool {
+    fn acknowledged(&mut self, acked: usize, plain: bool, window: usize) -> bool {
         if acked > 0 {
             self.repeats = 0;
             self.rto = FIRST_RTO;
@@ -176,7 +184,7 @@ impl Conn {
             match self.recover {
                 None => {
                     let more = if self.pace < self.enough { acked } else { (self.mss * acked / self.pace).max(1) };
-                    self.pace = (self.pace + more).min(SEND_WINDOW);
+                    self.pace = (self.pace + more).min(window);
                 }
                 Some(end) if lt(self.snd_una, end) && self.in_flight() > 0 => return true,
                 Some(_) => {
@@ -201,6 +209,11 @@ struct Actor {
     remote: Ipv6Addr,
     /// The largest segment the tunnel carries.
     max_mss: usize,
+    /// Bytes in flight at most.
+    window: usize,
+    /// When something came last.
+    heard: Instant,
+    silence: Duration,
     /// Scratch list of connection ids for `tick`.
     tick_ids: Vec<u16>,
     conns: HashMap<u16, Conn>,
@@ -326,9 +339,9 @@ impl Actor {
         let now = Instant::now();
         let conn = Conn {
             remote_port: port, state: State::SynSent, iss, snd_una: iss, snd_nxt: iss.wrapping_add(1),
-            rcv_nxt: 0, peer_window: 65535, peer_shift: 0, mss: DEFAULT_MSS, pace: FIRST_WINDOW,
-            enough: SEND_WINDOW, recover: None, repeats: 0, resent: 0, out: SendBuf::default(), ooo: BTreeMap::new(),
-            rto: FIRST_RTO, retransmit_at: now + Duration::from_secs(1),
+            rcv_nxt: 0, peer_window: 65535, peer_shift: 0, mss: DEFAULT_MSS, pace: self.window,
+            enough: self.window, recover: None, repeats: 0, resent: 0, heard: now, unanswered: 0, out: SendBuf::default(),
+            ooo: BTreeMap::new(), rto: FIRST_RTO, retransmit_at: now + Duration::from_secs(1),
             syn_deadline: now + Duration::from_secs(10), fin_sent: false, fin_received: false, closing: None,
             connect_reply: Some(reply), to_app, from_app: Some(from_app), writers: Vec::new(),
         };
@@ -375,6 +388,9 @@ impl Actor {
         if c.remote_port != src {
             return;
         }
+        c.heard = Instant::now();
+        c.unanswered = 0;
+        self.heard = c.heard;
         if flags & RST != 0 {
             self.fail(dst, "the device reset the connection");
             return;
@@ -410,7 +426,7 @@ impl Actor {
             let window = window << c.peer_shift;
             // A window that grew is news of its own: the service read what it had.
             let plain = payload.is_empty() && flags & (SYN | FIN) == 0 && window <= c.peer_window;
-            let again = c.acknowledged(acked, plain);
+            let again = c.acknowledged(acked, plain, self.window);
             c.peer_window = window;
             Self::release_writers(c);
             if c.closing.is_some() && c.out.is_empty() {
@@ -466,13 +482,14 @@ impl Actor {
         ids.clear();
         ids.extend(self.conns.keys().copied());
         for &id in &ids {
-            if self.conns[&id].closing.is_some() {
+            if self.conns.get(&id).is_some_and(|c| c.closing.is_some()) {
                 self.close(id);
                 if !self.conns.contains_key(&id) {
                     continue;
                 }
             }
-            let c = &self.conns[&id];
+            // The tunnel can go with another of them.
+            let Some(c) = self.conns.get(&id) else { continue };
             if c.state == State::SynSent {
                 if now > c.syn_deadline {
                     self.fail(id, "the device did not answer the TCP connection (service port closed?)");
@@ -491,7 +508,12 @@ impl Actor {
                 }
                 c.pace = 2 * c.mss;
                 c.rto = (c.rto * 2).min(Duration::from_secs(4));
+                c.unanswered += 1;
+                let silent = c.unanswered >= 3 && now.duration_since(c.heard) >= self.silence;
                 self.resend(id);
+                if silent {
+                    self.silent(id, now);
+                }
             } else if in_flight == 0 && !c.out.is_empty() && c.peer_window == 0 {
                 // The iPhone takes nothing now. One byte asks again: the word that it does would be lost for good.
                 if now >= c.retransmit_at {
@@ -505,6 +527,29 @@ impl Actor {
             }
         }
         self.tick_ids = ids;
+    }
+
+    /// Gives up on a connection that answers nothing, and on the tunnel when
+    /// nothing else came either.
+    fn silent(&mut self, id: u16, now: Instant) {
+        let (Some(c), whole) = (self.conns.get(&id), now.duration_since(self.heard)) else { return };
+        crate::logf!("device: port {}: nothing for {} s, {} bytes on their way, {} waiting; packets of {}, {} at once; \
+                      the tunnel's last packet {} s ago", c.remote_port, now.duration_since(c.heard).as_secs(),
+                     c.in_flight(), c.out.len() - c.in_flight(), c.mss + 60, self.window, whole.as_secs());
+        let step = PACES.iter().position(|p| p.0 == self.window).unwrap_or(0);
+        PACE.fetch_max((step + 1).min(PACES.len() - 1), std::sync::atomic::Ordering::Relaxed);
+        if whole >= self.silence {
+            self.link_down("the tunnel fell silent".into());
+        } else {
+            self.fail(id, "the device stopped answering");
+        }
+    }
+
+    fn link_down(&mut self, why: String) {
+        for id in self.conns.keys().copied().collect::<Vec<u16>>() {
+            self.fail(id, &why);
+        }
+        self.down = Some(why);
     }
 
     /// FIN once everything written has been acknowledged (or after 15 s).
@@ -623,10 +668,16 @@ impl Stack {
     /// to the returned receiver (the link writer drains it). `mtu` is the
     /// tunnel's (CDTunnel handshake).
     pub fn start(local: Ipv6Addr, remote: Ipv6Addr, mtu: usize) -> (Stack, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let pace = PACES[PACE.load(std::sync::atomic::Ordering::Relaxed)];
+        Self::start_at(local, remote, mtu, pace, SILENCE)
+    }
+
+    fn start_at(local: Ipv6Addr, remote: Ipv6Addr, mtu: usize, (window, packet): (usize, usize), silence: Duration)
+                -> (Stack, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Cmd>();
         let (link_tx, link_rx) = mpsc::unbounded_channel();
-        let max_mss = mtu.clamp(1280, 8192) - 60;
-        let mut actor = Actor { local, remote, max_mss, tick_ids: Vec::new(), conns: HashMap::new(), link_tx, cmd_tx: cmd_tx.clone(), down: None };
+        let max_mss = mtu.clamp(1280, 8192).min(packet) - 60;
+        let mut actor = Actor { local, remote, max_mss, window, heard: Instant::now(), silence, tick_ids: Vec::new(), conns: HashMap::new(), link_tx, cmd_tx: cmd_tx.clone(), down: None };
         crate::rt::spawn(async move {
             let mut ticker = crate::rt::time::interval(TICK);
             loop {
@@ -649,13 +700,7 @@ impl Stack {
                             }
                         }
                         Some(Cmd::Close { id }) => actor.close(id),
-                        Some(Cmd::LinkDown(why)) => {
-                            let ids: Vec<u16> = actor.conns.keys().copied().collect();
-                            for id in ids {
-                                actor.fail(id, &why);
-                            }
-                            actor.down = Some(why);
-                        }
+                        Some(Cmd::LinkDown(why)) => actor.link_down(why),
                         None => break,
                     },
                     _ = ticker.tick() => actor.tick(),
@@ -717,13 +762,13 @@ mod tests {
         let (a, b) = (Ipv6Addr::from([1u8; 16]), Ipv6Addr::from([2u8; 16]));
         let (link_tx, mut link_rx) = mpsc::unbounded_channel();
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
-        let mut act = Actor { local: a, remote: b, max_mss: 1400, tick_ids: vec![], conns: HashMap::new(), link_tx, cmd_tx,
+        let mut act = Actor { local: a, remote: b, max_mss: 1400, window: 65536, heard: Instant::now(), silence: SILENCE, tick_ids: vec![], conns: HashMap::new(), link_tx, cmd_tx,
                               down: None };
         let (to_app, from_app) = mpsc::unbounded_channel();
         act.conns.insert(7000, Conn { remote_port: 5000, state: State::Established, iss: 1, snd_una: 2, snd_nxt: 2,
-            rcv_nxt: 1000, peer_window: 65535, peer_shift: 0, mss: 1000, pace: FIRST_WINDOW,
-            enough: SEND_WINDOW, recover: None, repeats: 0, resent: 0, out: SendBuf::default(), ooo: BTreeMap::new(),
-            rto: FIRST_RTO, retransmit_at: Instant::now(), syn_deadline: Instant::now(), fin_sent: false,
+            rcv_nxt: 1000, peer_window: 65535, peer_shift: 0, mss: 1000, pace: 65536,
+            enough: 65536, recover: None, repeats: 0, resent: 0, heard: Instant::now(), unanswered: 0,
+            out: SendBuf::default(), ooo: BTreeMap::new(), rto: FIRST_RTO, retransmit_at: Instant::now(), syn_deadline: Instant::now(), fin_sent: false,
             fin_received: false, closing: None, connect_reply: None, to_app, from_app: Some(from_app), writers: vec![] });
         let mut acks = |flags: u8, seq: u32, data: &[u8]| -> Vec<u32> {
             let mut t = vec![];
@@ -755,9 +800,15 @@ mod tests {
     /// lost segment took 0.4 s to go again. `shut`: after that many bytes it
     /// takes nothing more, and the word that it does again is lost. How many
     /// packets it dropped, and how long 4 MiB took.
-    async fn upload(cap: usize, mut shut: usize) -> (usize, Duration) {
+    async fn upload(cap: usize, shut: usize) -> (usize, Duration) {
+        phone(cap, shut, usize::MAX, PACES[0]).await.expect("it goes on")
+    }
+
+    /// `upload`, by a tunnel of this pace; `mute`: after that many bytes it
+    /// stays open and says nothing, as an iOS 28 tunnel does.
+    async fn phone(cap: usize, mut shut: usize, mute: usize, pace: (usize, usize)) -> std::io::Result<(usize, Duration)> {
         let (a, b) = (Ipv6Addr::from([1u8; 16]), Ipv6Addr::from([2u8; 16]));
-        let (stack, mut link) = Stack::start(a, b, 16000);
+        let (stack, mut link) = Stack::start_at(a, b, 16000, pace, Duration::from_secs(1));
         let (phone, dropped) = (stack.clone(), std::rc::Rc::new(std::cell::Cell::new(0)));
         let (lost, data) = (dropped.clone(), (0..1u32 << 20).map(|i| (i * 7 % 251) as u8).collect::<Vec<u8>>());
         let want = data.clone();
@@ -799,7 +850,7 @@ mod tests {
                 if t[13] & SYN != 0 {
                     rcv = s.wrapping_add(1);
                     out(SYN | ACK, rcv, window, &[2, 4, 0x1f, 0xff, 1, 3, 3, 6], b"");
-                } else if !part.is_empty() {
+                } else if !part.is_empty() && got < mute {
                     if shut > 0 && got >= shut && part.len() == 1 {
                         shut = 0; // asked again: it takes more
                     }
@@ -826,20 +877,31 @@ mod tests {
         let mut conn = stack.connect(5000).await.unwrap();
         let started = Instant::now();
         for _ in 0..4 {
-            conn.write_all(&data).await.unwrap();
+            conn.write_all(&data).await?;
             let ok = crate::rt::time::timeout(Duration::from_secs(15), conn.read_exact(2)).await;
-            assert_eq!(ok.expect("answered in time").unwrap(), b"ok");
+            assert_eq!(ok.expect("answered in time")?, b"ok");
         }
-        (dropped.get(), started.elapsed())
+        Ok((dropped.get(), started.elapsed()))
     }
 
     #[test]
     fn an_upload_to_a_small_queue_goes_on() {
-        for cap in [5, 16, 64] {
+        for cap in [3, 5] {
             let (dropped, took) = crate::rt::block_on(upload(cap, 0));
             assert!(dropped > 0, "{cap} packets of room");
             assert!(took < Duration::from_secs(10), "{cap} packets of room: {took:?}");
         }
+    }
+
+    #[test]
+    fn a_tunnel_that_falls_silent_is_given_up() {
+        for pace in PACES {
+            let started = Instant::now();
+            let e = crate::rt::block_on(phone(1000, 0, 300_000, pace)).unwrap_err().to_string();
+            assert!(e.contains("fell silent"), "{e}");
+            assert!(started.elapsed() < Duration::from_secs(8));
+        }
+        assert_eq!(PACE.swap(0, std::sync::atomic::Ordering::Relaxed), PACES.len() - 1, "the next one sends less");
     }
 
     #[test]

@@ -5,15 +5,19 @@ a ticker retransmits.
 
 Scope: active open, in-order delivery with an out-of-order queue, our window
 fixed at 64 KiB (window scale option with shift 0), the peer's window scaled
-as its SYN-ACK says (RFC 7323), at most 1 MiB in flight, MSS from the tunnel
-MTU (at most 8192 - 60, as idevice's jktcp sets it) and the SYN-ACK.
+as its SYN-ACK says (RFC 7323), MSS from the tunnel MTU (at most 8192 - 60,
+as idevice's jktcp sets it) and the SYN-ACK.
 
-What's in flight follows what the iPhone takes (RFC 5681): iOS drops the
-packets that don't fit its tunnel's queue, and a megabyte sent at once lost
-up to half of them. Lost segments go again at the third duplicate
-acknowledgment, or when the timer runs out, and then each at the
-acknowledgment that shows it missing (NewReno, RFC 6582): one per time-out
-took longer than the minute a write has (iOS 28, December 2026)."""
+On iOS 28 a tunnel can stop for good after a megabyte sent at once: it stays
+open, and nothing comes back, whatever is sent again (most
+installs, December 2026; the same stack against a kernel's TCP never stopped). So
+at most 64 KiB are in flight, and a tunnel that says nothing for 10 s while
+something is awaited is given up: the next one sends less, in the smallest
+packets (`PACES`).
+
+Lost segments go again at the third duplicate acknowledgment, or when the
+timer runs out, and then each at the acknowledgment that shows it missing
+(NewReno, RFC 6582); what's in flight halves then (RFC 5681)."""
 
 import os
 import random
@@ -26,14 +30,22 @@ from ..log import line as log
 FIN, SYN, RST, PSH, ACK = 0x01, 0x02, 0x04, 0x08, 0x10
 OUR_WINDOW = 65535
 SEND_BUFFER = 1 << 20
-SEND_WINDOW = 1 << 20       # bytes in flight at most, whatever the peer's window says
-FIRST_WINDOW = 64 << 10    # in flight at first: it doubles each round trip until something is lost
+# (bytes in flight at most, whatever the peer's window says; bytes a packet at most): the first until a tunnel
+# falls silent, then the next.
+PACES = ((64 << 10, 8192), (32 << 10, 1280), (16 << 10, 1280))
+SILENCE = 10                # seconds
+FELL_SILENT = "the tunnel fell silent"
 DEFAULT_MSS = 1220          # before the SYN-ACK names one: IPv6's minimum MTU minus headers
 TICK = 0.05
 
 
 class TcpError(Exception):
     pass
+
+
+class _Pace:
+    """Which of PACES new tunnels take, for as long as siboot X runs."""
+    step = 0
 
 
 def _lt(a, b):
@@ -110,8 +122,10 @@ class _Conn:
         self.snd_una, self.snd_nxt, self.rcv_nxt = iss, (iss + 1) & 0xFFFFFFFF, 0
         self.peer_window, self.peer_shift, self.mss = 65535, 0, DEFAULT_MSS
         # In flight at most now, where its growth slows down, and what had been sent when a segment was missing.
-        self.pace, self.enough, self.recover = FIRST_WINDOW, SEND_WINDOW, None
+        self.pace, self.enough, self.recover = stack.window, stack.window, None
         self.repeats = self.resent = 0
+        # When something came last, and how often the oldest segment went again since.
+        self.heard, self.unanswered = time.monotonic(), 0
         self.out = _SendBuf()
         self.ooo = {}
         now = time.monotonic()
@@ -200,8 +214,11 @@ class Stack:
 
     def __init__(self, local, remote, mtu, send):
         self.local, self.remote = local, remote     # 16-byte addresses
-        self.max_mss = min(max(mtu, 1280), 8192) - 60
+        self.window, packet = PACES[_Pace.step]
+        self.max_mss = min(max(mtu, 1280), packet) - 60
         self.send = send
+        self.heard = time.monotonic()
+        self.sending = lambda: ""       # what the link says of its sending side, for the log
         self.lock = threading.RLock()
         # The ticker sleeps here while no connection is open: an idle tunnel
         # wakes nothing 20 times a second.
@@ -265,7 +282,7 @@ class Stack:
             c.retransmit_at = time.monotonic() + c.rto
             if c.recover is None:
                 c.pace += acked if c.pace < c.enough else max(c.mss * acked // c.pace, 1)
-                c.pace = min(c.pace, SEND_WINDOW)
+                c.pace = min(c.pace, self.window)
             elif _lt(c.snd_una, c.recover) and c.in_flight():
                 self._resend(c)
             else:
@@ -327,6 +344,8 @@ class Stack:
             c = self.conns.get(dst)
             if c is None or c.remote_port != src:
                 return
+            c.heard = self.heard = time.monotonic()
+            c.unanswered = 0
             if flags & RST:
                 self._fail(c, "the device reset the connection")
                 return
@@ -414,6 +433,11 @@ class Stack:
                     c.missing()
                 c.pace, c.rto = 2 * c.mss, min(c.rto * 2, 4.0)
                 self._resend(c)
+                c.unanswered += 1
+                if c.unanswered >= 3 and now - c.heard >= SILENCE:
+                    self._silent(c, now)
+                    if self.stopped:
+                        return
             elif not in_flight and len(c.out) and not c.peer_window:
                 # The iPhone takes nothing now. One byte asks again: the word that it does would be lost for good.
                 if now >= c.retransmit_at:
@@ -422,6 +446,17 @@ class Stack:
                     c.retransmit_at = now + c.rto
             elif in_flight < len(c.out):
                 self._pump(c)
+
+    def _silent(self, c, now):
+        """Gives up on a connection that answers nothing, and on the tunnel when nothing else came either."""
+        log("device: port %d: nothing for %d s, %d bytes on their way, %d waiting; packets of %d, %d at once; the "
+            "tunnel's last packet %d s ago%s" % (c.remote_port, now - c.heard, c.in_flight(), len(c.out) - c.in_flight(),
+                                                 c.mss + 60, self.window, now - self.heard, self.sending()))
+        _Pace.step = min(_Pace.step + 1, len(PACES) - 1)
+        if now - self.heard >= SILENCE:
+            self.link_down(FELL_SILENT)
+        else:
+            self._fail(c, "the device stopped answering")
 
     def _close(self, c):
         """FIN once everything written has been acknowledged (or after 15 s)."""

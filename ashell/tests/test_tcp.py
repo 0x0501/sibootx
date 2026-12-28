@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -117,11 +118,12 @@ class Segments(unittest.TestCase):
 
 class SmallQueue:
     """An iPhone whose tunnel drops what doesn't fit its queue of `cap` packets, and answers each `piece` bytes.
+    `mute`: after that many bytes it stays open and says nothing, as an iOS 28 tunnel does.
     `shut`: after that many bytes it takes nothing more, and the word that it does again is lost."""
 
-    def __init__(self, cap, piece, shut=None):
+    def __init__(self, cap, piece, shut=None, mute=None):
         self.ours, self.theirs = (socket.inet_pton(socket.AF_INET6, a) for a in ("fd00::2", "fd00::1"))
-        self.cap, self.piece, self.shut = cap, piece, shut
+        self.cap, self.piece, self.shut, self.mute = cap, piece, shut, mute
         self.queue, self.dropped, self.got = queue.Queue(), 0, bytearray()
         self.stack = tcp.Stack(self.ours, self.theirs, 16000, self.take)
         threading.Thread(target=self.run, daemon=True).start()
@@ -151,7 +153,7 @@ class SmallQueue:
                 out(tcp.SYN | tcp.ACK)
                 seq += 1
                 continue
-            if not data:
+            if not data or self.mute and len(self.got) >= self.mute:
                 continue
             if self.shut and len(self.got) >= self.shut and len(data) == 1:
                 self.shut = None        # asked again: it takes more
@@ -190,11 +192,40 @@ class Losses(unittest.TestCase):
         return phone, conn, took
 
     def test_a_small_queue(self):
-        for cap in (5, 16, 64):
+        for cap in (3, 5):
             phone, conn, took = self.upload(6, cap=cap)
             self.assertGreater(phone.dropped, 0)
             self.assertGreaterEqual(conn.resent, phone.dropped)
             self.assertLess(took, 6, "%d packets of room" % cap)
+
+    def test_a_tunnel_that_falls_silent(self):
+        """Given up soon, not after a minute, and the next one sends less, in the smallest packets."""
+        self.addCleanup(setattr, tcp._Pace, "step", 0)
+        with mock.patch.object(tcp, "SILENCE", 1):
+            for window, packet in tcp.PACES + tcp.PACES[-1:]:
+                phone = SmallQueue(1000, 1 << 20, mute=300000)
+                self.assertEqual((phone.stack.window, phone.stack.max_mss), (window, packet - 60))
+                conn, started = phone.stack.connect(5000), time.monotonic()
+                with self.assertRaisesRegex(tcp.TcpError, tcp.FELL_SILENT):
+                    conn.write_all(bytes(1 << 20))
+                    conn.read_exact(2)
+                self.assertLess(time.monotonic() - started, 8)
+                with self.assertRaisesRegex(tcp.TcpError, tcp.FELL_SILENT):
+                    phone.stack.connect(5000)
+                phone.queue.put(None)
+
+    def test_at_most_a_window_at_once(self):
+        phone = SmallQueue(1000, 1 << 20)
+        most = []
+        real = phone.stack._pump
+        phone.stack._pump = lambda c: (real(c), most.append(c.in_flight()))
+        conn = phone.stack.connect(5000)
+        for _ in range(3):
+            conn.write_all(bytes(1 << 20))
+            self.assertEqual(conn.read_exact(2), b"ok")
+        phone.stack.link_down("test over")
+        phone.queue.put(None)
+        self.assertLessEqual(max(most), 64 << 10)
 
     def test_a_window_that_shut(self):
         self.assertLess(self.upload(2, cap=1000, shut=300000)[2], 4)

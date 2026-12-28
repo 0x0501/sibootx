@@ -16,6 +16,8 @@ const state = require('./state');
 const resources = require('./resources');
 const portalMod = require('./apple/portal');
 const services = require('./device/services');
+const { TcpError } = require('./device/tcp');
+const { TimeoutError } = require('./util');
 const { line: log } = require('./log');
 const bundle = require('./sign/bundle');
 const codesign = require('./sign/codesign');
@@ -519,10 +521,16 @@ function landed(prepared, before, apps) {
 
 /** Installs the signed IPA, and removes it. */
 async function install(session, prepared, status, reopen = null) {
+  let ours = null;      // a Cancel, or no tunnel: said as it is, iOS refused nothing
+  const again = reopen && (async n => { try { return await reopen(n); } catch (e) { ours = e; throw e; } });
   try {
-    await services.install(session, prepared.ipa, status, reopen);
+    await services.install(session, prepared.ipa, status, again);
   } catch (e) {
     if (e instanceof services.InstallUnconfirmed) throw new Unconfirmed(e.message);
+    if (ours !== null && ours === e) throw e;
+    if (e instanceof TcpError || e instanceof TimeoutError) {
+      throw new InstallError(`The connection to the iPhone stopped while the app was being sent (${e.message}). Try again.`);
+    }
     const m = String(e.message).toLowerCase();
     if (m.includes('maximum number of installed apps') || m.includes('maximum number of apps for free')) {
       throw new InstallError(THREE_APPS);

@@ -113,9 +113,9 @@ async function deviceValues(session) {
 // --- AFC --------------------------------------------------------------------
 
 const AFC_MAGIC = Buffer.from('CFA6LPAA');
-const OP_STATUS = 0x01, OP_DATA = 0x02, OP_READ_DIR = 0x03, OP_REMOVE = 0x08, OP_MKDIR = 0x09;
+const OP_STATUS = 0x01, OP_DATA = 0x02, OP_READ_DIR = 0x03, OP_REMOVE = 0x08, OP_MKDIR = 0x09, OP_FILE_INFO = 0x0A;
 const OP_OPEN = 0x0D, OP_OPEN_RESULT = 0x0E, OP_READ = 0x0F, OP_WRITE = 0x10, OP_CLOSE = 0x14;
-const READ = 1, WRITE_TRUNCATE = 3;
+const READ = 1, WRITE_TRUNCATE = 3, APPEND = 5;
 const CHUNK = 1 << 20;
 
 const u64 = (...values) => {
@@ -159,6 +159,15 @@ class Afc {
   }
   remove(path) { return this.op(OP_REMOVE, cpath(path)); }
 
+  /** How long the file is, 0 when there's none. */
+  async size(path) {
+    try {
+      const fields = (await this.op(OP_FILE_INFO, cpath(path))).toString().split('\0');
+      for (let i = 0; i + 1 < fields.length; i += 2) if (fields[i] === 'st_size') return parseInt(fields[i + 1], 10) || 0;
+    } catch (e) { if (!(e instanceof ServiceError)) throw e; }
+    return 0;
+  }
+
   async fopen(path, mode) {
     const body = await this.op(OP_OPEN, Buffer.concat([u64(mode), cpath(path)]));
     if (body.length < 8) throw new ServiceError('AFC open without handle');
@@ -167,20 +176,20 @@ class Afc {
 
   fclose(handle) { return this.op(OP_CLOSE, u64(handle)); }
 
-  /** Writes the local file `file` (`total` bytes) to `path`, 1 MiB per write
+  /** Writes the local file `file` (`total` bytes) to `path`, after the `there` of them it has already, 1 MiB per write
    * (each write is a round trip). The next megabyte is read from disk while
    * the current one travels. */
-  async writeFile(path, file, total, progress = () => {}) {
-    const handle = await this.fopen(path, WRITE_TRUNCATE);
+  async writeFile(path, file, total, progress = () => {}, there = 0) {
+    const handle = await this.fopen(path, there ? APPEND : WRITE_TRUNCATE);
     const fd = fs.openSync(file, 'r');
-    let sent = 0;
+    let sent = there;
     const readAt = pos => new Promise((resolve, reject) => {
       const buf = Buffer.allocUnsafe(Math.min(CHUNK, Math.max(total - pos, 0)));
       if (!buf.length) { resolve(buf); return; }
       fs.read(fd, buf, 0, buf.length, pos, (err, n) => (err ? reject(err) : resolve(buf.subarray(0, n))));
     });
     try {
-      let next = readAt(0);
+      let next = readAt(there);
       for (;;) {
         const chunk = await next;
         if (!chunk.length) break;
@@ -253,10 +262,10 @@ async function clearStaging(session) {
  * package. progress(status, percent). InstallUnconfirmed when iOS's answer to
  * the install was lost. */
 async function install(session, ipa, progress, reopen = null) {
-  let remote;
+  const remote = STAGING + '/sibootx-' + crypto.randomBytes(6).toString('hex') + '.ipa';
+  await clearStaging(session);
   for (let tries = 0; ;) {
-    await clearStaging(session);
-    try { remote = await upload(session, ipa, progress); break; } catch (e) {
+    try { await upload(session, ipa, remote, progress); break; } catch (e) {
       if (!(e instanceof TcpError || e instanceof TimeoutError) || reopen === null || ++tries > LOST_TRIES) throw e;
       log(`install: the connection went (${e.message}); a new tunnel, try ${tries} of ${LOST_TRIES}`);
       session = await reopen(tries);
@@ -266,27 +275,29 @@ async function install(session, ipa, progress, reopen = null) {
 }
 
 /** How many times an upload whose connection went is made again, over a new tunnel. */
-const LOST_TRIES = 2;
+const LOST_TRIES = 8;
 
-/** Puts the IPA in the iPhone's staging folder: its path there. */
-async function upload(session, ipa, progress) {
-  const remote = STAGING + '/sibootx-' + crypto.randomBytes(6).toString('hex') + '.ipa';
+/** Puts the IPA at `remote`, going on from what is there already. */
+async function upload(session, ipa, remote, progress) {
   const started = Date.now();
   const size = fs.statSync(ipa).size;
+  let there = 0;
   const afc = await Afc.open(session);
   try {
     try { await afc.mkdir(STAGING); } catch (e) { if (!(e instanceof ServiceError)) throw e; }
+    there = await afc.size(remote);
+    if (there > size) there = 0;
+    if (there) log(`install: ${Math.floor(there / 1e6)} of ${Math.floor(size / 1e6)} MB on the iPhone already: going on from there`);
     let last = -1;
     await afc.writeFile(remote, ipa, size, (done, total) => {
       const pct = Math.floor(done * 100 / Math.max(total, 1));
       if (pct !== last) { last = pct; progress('Sending', pct); }
-    });
+    }, there);
   } finally {
     afc.close();
   }
   const secs = Math.max((Date.now() - started) / 1000, 0.001);
-  log('install: sent ' + Math.floor(size / 1e6) + ' MB in ' + secs.toFixed(1) + ' s (' + (size / 1e6 / secs).toFixed(1) + ' MB/s)');
-  return remote;
+  log('install: sent ' + Math.floor((size - there) / 1e6) + ' MB in ' + secs.toFixed(1) + ' s (' + ((size - there) / 1e6 / secs).toFixed(1) + ' MB/s)');
 }
 
 async function installStaged(session, remote, progress) {
