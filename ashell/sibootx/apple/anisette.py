@@ -381,6 +381,10 @@ class Anisette:
     def device_id(self):
         return str(uuid.UUID(bytes=self.keychain_id))
 
+    def wire(self):
+        """The identifier as the server is told it."""
+        return base64.b64encode(self.keychain_id).decode()
+
     def local_user(self):
         return hashlib.sha256(self.keychain_id).hexdigest()
 
@@ -416,7 +420,7 @@ class Anisette:
         for _ in range(3):
             if self.adi_pb is None:
                 self._provision(gs)
-            body = {"identifier": base64.b64encode(self.keychain_id).decode(),
+            body = {"identifier": self.wire(),
                     "adi_pb": base64.b64encode(self.adi_pb).decode()}
             if sim is not None:
                 body.update({"sim": sim, "device_id": self.device_id(), "md_lu": self.local_user()})
@@ -513,7 +517,7 @@ class Anisette:
                 m = json.loads(text)
                 result = m.get("result")
                 if result == "GiveIdentifier":
-                    reply = {"identifier": base64.b64encode(self.keychain_id).decode()}
+                    reply = {"identifier": self.wire()}
                 elif result == "GiveStartProvisioningData":
                     r = gs.plist_post(start, {"Header": {}, "Request": {}}, extra)
                     reply = {"spim": str(r.get("spim") or "")}

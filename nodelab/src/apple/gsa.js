@@ -119,10 +119,10 @@ function barePlist(data) {
 }
 
 class GrandSlam {
-  static async open(server, adv, claim) {
+  static async open(server, adv, claim, identity = null) {
     const gs = new GrandSlam();
     gs.http = httpClient();
-    const a = anisette.Anisette.forClaim(server, adv, claim);
+    const a = identity || anisette.Anisette.forClaim(server, adv, claim);
     if (a === null) throw new Error(server + ' cannot sign in as ' + claim);
     gs.anisette = a;
     gs.lock = new Lock();
@@ -603,13 +603,13 @@ async function candidateServers(client) {
 }
 
 /** Signs in through every server and claim in turn until one works (see gsa.py's login). */
-async function login(email, password, ask, status, storeClient) {
+async function login(email, password, ask, status, storeClient, way = null) {
   email = email.trim().toLowerCase();
   let last = new Other('no anisette server answered');
   const refused = [], noCode = [], mismatched = [];
   let attempts = 0, unreachable = 0;
-  const route = savedRoute();
-  for (const server of await candidateServers(storeClient)) {
+  const route = way ? null : savedRoute();
+  for (const server of await (way ? way.servers(storeClient) : candidateServers(storeClient))) {
     let adv;
     try { adv = await anisette.advertised(httpClient(), server); } catch (e) {
       log('gsa: ' + e.message);
@@ -617,12 +617,14 @@ async function login(email, password, ask, status, storeClient) {
       if (!mismatched.length) last = new Other(e.message);
       continue;
     }
-    let claims = server === anisette.ON_DEVICE ? [anisette.CURRENT_MAC] : [...anisette.CLAIMS];
+    let claims = way || server === anisette.ON_DEVICE ? [anisette.CURRENT_MAC] : [...anisette.CLAIMS];
     if (route && route[0] === server && claims.includes(route[1])) claims = [route[1], ...claims.filter(c => c !== route[1])];
     for (const claim of claims) {
       if (refused.filter(c => c === claim).length >= 2 || noCode.includes(claim) || mismatched.includes(server)) continue;
+      const identity = way ? way.identity(server, adv) : null;
+      if (way && identity === null) continue;
       let gs;
-      try { gs = await module.exports.GrandSlam.open(server, adv, claim); } catch (e) {
+      try { gs = await module.exports.GrandSlam.open(server, adv, claim, identity); } catch (e) {
         log('gsa: ' + e.message);
         if (e instanceof AppleUnreachable) {
           unreachable += 1;
@@ -639,13 +641,13 @@ async function login(email, password, ask, status, storeClient) {
       try {
         const account = await loginPastMismatch(gs, email, password, ask, hostName, status);
         anisette.noteAnswer(server, true);
-        saveRoute(server, claim, adv);
+        if (!way) saveRoute(server, claim, adv);
         return [gs, account];
       } catch (e) {
         if (e instanceof ServiceRefused) { log('gsa: ' + hostName + ' as ' + claim + ': ' + e.detail); refused.push(claim); last = e; }
         else if (e instanceof NoCode) { log('gsa: ' + hostName + ' as ' + claim + ': Apple sent no code (' + e.detail + ')'); noCode.push(claim); last = e; }
         else if (e instanceof IdentityMismatch) {
-          last = new IdentityMismatch(e.detail, !!anisette.chosen());
+          last = new IdentityMismatch(e.detail, !way && !!anisette.chosen());
           mismatched.push(server);
           if (mismatched.length >= MAX_MISMATCHED) throw last;
         } else if (e instanceof IdentityRefused) {

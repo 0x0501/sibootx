@@ -41,6 +41,7 @@ const anisette = require('./apple/anisette');
 const clientconfig = require('./apple/clientconfig');
 const gsa = require('./apple/gsa');
 const portalMod = require('./apple/portal');
+const storelogin = require('./apple/storelogin');
 const direct = require('./device/direct');
 const dvt = require('./device/dvt');
 const jit = require('./device/jit');
@@ -355,7 +356,8 @@ class App {
     this.session = null;
     this.facts = null;          // the iPhone's model and iOS (RSD's ProductType, OSVersion), once connected
     this.applePair = null;      // [GrandSlam, Account]
-    this.typed = null;          // [Apple ID, password] typed since siboot X opened: only store_password reads it
+    this.typed = null;          // [Apple ID, password] typed since siboot X opened: only a store's sign-in reads it
+    this.storeNote = '';        // why the store being installed has no sign-in
     this.only = '';             // the Apple ID that has to sign now, whatever else is typed (`signedInAs`)
     this.crashLogs = [];        // what findCrashes read (crashes.kept)
     this.answers = new Map();   // question id -> {ev, value}
@@ -1363,6 +1365,12 @@ class App {
     });
   }
 
+  async askCode(prompt) {
+    const v = await this.ask('code', 'Verification code', { message: prompt.message,
+      options: prompt.options.map(([value, label]) => `${value}\t${label}`) });
+    return typeof v === 'string' ? v : null;
+  }
+
   /** Asks for a password and signs in as whichever Apple ID is typed, which is the one in use from then on (as `only`,
    *  where that one has to sign its apps). Another one's sign-in waits in its folder, and is back when this one fails.
    *  With `appleLock`. */
@@ -1373,17 +1381,12 @@ class App {
     const email = this.only || String(answer.email || '').trim().toLowerCase();
     const password = String(answer.password || '');
     if (!email || !password) throw new Cancelled('Sign-in cancelled.');
-    const askCode = async prompt => {
-      const v = await this.ask('code', 'Verification code', { message: prompt.message,
-        options: prompt.options.map(([value, label]) => `${value}\t${label}`) });
-      return typeof v === 'string' ? v : null;
-    };
     const before = accounts.inUse(), other = email !== before && Boolean(before || accounts.known(email));
     if (other) accounts.changeTo(email);
     let pair;
     try {
       try {
-        pair = await gsa.login(email, password, askCode, t => this.status(t), sources.client());
+        pair = await gsa.login(email, password, p => this.askCode(p), t => this.status(t), sources.client());
       } catch (e) {
         if (e instanceof gsa.Cancelled) throw new Cancelled('Sign-in cancelled.');
         throw e;
@@ -1422,9 +1425,10 @@ class App {
   }
 
   /** What iLoader X, SideStore, AltStore and Madeira take over with a sign-in; `opensSignedIn`: a store that carries
-   *  SignInCourier. */
-  async signInHandoff(apple, team, cert, opensSignedIn = false) {
-    const [gs, account] = apple;
+   *  SignInCourier. `given`: what it opens signed in with (`courier.Choice`), or, for Madeira, the sign-in it goes on
+   *  with. */
+  async signInHandoff(apple, team, cert, opensSignedIn = false, given = null) {
+    const [gs, account] = (given instanceof courier.Choice ? given.signIn : given) || apple;
     let [identifier, adiPb, server] = await gs.lock.run(async () => [gs.anisette.keychainId, gs.anisette.adiPb, gs.anisette.server]);
     if (server === anisette.ON_DEVICE) {
       // Its identity only works with this iPhone's own engine: what's left is for a store that takes the password.
@@ -1443,16 +1447,81 @@ class App {
       data, cert.machineId, identifier, adiPb || Buffer.alloc(0), servers);
     if (opensSignedIn) {
       const p = this.portal(apple);
-      s.password = this.storePassword(account);
+      s.password = (given && given.password) || '';
       s.teamName = team.name; s.teamType = await p.teamType(team); s.developer = await p.developer(team.id);
     }
     return s;
   }
 
-  /** The password typed for `account` since siboot X opened, when the user lets a store have it (Settings); it's
+  /** The password typed for `account` since siboot X opened, when a store may have it without asking (Settings); it's
    *  nowhere but in memory. */
-  storePassword(account) {
-    return this.typed && this.typed[0] === account.email && state.settings().store_password ? this.typed[1] : '';
+  storePassword(account) { return state.settings().store_password ? this.typedPassword(account) : ''; }
+
+  typedPassword(account) { return this.typed && this.typed[0] === account.email ? this.typed[1] : ''; }
+
+  /** The password of `account`, typed; '' when it's cancelled. */
+  async askPassword(account, title, message) {
+    const answer = await this.ask('signin', title, { message, email: account.email, only: true });
+    return answer && typeof answer === 'object' ? String(answer.password || '') : '';
+  }
+
+  /** The password for a store that signs in with nothing else, checked with Apple; '' when it's to ask for it itself. */
+  async passwordFor(apple, name) {
+    const [gs, account] = apple;
+    let password = this.storePassword(account);
+    if (password) return password;
+    if ((await this.ask('confirm', 'Open it signed in?', { message: `${name} signs in only with your Apple ID's password. siboot X can `
+      + `put it in its Keychain, where ${name} would keep it anyway. siboot X doesn't save it.`, button: 'Hand it over',
+      cancel: 'It asks for it itself' })) !== true) return '';
+    password = this.typedPassword(account);
+    let message = "It goes to Apple, to check it, and to the store you're installing.";
+    for (let i = 0; i < 3; i++) {
+      password = password || await this.askPassword(account, `Your password, for ${name.replace('This', 'this')}`, message);
+      if (!password) return '';
+      this.status('Checking the password with Apple');
+      try { await gsa.srpLogin(gs, account.email, password); } catch (e) {
+        if (e instanceof gsa.WrongPassword) {
+          log('store sign-in: ' + e.message);
+          password = ''; message = e.message;
+          continue;
+        }
+        log("store sign-in: the password couldn't be checked: " + e.message);
+      }
+      this.typed = [account.email, password];
+      return password;
+    }
+    return '';
+  }
+
+  /** The sign-in `name` goes on with by itself (storelogin.js): siboot X's own where it fits, the one made for it
+   *  before, or one made now; null when it's to ask for the Apple ID itself. */
+  async storeSignIn(apple, kind, name) {
+    const account = apple[1];
+    this.status(`Looking for a sign-in ${name} can use`);
+    if (await storelogin.fits(apple[0], kind, sources.client())) return apple;
+    const kept = await storelogin.resume(account.email, kind);
+    if (kept !== null) return kept;
+    let password = this.typedPassword(account), message = 'Your password goes only to Apple and is never saved.';
+    if ((await this.ask('confirm', `Sign in for ${name}?`, { message: `${name} can't use siboot X's own sign-in, so it needs one of its `
+      + `own to open signed in. ${password ? '' : message + ' '}Apple sends a code, and it's asked for only this once. Without it, the `
+      + 'app is installed all the same and asks for your Apple ID when it opens.', button: `Sign in for ${name}`, cancel: 'Not now' })) !== true) return null;
+    for (let i = 0; i < 3; i++) {
+      password = password || await this.askPassword(account, `Sign in for ${name}`, message);
+      if (!password) return null;
+      try {
+        const made = await storelogin.login(account.email, password, p => this.askCode(p), t => this.status(t), sources.client(), kind);
+        this.typed = [account.email, password];
+        return made;
+      } catch (e) {
+        if (e instanceof gsa.Cancelled) return null;
+        log('store sign-in: ' + e.message);
+        if (e instanceof gsa.WrongPassword) { this.typed = null; password = ''; message = e.message; continue; }
+        this.storeNote = `Couldn't sign in for ${name} (${e.message}), so it asks for your Apple ID when it opens. Install it again to `
+          + 'try once more.';
+        return null;
+      }
+    }
+    return null;
   }
 
   /** How apps are signed now: [sign(ipa, build, opts, kept) → Prepared, the team,
@@ -1886,10 +1955,12 @@ class App {
     this.setStep('sign', ACTIVE);
     const record = flow.loadRecord();
     const known = build === catalog.CUSTOM ? (custom || {}).recognized || null : build;
-    let ctx = null;
+    let ctx = null, given = null;
+    this.storeNote = '';
     if (ent === null) {
       ctx = this.context(apple, team);
-      ctx.courier = new courier.Choice(state.settings().store_sign_in, !anisette.onDevice(), Boolean(this.storePassword(apple[1])));
+      given = ctx.courier = new courier.Choice(state.settings().store_sign_in,
+        () => this.storeSignIn(apple, storelogin.SIDESTORE, 'SideStore'), name => this.passwordFor(apple, name));
       try { sh = await install.shared(ctx); } catch (e) { throw signingError(e) ? signFailure(e) : e; }
     }
     if (build === catalog.CUSTOM && ent === null) {
@@ -1913,6 +1984,9 @@ class App {
       } catch (e) { throw signingError(e) ? signFailure(e) : e; }
     };
     let prepared = await signed(opts);
+    if (prepared.build === catalog.MADEIRA && ent === null && handoff.MADEIRA_SIGNING_KEY in prepared.info) {
+      given = await this.storeSignIn(apple, storelogin.MADEIRA, 'Madeira');
+    }
     this.setStep('sign', DONE);
 
     // 7 · Install.
@@ -1931,12 +2005,12 @@ class App {
     // 8 · Finish setup.
     this.setStep('finish', ACTIVE);
     this.status('Handing over the pairing');
-    const notes = [];
+    const notes = this.storeNote ? [this.storeNote] : [];
     if (prepared.build && record !== null) {
       let signIn = null;
       if (!ent && (prepared.opensSignedIn
           || [catalog.ILOADERX, catalog.SIDESTORE, catalog.LIVECONTAINER, catalog.MADEIRA].includes(prepared.build))) {
-        signIn = await this.signInHandoff(apple, team, sh.cert, prepared.opensSignedIn);
+        signIn = await this.signInHandoff(apple, team, sh.cert, prepared.opensSignedIn, given);
       }
       if (signIn === null && prepared.build === catalog.ILOADERX && ent === null) {
         // iLoader X takes only the certificate, which needs no anisette identity.
@@ -3347,7 +3421,7 @@ class App {
     await this.dropSession();
     for (const name of ['account.plist', 'team', 'pairing.plist', 'places.json', 'installed.json', 'catalog.json',
       'sources.json', 'settings.json', 'signing-key.der', 'signing-key.previous.der', 'anisette-server', 'anisette-choice', 'host-uuid',
-      'device-port', 'welcomed', 'live.json', 'task-running', 'signed.ipa', 'host.plist', lcapps.SAVED]) remove(state.path(name));
+      'device-port', 'welcomed', 'live.json', 'task-running', 'signed.ipa', 'host.plist', lcapps.SAVED, ...storelogin.FILES]) remove(state.path(name));
     flow.forget();      // a file imported for it too, and Direct Connection's
     // Other iPhones too (Tools › Devices): their pairings, lists and the selection.
     for (const name of [devices.TARGET, devices.REGISTRY]) remove(state.path(name));
@@ -3490,7 +3564,7 @@ class App {
     try {
       await this.appleLock.run(async () => {
         this.applePair = this.typed = null;
-        for (const name of accounts.SIGN_IN) remove(state.path(name));
+        for (const name of [...accounts.SIGN_IN, ...(here ? [] : storelogin.FILES)]) remove(state.path(name));        // those are the servers' too
         try { anisette.forgetIdentities(here); } catch (e) { throw new Failure("The identity couldn't be deleted: " + e.message); }
         accounts.park(email);          // the copy in its folder had both too
         state.saveSettings(keep ? { keep_anisette_client: true } : { keep_anisette_client: false, anisette_client: {} });

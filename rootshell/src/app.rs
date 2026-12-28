@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
-use crate::apple::{accounts, anisette, clientconfig, gsa, portal};
+use crate::apple::{accounts, anisette, clientconfig, gsa, portal, storelogin};
 use crate::catalog::{self, Build, Channel, Release};
 use crate::customize::{self, Kept};
 use crate::device::{direct, jit, services, session::{self, OpenError, Session}};
@@ -28,6 +28,7 @@ mod customizer;
 mod direct_link;
 mod identities;
 mod mobile;
+mod store;
 use direct_link::{direct_view, keep_for_direct};
 use mobile::Need;
 
@@ -177,6 +178,8 @@ pub struct Question {
     pub steps: Vec<String>,
     pub notes: Vec<String>,
     pub button: String,
+    /// A confirm's other button, when it isn't Cancel.
+    pub cancel: String,
     pub email: String,
     /// A pairing question that also takes a pairing file picked on the
     /// page: answered `{"import": <base64>}`.
@@ -329,8 +332,11 @@ pub struct App {
     session: Arc<AsyncMutex<Option<Arc<Session>>>>,
     apple: Arc<AsyncMutex<Option<Arc<Apple>>>>,
     /// The Apple ID and password typed since siboot X opened: only
-    /// `store_password` reads it, and it's nowhere but in memory.
+    /// a store's sign-in reads it (app/store.rs), and it's nowhere but in
+    /// memory.
     typed: Arc<Mutex<Option<(String, String)>>>,
+    /// Why the store being installed has no sign-in.
+    store_note: Arc<Mutex<String>>,
     busy: Arc<AsyncMutex<()>>,
     run_handle: Arc<Mutex<Option<rt::JoinHandle<()>>>>,
     task_handle: Arc<Mutex<Option<rt::JoinHandle<()>>>>,
@@ -436,6 +442,7 @@ impl App {
             session: Arc::default(),
             apple: Arc::default(),
             typed: Arc::default(),
+            store_note: Arc::default(),
             busy: Arc::default(),
             run_handle: Arc::default(),
             task_handle: Arc::default(),
@@ -1307,21 +1314,15 @@ impl App {
         Ok(team)
     }
 
-    /// The password typed for `email` since siboot X opened, when the user
-    /// lets a store have it (Settings).
-    fn store_password(&self, email: &str) -> String {
-        match lock(&self.typed).as_ref() {
-            Some((who, password)) if who == email && state::settings()["store_password"] == true => password.clone(),
-            _ => String::new(),
-        }
-    }
-
     /// What iLoader X, SideStore, AltStore and Madeira take over with a
     /// sign-in; `opens_signed_in`: a store that carries SignInCourier.
-    async fn sign_in_handoff(&self, apple: &Apple, team: &portal::Team, cert: &portal::DevCert, opens_signed_in: bool)
-                             -> Option<SignIn> {
+    /// `given`: what it opens signed in with, or, for Madeira, the sign-in
+    /// it goes on with.
+    async fn sign_in_handoff(&self, apple: &Apple, team: &portal::Team, cert: &portal::DevCert, opens_signed_in: bool,
+                             given: courier::Given) -> Option<SignIn> {
+        let from = given.sign_in.as_deref().unwrap_or(apple);
         let (identity, server) = {
-            let a = apple.0.anisette.lock().await;
+            let a = from.0.anisette.lock().await;
             (a.identity(), a.server().to_string())
         };
         // An identity made on this iPhone only works with its own engine: what's left is for a store that takes the
@@ -1339,15 +1340,15 @@ impl App {
         // The servers that take this identity (iLoader X's sameLibrary).
         let servers = anisette::same_library(&server);
         let p12 = crate::sign::p12::pkcs12(&cert.der, &cert.key, &cert.machine_id, "siboot X").ok()?;
-        let now = apple.0.current(&apple.1);
+        let now = from.0.current(&from.1);
         let (password, team_type, developer) = if opens_signed_in {
             let p = portal::Portal { gs: &apple.0, account: &apple.1 };
-            (self.store_password(&apple.1.email), p.team_type(team).await, p.developer(&team.id).await)
+            (given.password, p.team_type(team).await, p.developer(&team.id).await)
         } else {
             Default::default()
         };
         Some(SignIn {
-            email: apple.1.email.clone(), adsid: apple.1.adsid.clone(), team: team.id.clone(),
+            email: from.1.email.clone(), adsid: from.1.adsid.clone(), team: team.id.clone(),
             token: now.xcode_token, token_expires: now.xcode_expiry_ms / 1000, p12,
             p12_password: cert.machine_id.clone(), anisette_identifier: identifier, anisette_adi_pb: adi_pb,
             anisette_servers: servers, password, team_name: team.name.clone(), team_type, developer,
@@ -1769,9 +1770,9 @@ impl App {
             (None, None) => unreachable!(),
         };
         if let Signer::Apple { apple, courier, .. } = &mut signer {
-            *courier = Some(courier::Choice { on: state::settings()["store_sign_in"] == true, token: !anisette::on_device(),
-                                              password: !self.store_password(&apple.1.email).is_empty() });
+            *courier = Some(self.store_giver(apple.clone()));
         }
+        lock(&self.store_note).clear();
         let known = custom.as_ref().and_then(|c| c.recognized).or((build != Build::Custom).then_some(build));
         let opts = install_options(&lock(&self.inner).options);
         if let (Build::Custom, Some(c)) = (build, &custom) {
@@ -1792,6 +1793,12 @@ impl App {
         }
         let kept = self.customizer.kept(self, build).map_err(fail)?;
         let prepared = self.sign_with(&mut signer, &ipa, known, &opts, &kept).await.map_err(|e| sign_failure(&e))?;
+        let madeira = match &signer {
+            Signer::Apple { apple, .. } if prepared.build == Some(Build::Madeira)
+                && prepared.info.contains_key(handoff::MADEIRA_SIGNING_KEY) =>
+                self.store_sign_in(apple, storelogin::Kind::Madeira, "Madeira").await,
+            _ => None,
+        };
         self.set_step("sign", StepState::Done);
 
         // 7 · Install.
@@ -1807,13 +1814,17 @@ impl App {
         // 8 · Finish setup.
         self.set_step("finish", StepState::Active);
         self.status("Handing over the pairing");
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = Some(lock(&self.store_note).clone()).filter(|n| !n.is_empty()).into_iter().collect();
         if let (Some(b), Some(record)) = (prepared.build, &record) {
             let sign_in = match &signer {
-                Signer::Apple { apple, team, shared, .. }
+                Signer::Apple { apple, team, shared, courier, .. }
                         if prepared.opens_signed_in
                             || matches!(b, Build::ILoaderX | Build::SideStore | Build::LiveContainer | Build::Madeira) => {
-                    match self.sign_in_handoff(apple, team, &shared.cert, prepared.opens_signed_in).await {
+                    let given = match courier {
+                        Some(c) if prepared.opens_signed_in => c.given(),
+                        _ => courier::Given { sign_in: madeira.clone(), ..Default::default() },
+                    };
+                    match self.sign_in_handoff(apple, team, &shared.cert, prepared.opens_signed_in, given).await {
                         // iLoader X takes only the certificate, which needs no
                         // anisette identity.
                         None if b == Build::ILoaderX => certificate_only(&team.id, &shared.cert),
@@ -3273,6 +3284,9 @@ impl App {
         for name in accounts::SIGN_IN {
             let _ = std::fs::remove_file(state::path(name));
         }
+        for name in storelogin::FILES.iter().filter(|_| !here) {
+            let _ = std::fs::remove_file(state::path(name));        // the servers' too
+        }
         *apple = None;
         *lock(&self.typed) = None;
         anisette::forget_identities(here).map_err(|e| format!("The identity couldn't be deleted: {e}"))?;
@@ -3460,7 +3474,7 @@ fn forget_extra_files() {
     accounts::forget_all();
     if let Ok(dir) = std::fs::read_dir(state::home()) {
         for e in dir.flatten() {
-            if e.file_name().to_string_lossy().starts_with("anisette-") {
+            if ["anisette-", "store-sign-in-"].iter().any(|p| e.file_name().to_string_lossy().starts_with(p)) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -3775,7 +3789,7 @@ impl App {
             Signer::Apple { apple, team, udid, device_name, ask, shared, courier } => {
                 let ctx = install::Context { portal: portal::Portal { gs: &apple.0, account: &apple.1 }, team, udid,
                                              device_name, ask: ask.as_ref(), status: &status, progress: &progress,
-                                             courier: *courier };
+                                             courier: courier.as_ref() };
                 install::sign(&ctx, shared, path, build, flow::load_record().as_ref(), opts, &ios, Some(kept)).await
             }
         }

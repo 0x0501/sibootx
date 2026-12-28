@@ -13,7 +13,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use super::anisette::{self, Anisette, Claim, ClientInfo, Headers, SERVERS};
-use super::clientconfig;
+use super::{clientconfig, storelogin};
 use crate::{logf, srp, state};
 
 const URL_BAG: &str = "https://gsa.apple.com/grandslam/GsService2/lookup";
@@ -216,9 +216,13 @@ impl GrandSlam {
     }
 
     pub async fn connect(server: &str, advertised: &ClientInfo, claim: Claim) -> Result<GrandSlam, String> {
+        GrandSlam::connect_as(Anisette::new(server, advertised, claim)
+            .ok_or_else(|| format!("{server} cannot sign in as {}", claim.name()))?).await
+    }
+
+    /// With the identity given.
+    pub async fn connect_as(anisette: Anisette) -> Result<GrandSlam, String> {
         let http = http_client();
-        let anisette = Anisette::new(server, advertised, claim)
-            .ok_or_else(|| format!("{server} cannot sign in as {}", claim.name()))?;
         let info = anisette.info.clone();
         let mut gs = GrandSlam { http, anisette: tokio::sync::Mutex::new(anisette), info, bag: Dictionary::new(),
                                  recent: std::sync::Mutex::new(None), renewed: std::sync::Mutex::new(None),
@@ -358,6 +362,10 @@ pub struct Account {
 
 impl Account {
     pub fn save(&self) -> std::io::Result<()> {
+        state::write_private(&state::path("account.plist"), &crate::pairing::record::plist_xml(&self.fields()))
+    }
+
+    pub fn fields(&self) -> Dictionary {
         let mut d = Dictionary::new();
         let s = |v: &str| Value::String(v.into());
         d.insert("email".into(), s(&self.email));
@@ -369,11 +377,15 @@ impl Account {
         d.insert("lastName".into(), s(&self.last_name));
         d.insert("xcodeToken".into(), s(&self.xcode_token));
         d.insert("xcodeExpiry".into(), Value::Integer(self.xcode_expiry_ms.into()));
-        state::write_private(&state::path("account.plist"), &crate::pairing::record::plist_xml(&d))
+        d
     }
 
     pub fn load() -> Option<Account> {
-        let d = plist::from_file::<_, Value>(state::path("account.plist")).ok()?.into_dictionary()?;
+        Account::of(plist::from_file::<_, Value>(state::path("account.plist")).ok()?.as_dictionary()?)
+    }
+
+    /// What `fields` gave; None without an email.
+    pub fn of(d: &Dictionary) -> Option<Account> {
         let s = |k: &str| d.get(k).and_then(Value::as_string).unwrap_or("").to_string();
         let b = |k: &str| d.get(k).and_then(Value::as_data).map(<[u8]>::to_vec).unwrap_or_default();
         Some(Account {
@@ -891,12 +903,22 @@ impl Route {
 pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn(String))
     -> Result<(GrandSlam, Account), LoginError>
 {
+    login_for(email, password, ask, status, None).await
+}
+
+/// `login`, for siboot X or for a store (storelogin.rs): then through the
+/// servers it asks, with an identity made for it, and siboot X's own sign-in
+/// stays as it is.
+pub async fn login_for(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn(String), store: Option<storelogin::Kind>)
+    -> Result<(GrandSlam, Account), LoginError>
+{
     let email = email.trim().to_lowercase();
     let mut last = LoginError::Other("no anisette server answered".into());
     let (mut refused, mut no_code): (Vec<Claim>, Vec<Claim>) = (Vec::new(), Vec::new());
     let (mut attempts, mut unreachable, mut mismatched) = (0, 0, 0);
-    let saved = Route::saved();
-    for server in candidate_servers().await {
+    let saved = Route::saved().filter(|_| store.is_none());
+    let servers = if store.is_some() { storelogin::servers().await } else { candidate_servers().await };
+    for server in servers {
         let http = http_client();
         let advertised = match Anisette::advertised(&http, &server).await {
             Ok(a) => a,
@@ -909,7 +931,7 @@ pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn
                 continue;
             }
         };
-        let mut claims = if server == anisette::ON_DEVICE { vec![Claim::CurrentMac] } else { Claim::ALL.to_vec() };
+        let mut claims = if store.is_some() || server == anisette::ON_DEVICE { vec![Claim::CurrentMac] } else { Claim::ALL.to_vec() };
         if let Some(r) = saved.as_ref().filter(|r| r.server == server && claims.contains(&r.claim)) {
             claims.retain(|c| *c != r.claim);
             claims.insert(0, r.claim);
@@ -918,7 +940,14 @@ pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn
             if refused.iter().filter(|c| **c == claim).count() >= 2 || no_code.contains(&claim) {
                 continue;
             }
-            let gs = match GrandSlam::connect(&server, &advertised, claim).await {
+            let connected = match store {
+                None => GrandSlam::connect(&server, &advertised, claim).await,
+                Some(kind) => match kind.identity(&server, &advertised) {
+                    Some(identity) => GrandSlam::connect_as(identity).await,
+                    None => continue,
+                },
+            };
+            let gs = match connected {
                 Ok(gs) => gs,
                 Err(e) => {
                     logf!("gsa: {e}");
@@ -944,7 +973,9 @@ pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn
             match signed_in {
                 Ok(account) => {
                     anisette::note_answer(&server, true);
-                    Route { server: server.clone(), claim }.save(&advertised);
+                    if store.is_none() {
+                        Route { server: server.clone(), claim }.save(&advertised);
+                    }
                     return Ok((gs, account));
                 }
                 Err(LoginError::ServiceRefused(why)) => {
@@ -964,7 +995,7 @@ pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn
                 }
                 Err(e @ (LoginError::WrongPassword(_) | LoginError::Stop(_) | LoginError::Cancelled)) => return Err(e),
                 Err(LoginError::IdentityMismatch(_)) => {
-                    last = LoginError::IdentityMismatch(anisette::chosen().is_some());
+                    last = LoginError::IdentityMismatch(store.is_none() && anisette::chosen().is_some());
                     mismatched += 1;
                     if mismatched >= MAX_MISMATCHED {
                         return Err(last);
@@ -1056,21 +1087,33 @@ async fn candidate_servers() -> Vec<String> {
         return vec![server];
     }
     let mut list = anisette::candidates(Route::saved().map(|r| r.server).as_deref(), &anisette::failing());
-    let live = async {
-        let v: serde_json::Value = crate::http::shared().get(SERVER_LIST)
-            .timeout(std::time::Duration::from_secs(10)).send().await.ok()?.json().await.ok()?;
-        Some(v.get("servers")?.as_array()?.iter()
-            .filter(|s| matches!(s.get("kind").and_then(|k| k.as_u64()), Some(1 | 2)))
-            .filter_map(|s| s.get("address")?.as_str().map(|a| a.trim_end_matches('/').to_string()))
-            .filter(|a| a.starts_with("https://"))
-            .collect::<Vec<_>>())
-    };
-    for s in live.await.unwrap_or_default() {
+    for s in live_servers(&[1, 2]).await {
         if !list.contains(&s) {
             list.push(s);
         }
     }
     list
+}
+
+/// SideStore's live list, those of `kinds`; empty when it doesn't answer.
+pub async fn live_servers(kinds: &[u64]) -> Vec<String> {
+    let live = async {
+        let v: serde_json::Value = crate::http::shared().get(SERVER_LIST)
+            .timeout(std::time::Duration::from_secs(10)).send().await.ok()?.json().await.ok()?;
+        Some(v.get("servers")?.as_array()?.iter()
+            .filter(|s| s.get("kind").and_then(|k| k.as_u64()).is_some_and(|k| kinds.contains(&k)))
+            .filter_map(|s| s.get("address")?.as_str().map(|a| a.trim_end_matches('/').to_string()))
+            .filter(|a| a.starts_with("https://"))
+            .collect::<Vec<_>>())
+    };
+    live.await.unwrap_or_default()
+}
+
+/// Whether Apple takes `password`, for an app that signs in with it alone:
+/// the exchange that needs no code, on the sign-in at hand.
+#[cfg_attr(test, allow(dead_code))]
+pub async fn password_works(gs: &GrandSlam, email: &str, password: &str) -> Result<(), LoginError> {
+    srp_login(gs, email, password).await.map(|_| ())
 }
 
 

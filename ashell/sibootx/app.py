@@ -20,7 +20,7 @@ import traceback
 
 from . import VERSION, ashell, catalog, courier, crashes, customize, devices, enterprise, expiry, handoff, held, http, install, lcapps, location, loopback, maps, \
     mobiledata, planner, routes, sounds, sources, state, switch
-from .apple import accounts, anisette, clientconfig, gsa, portal as portal_mod
+from .apple import accounts, anisette, clientconfig, gsa, portal as portal_mod, storelogin
 from .device import direct, dvt, jit, lockdown, services, session as session_mod, tcp, tls_psk, xpc
 from .log import line as log
 from .pairing import flow, identity, imported, netinfo
@@ -361,7 +361,8 @@ class App:
     def __init__(self):
         self.lock = threading.RLock()
         self.busy_lock = threading.Lock()
-        self.typed = None       # (Apple ID, password) typed since siboot X opened: only store_password reads it
+        self.typed = None       # (Apple ID, password) typed since siboot X opened: only a store's sign-in reads it
+        self.store_note = ""    # why the store being installed has no sign-in
         self.session_lock = threading.Lock()
         self.apple_lock = threading.Lock()
         self.session = None
@@ -1441,6 +1442,11 @@ class App:
                     log("apple: the saved sign-in didn't work (%s); asking for the password" % e)
             return self._sign_in(saved.email if saved else self.only)
 
+    def _ask_code(self, prompt):
+        v = self.ask("code", "Verification code", prompt.message,
+                     ["%s\t%s" % (value, label) for value, label in prompt.options])
+        return v if isinstance(v, str) else None
+
     def _sign_in(self, email):
         """Asks for a password and signs in as whichever Apple ID is typed,
         which is the one in use from then on (as `only`, where that one has
@@ -1455,18 +1461,13 @@ class App:
         if not email or not password:
             raise Cancelled("Sign-in cancelled.")
 
-        def ask_code(prompt):
-            v = self.ask("code", "Verification code", prompt.message,
-                         ["%s\t%s" % (value, label) for value, label in prompt.options])
-            return v if isinstance(v, str) else None
-
         before = accounts.in_use()
         other = email != before and (before or accounts.known(email))
         if other:
             accounts.change_to(email)
         try:
             try:
-                gs, account = gsa.login(email, password, ask_code, self.status, sources.client())
+                gs, account = gsa.login(email, password, self._ask_code, self.status, sources.client())
             except gsa.Cancelled:
                 raise Cancelled("Sign-in cancelled.")
             try:
@@ -1510,10 +1511,12 @@ class App:
         self._show_account()
         return team
 
-    def sign_in_handoff(self, apple, team, cert, opens_signed_in=False):
+    def sign_in_handoff(self, apple, team, cert, opens_signed_in=False, given=None):
         """What iLoader X, SideStore, AltStore and Madeira take over with a
-        sign-in; `opens_signed_in`: a store that carries SignInCourier."""
-        gs, account = apple
+        sign-in; `opens_signed_in`: a store that carries SignInCourier.
+        `given`: what it opens signed in with (`courier.Choice`), or, for
+        Madeira, the sign-in it goes on with."""
+        gs, account = getattr(given, "sign_in", given) or apple
         with gs.anisette_lock:
             a = gs.anisette
             identifier, adi_pb, server = a.keychain_id, a.adi_pb, a.server
@@ -1535,16 +1538,92 @@ class App:
                            account.xcode_expiry_ms // 1000, data, cert.machine_id, identifier, adi_pb, servers)
         if opens_signed_in:
             p = self.portal(apple)
-            s.password = self.store_password(account)
+            s.password = getattr(given, "password", "")
             s.team_name, s.team_type, s.developer = team.name, p.team_type(team), p.developer(team.id)
         return s
 
     def store_password(self, account):
-        """The password typed for `account` since siboot X opened, when the
-        user lets a store have it (Settings); it's nowhere but in memory."""
-        if self.typed and self.typed[0] == account.email and state.settings()["store_password"]:
-            return self.typed[1]
+        """The password typed for `account` since siboot X opened, when a
+        store may have it without asking (Settings); it's nowhere but in
+        memory."""
+        return self.typed_password(account) if state.settings()["store_password"] else ""
+
+    def typed_password(self, account):
+        return self.typed[1] if self.typed and self.typed[0] == account.email else ""
+
+    def ask_password(self, account, title, message):
+        """The password of `account`, typed; "" when it's cancelled."""
+        answer = self.ask("signin", title, message, email=account.email, only=True)
+        return str(answer.get("password") or "") if isinstance(answer, dict) else ""
+
+    def password_for(self, apple, name):
+        """The password for a store that signs in with nothing else, checked
+        with Apple; "" when it's to ask for it itself."""
+        gs, account = apple
+        password = self.store_password(account)
+        if password:
+            return password
+        if self.ask("confirm", "Open it signed in?", "%s signs in only with your Apple ID's password. siboot X can put "
+                    "it in its Keychain, where %s would keep it anyway. siboot X doesn't save it." % (name, name),
+                    button="Hand it over", cancel="It asks for it itself") is not True:
+            return ""
+        password, title = self.typed_password(account), "Your password, for %s" % name.replace("This", "this")
+        message = "It goes to Apple, to check it, and to the store you're installing."
+        for _ in range(3):
+            password = password or self.ask_password(account, title, message)
+            if not password:
+                return ""
+            self.status("Checking the password with Apple")
+            try:
+                gsa.srp_login(gs, account.email, password)
+            except gsa.WrongPassword as e:
+                log("store sign-in: %s" % e)
+                password, message = "", str(e)
+                continue
+            except (gsa.LoginError, RuntimeError) as e:
+                log("store sign-in: the password couldn't be checked: %s" % e)
+            self.typed = (account.email, password)
+            return password
         return ""
+
+    def store_sign_in(self, apple, kind, name):
+        """The sign-in `name` goes on with by itself (storelogin.py): siboot
+        X's own where it fits, the one made for it before, or one made now;
+        None when it's to ask for the Apple ID itself."""
+        account = apple[1]
+        self.status("Looking for a sign-in %s can use" % name)
+        if storelogin.fits(apple[0], kind, sources.client()):
+            return apple
+        kept = storelogin.resume(account.email, kind)
+        if kept is not None:
+            return kept
+        password = self.typed_password(account)
+        if self.ask("confirm", "Sign in for %s?" % name, "%s can't use siboot X's own sign-in, so it needs one of its "
+                    "own to open signed in. %sApple sends a code, and it's asked for only this once. Without it, the app "
+                    "is installed all the same and asks for your Apple ID when it opens." % (
+                        name, "" if password else "Your password goes only to Apple and is never saved. "),
+                    button="Sign in for %s" % name, cancel="Not now") is not True:
+            return None
+        title, message = "Sign in for %s" % name, "Your password goes only to Apple and is never saved."
+        for _ in range(3):
+            password = password or self.ask_password(account, title, message)
+            if not password:
+                return None
+            try:
+                made = storelogin.login(account.email, password, self._ask_code, self.status, sources.client(), kind)
+                self.typed = (account.email, password)
+                return made
+            except gsa.WrongPassword as e:
+                log("store sign-in: %s" % e)
+                self.typed, password, message = None, "", str(e)
+            except gsa.Cancelled:
+                return None
+            except (gsa.LoginError, RuntimeError, http.HttpError) as e:
+                log("store sign-in: %s" % e)
+                self.store_note = "Couldn't sign in for %s (%s), so it asks for your Apple ID when it opens. Install it " \
+                                  "again to try once more." % (name, e)
+                return None
+        return None
 
     def signer(self):
         """How apps are signed now: (sign(ipa, build, opts, kept) -> Prepared, the
@@ -1991,10 +2070,12 @@ class App:
         self.set_step("sign", ACTIVE)
         record = flow.load_record()
         known = (custom or {}).get("recognized") if build == catalog.CUSTOM else build
+        given, self.store_note = None, ""
         if ent is None:
             ctx = self.context(apple, team)
-            ctx.courier = courier.Choice(state.settings()["store_sign_in"], not anisette.on_device(),
-                                         bool(self.store_password(apple[1])))
+            given = ctx.courier = courier.Choice(
+                state.settings()["store_sign_in"], lambda: self.store_sign_in(apple, storelogin.SIDESTORE, "SideStore"),
+                lambda name: self.password_for(apple, name))
             try:
                 sh = install.shared(ctx)
             except (install.InstallError, portal_mod.PortalError) as e:
@@ -2018,6 +2099,8 @@ class App:
             except (install.InstallError, portal_mod.PortalError, bundle.BundleError, p12.P12Error) as e:
                 raise sign_failure(e)
         prepared = signed(opts)
+        if prepared.build == catalog.MADEIRA and ent is None and handoff.MADEIRA_SIGNING_KEY in prepared.info:
+            given = self.store_sign_in(apple, storelogin.MADEIRA, "Madeira")
         self.set_step("sign", DONE)
 
         # 7 · Install.
@@ -2035,9 +2118,9 @@ class App:
         # 8 · Finish setup.
         self.set_step("finish", ACTIVE)
         self.status("Handing over the pairing")
-        notes = []
+        notes = [self.store_note] if self.store_note else []
         if prepared.build and record is not None:
-            sign_in = None if ent else self.sign_in_handoff(apple, team, sh.cert, prepared.opens_signed_in) \
+            sign_in = None if ent else self.sign_in_handoff(apple, team, sh.cert, prepared.opens_signed_in, given) \
                 if prepared.opens_signed_in or prepared.build in (
                     catalog.ILOADERX, catalog.SIDESTORE, catalog.LIVECONTAINER, catalog.MADEIRA) else None
             if sign_in is None and prepared.build == catalog.ILOADERX and ent is None:
@@ -3709,7 +3792,7 @@ class App:
         for name in ("account.plist", "team", "pairing.plist", "places.json", "installed.json", "catalog.json", "sources.json",
                      "settings.json", "signing-key.der", "signing-key.previous.der", "anisette-server",
                      "anisette-choice", "host-uuid", "device-port", "welcomed", "live.json", "task-running",
-                     "signed.ipa", "host.plist", lcapps.SAVED):
+                     "signed.ipa", "host.plist", lcapps.SAVED) + storelogin.FILES:
             try:
                 os.remove(state.path(name))
             except OSError:
@@ -3880,7 +3963,7 @@ class App:
             with self.apple_lock:
                 here, email = anisette.on_device(), accounts.in_use()
                 self.apple_pair = self.typed = None
-                for name in accounts.SIGN_IN:
+                for name in accounts.SIGN_IN + (() if here else storelogin.FILES):      # those are the servers' too
                     try:
                         os.remove(state.path(name))
                     except OSError:

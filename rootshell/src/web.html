@@ -4030,12 +4030,14 @@ function settingsBody() {
     card(sectionTitle('person', 'SideStore, AltStore'),
       h('div', {class: 'rows'},
         toggleRow('store_sign_in', 'Open them signed in', 'SideStore installed with your Apple ID opens already signed in. It gets a ' +
-          'token for Apple’s developer portal and your certificate, not your password. A small library added to it moves them into its ' +
-          'Keychain the first time it opens, then deletes the file they came in: open it right after installing it.',
+          'token for Apple’s developer portal and your certificate, not your password. Where it can’t use siboot X’s own sign-in (one ' +
+          'made with this iPhone’s anisette, say), siboot X signs in once more for it: a code the first time, nothing after. A small ' +
+          'library added to it moves them into its Keychain the first time it opens, then deletes the file they came in: open it right ' +
+          'after installing it.',
           (S.settings || {}).store_sign_in !== false, v => { saveSetting({store_sign_in: v}); }),
-        (S.settings || {}).store_sign_in !== false && toggleRow('store_password', 'Hand over the password too', 'AltStore and older ' +
-          'SideStore builds sign in only with the password. siboot X never saves it: a store gets it if you typed it since siboot X ' +
-          'opened, and asks for it otherwise.', (S.settings || {}).store_password === true, v => { saveSetting({store_password: v}); }))),
+        (S.settings || {}).store_sign_in !== false && toggleRow('store_password', 'Hand over the password without asking', 'AltStore and older ' +
+          'SideStore builds sign in only with the password, and siboot X asks before handing it over. On: one you typed since siboot X ' +
+          'opened is handed over without asking. siboot X never saves it.', (S.settings || {}).store_password === true, v => { saveSetting({store_password: v}); }))),
     card(sectionTitle('sliders', 'Install options'),
       meta('The defaults for new installs; the Install tab changes them for one.'),
       h('div', {class: 'rows'},
@@ -4521,7 +4523,7 @@ function questionPopup(q) {
                     : [primary(q.button || 'Continue', () => answer(q.id, true)), secondary('Cancel', cancel)]});
   }
   return popup({icon: 'about', title: q.title, body: [q.message && h('p', {class: 'msg'}, q.message), steps(q.steps), notes(q.notes)],
-                actions: [primary(q.button || 'OK', () => answer(q.id, true)), secondary('Cancel', cancel)]});
+                actions: [primary(q.button || 'OK', () => answer(q.id, true)), secondary(q.cancel || 'Cancel', cancel)]});
 }
 
 function pairingPopup() {

@@ -20,6 +20,7 @@ from ..log import line as log
 from . import anisette
 
 SIGN_IN = ("account.plist", "team", "anisette-server")
+STORES = ("store-sign-in-sidestore.plist", "store-sign-in-madeira.plist")      # storelogin.FILES: theirs, with either engine
 AWAY = "anisette-away-"         # before the names of the sign-in made with the other anisette engine (`swap_engine`)
 KEYS = ("signing-key.der", "signing-key.previous.der")
 FOLDER = "accounts"
@@ -88,7 +89,7 @@ def _names(folder=""):
         listed = os.listdir(state.path(folder) if folder else state.home())
     except OSError:
         return []
-    own = SIGN_IN + tuple(AWAY + n for n in SIGN_IN) + KEYS
+    own = SIGN_IN + tuple(AWAY + n for n in SIGN_IN) + KEYS + STORES
     return [n for n in listed if n in own or (n.startswith("anisette-") and n.endswith(".plist"))]
 
 
@@ -124,7 +125,7 @@ def _load(email):
     """Puts the files of `email` in siboot X's own folder. One that has none
     here starts with the key and the identities siboot X has, so a certificate
     made from that key is found again; one signed out goes on with its own."""
-    _clear(SIGN_IN + tuple(AWAY + n for n in SIGN_IN))
+    _clear(SIGN_IN + tuple(AWAY + n for n in SIGN_IN) + STORES)
     if not known(email):
         return
     home = _home(email)
@@ -154,9 +155,9 @@ def forget(email):
     if mine:
         park()
     home = _home(email)
-    _clear(os.path.join(home, p + n) for n in SIGN_IN for p in ("", AWAY))
+    _clear([os.path.join(home, p + n) for n in SIGN_IN for p in ("", AWAY)] + [os.path.join(home, n) for n in STORES])
     if mine:
-        _clear(p + n for n in SIGN_IN for p in ("", AWAY))
+        _clear([p + n for n in SIGN_IN for p in ("", AWAY)] + list(STORES))
         others = saved()
         if others:
             _load(others[0]["email"])

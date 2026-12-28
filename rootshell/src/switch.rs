@@ -239,7 +239,7 @@ pub fn forget_current() {
         let _ = std::fs::remove_file(kept_as(name));
     }
     for e in std::fs::read_dir(state::home()).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with("anisette-") {
+        if ["anisette-", "store-sign-in-"].iter().any(|p| e.file_name().to_string_lossy().starts_with(p)) {
             let _ = std::fs::remove_file(e.path());
         }
     }

@@ -780,6 +780,15 @@ class Handoff(unittest.TestCase):
         self.assertNotIn("/Documents/SideStore/Documents/Account.sideconf", files)
         self.assertFalse(handed.certificate)
         self.assertEqual(handed.notes, ["This SideStore signs itself at its first sign-in."])
+        # A plain Account.sideconf left there asks for a password none opens it with; the user's own export stays.
+        where = "/Documents/SideStore/Documents/Account.sideconf"
+        files[where] = b'{"version": "2.0", "email": "a@b.c"}'
+        handoff.hand_over(None, catalog.LIVECONTAINER, "com.kdt.livecontainer.T", record(), signed, sign_in())
+        self.assertNotIn(where, files)
+        files[where] = bytes(range(200, 256))
+        handed = handoff.hand_over(None, catalog.LIVECONTAINER, "com.kdt.livecontainer.T", record(), signed, sign_in())
+        self.assertIn(where, files)
+        self.assertIn("Account.sideconf you exported", handed.notes[0])
 
     def test_iloaderx_gets_its_pairing_and_certificate(self):
         rec = record()
@@ -1152,7 +1161,7 @@ class Run(unittest.TestCase):
         patch(app_mod.App, "device", lambda a: Session())
         patch(app_mod.App, "apple", lambda a: (None, None))
         patch(app_mod.App, "team", lambda a, apple: portal.Team("TEAM123456", "Test", "", True))
-        patch(app_mod.App, "sign_in_handoff", lambda a, apple, team, cert, opens=False: None)
+        patch(app_mod.App, "sign_in_handoff", lambda a, apple, team, cert, opens=False, given=None: None)
         patch(catalog, "latest", lambda build, channel, ios: catalog.Release("0.6.2", "https://x", "v0.6.2"))
         patch(catalog, "download", lambda build, channel, release, dest, progress: self.ipa)
         cert = portal.DevCert(b"der", None, "SERIAL", "MID")
@@ -2824,7 +2833,7 @@ class MobileDataMode(unittest.TestCase):
             f.write(ipa_bytes("com.SideStore.SideStore"))
         self.patch(app_mod.App, "apple", lambda a: (None, None))
         self.patch(app_mod.App, "team", lambda a, apple: portal.Team("TEAM123456", "Test", "", True))
-        self.patch(app_mod.App, "sign_in_handoff", lambda a, apple, team, cert, opens=False: None)
+        self.patch(app_mod.App, "sign_in_handoff", lambda a, apple, team, cert, opens=False, given=None: None)
         self.patch(catalog, "latest", lambda build, channel, ios: catalog.Release("0.6.2", "https://x", "v0.6.2"))
         self.patch(catalog, "download", lambda build, channel, release, dest, progress: self.ipa)
         self.patch(install, "shared", lambda ctx: install.Shared(portal.DevCert(b"der", None, "SERIAL", "MID"), []))

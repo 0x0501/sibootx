@@ -178,7 +178,8 @@ Tweaks that need it get [ElleKit](../ashell/THIRD_PARTY_NOTICES.md#ellekit); the
 ## Developer portal, stores signed in, anisette on this iPhone (2.11.1-nodelab.1)
 
 As siboot X 2.11.1 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2111)): **Tools › Developer portal**;
-SideStore and AltStore that open signed in; anisette made on this iPhone by macOS's own ADI daemon, beside the servers
+SideStore and AltStore that open signed in (since 2.11.2 with a sign-in made for the store, not run on an iPhone yet:
+[how](../ashell/README.md#sidestore-and-altstore-open-signed-in)); anisette made on this iPhone by macOS's own ADI daemon, beside the servers
 and only when chosen, with SideStore's **Client configuration** for it; **SideInstaller 2.7.1**'s sign-in, past error
 -20970, with up to 100 identities on this iPhone's own engine ([why](../ashell/README.md#sideinstaller-271));
 **My apps › Expiry in Calendar** and `node sibootx.js expiry [--json]`.

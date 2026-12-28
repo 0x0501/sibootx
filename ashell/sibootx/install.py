@@ -593,14 +593,15 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios="", kept=None):
         if store is not None:
             room, has_token = ipa.can_load("%s/%s" % (store.dir, store.executable), courier.LOAD_PATH,
                                            courier.TOKEN_MARKER)
-            add, takes_token = ctx.courier.takes(build, has_token)
-            if add and room:
+            add, takes_token = ctx.courier.takes(build, has_token) if room else (False, False)
+            if add:
                 loads[store.dir] = courier.LOAD_PATH
                 add_files.append(("%s/Frameworks/%s" % (main.dir, courier.LIBRARY), courier.library()))
                 log("install: the store gets SignInCourier, to open signed in")
             else:
                 log("install: the store asks for the Apple ID itself (%s)" % (
-                    "no room for the library" if add else "it takes no token, and it isn't given the password"))
+                    "no room for the library" if not room else "it has no sign-in to go on with" if takes_token else
+                    "it takes the password only, and isn't given it"))
 
     if opts.icon:
         from . import icons

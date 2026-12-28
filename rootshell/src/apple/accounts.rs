@@ -15,7 +15,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-use super::anisette;
+use super::{anisette, storelogin};
 use crate::{logf, state};
 
 pub const SIGN_IN: [&str; 3] = ["account.plist", "team", "anisette-server"];
@@ -114,7 +114,7 @@ pub fn known(email: &str) -> bool {
 fn names(folder: &str) -> Vec<String> {
     std::fs::read_dir(state::path(folder)).into_iter().flatten().flatten()
         .map(|f| f.file_name().to_string_lossy().into_owned())
-        .filter(|n| SIGN_IN.contains(&n.as_str()) || KEYS.contains(&n.as_str())
+        .filter(|n| SIGN_IN.contains(&n.as_str()) || storelogin::FILES.contains(&n.as_str()) || KEYS.contains(&n.as_str())
                 || n.strip_prefix(AWAY).is_some_and(|n| SIGN_IN.contains(&n))
                 || n.starts_with("anisette-") && n.ends_with(".plist")).collect()
 }
@@ -141,8 +141,11 @@ pub fn park(email: &str) -> Result<(), String> {
     std::fs::rename(state::path(&new), state::path(&own)).map_err(kept)
 }
 
-/// Removes the sign-in in `folder`, made with either engine.
+/// Removes the sign-in in `folder`, made with either engine, and the stores'.
 fn clear_sign_in(folder: &str) {
+    for name in storelogin::FILES {
+        let _ = std::fs::remove_file(at(folder, name));
+    }
     for name in SIGN_IN {
         let _ = std::fs::remove_file(at(folder, name));
         let _ = std::fs::remove_file(at(folder, &away(name)));

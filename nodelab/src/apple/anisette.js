@@ -333,6 +333,8 @@ class Anisette {
   }
 
   deviceId() { return uuidFromBytes(this.keychainId); }
+  /** The identifier as the server is told it. */
+  wire() { return this.keychainId.toString('base64'); }
   localUser() { return crypto.createHash('sha256').update(this.keychainId).digest('hex'); }
   serial() { return SERIAL; }
 
@@ -358,7 +360,7 @@ class Anisette {
   async headers(client, gs, sim = null) {
     for (let i = 0; i < 3; i++) {
       if (this.adiPb === null) await this.provision(gs);
-      const body = { identifier: this.keychainId.toString('base64'), adi_pb: this.adiPb.toString('base64') };
+      const body = { identifier: this.wire(), adi_pb: this.adiPb.toString('base64') };
       if (sim !== null) Object.assign(body, { sim, device_id: this.deviceId(), md_lu: this.localUser() });
       const reply = await this.askHeaders(client, body);
       if (reply.result === 'Headers') {
@@ -455,7 +457,7 @@ class Anisette {
         const m = JSON.parse(text);
         const result = m.result;
         let reply;
-        if (result === 'GiveIdentifier') reply = { identifier: this.keychainId.toString('base64') };
+        if (result === 'GiveIdentifier') reply = { identifier: this.wire() };
         else if (result === 'GiveStartProvisioningData') {
           const r = await gs.plistPost(start, { Header: {}, Request: {} }, extra);
           reply = { spim: String(r.spim || '') };

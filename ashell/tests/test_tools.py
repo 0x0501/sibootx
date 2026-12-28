@@ -386,10 +386,10 @@ class Courier(Patched):
             self.assertEqual(courier.limits_active_apps(ios), limited, ios)
 
     def test_what_an_install_may_do(self):
-        choice = lambda on, token, password: courier.Choice(on, token, password)
+        choice = lambda on, token, password: courier.Choice(on, lambda: token or None, lambda name: "pw" if password else "")
         self.assertEqual(choice(True, True, False).takes(catalog.SIDESTORE, True), (True, True))
         self.assertEqual(choice(True, True, False).takes(catalog.SIDESTORE, False), (False, False))
-        self.assertEqual(choice(True, False, False).takes(catalog.SIDESTORE, True), (False, False))
+        self.assertEqual(choice(True, False, True).takes(catalog.SIDESTORE, True), (False, True))
         self.assertEqual(choice(True, True, True).takes(catalog.ALTSTORE, True), (True, False))
         self.assertEqual(choice(False, True, True).takes(catalog.SIDESTORE, True)[0], False)
 

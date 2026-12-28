@@ -201,10 +201,18 @@ def update_plist(afc, path, edit):
     write_checked(afc, path, plistlib.dumps(d, fmt=plistlib.FMT_XML))
 
 
-def sidestore_anisette(prefs):
+def sidestore_anisette(prefs, server=""):
     """Sets SideStore's anisette the way its users get past Apple's -80046 and
-    503s; what changed, for the log."""
+    503s; what changed, for the log. `server`: the one that made the identity
+    SideStore is handed with a token, which goes with no other, nor with
+    another Mac than the one it was made for."""
     changes = []
+    if server:
+        fixed = {"menuAnisetteURL": server, "customAnisetteClientInfo": SIDESTORE_CLIENT_INFO,
+                 "customAnisetteUserAgent": SIDESTORE_USER_AGENT}
+        if any(prefs.get(k) != v for k, v in fixed.items()):
+            prefs.update(fixed)
+            changes.append("its sign-in's server, %s" % catalog.host_of(server))
     if prefs.get("useOnDeviceAnisette") is not False:
         prefs["useOnDeviceAnisette"] = False
         changes.append("on-device anisette off")
@@ -236,6 +244,28 @@ def keeps_client_info(saved):
         version += c
     parts = catalog.version_numbers(version)
     return bool(parts) and (parts[0], parts[1] if len(parts) > 1 else 0) >= (10, 13)
+
+
+def leftover_account(afc, path):
+    """Deletes an `Account.sideconf` that SideStore can't import: a plain one,
+    from another installer or an earlier SideStore. A build that asks for a
+    file password asks for it at every launch, and no password opens it. One
+    that is encrypted is the user's own export, and stays. Whether one stayed."""
+    try:
+        data = afc.read_file(path, 4 << 20)
+    except services.ServiceError:
+        return False
+    try:
+        if not isinstance(json.loads(data), dict):
+            return True
+    except ValueError:
+        return bool(data)
+    try:
+        afc.remove(path)
+        log("handoff: an Account.sideconf this SideStore can't import is deleted")
+    except services.ServiceError as e:
+        log("handoff: the old Account.sideconf couldn't be deleted: %s" % e)
+    return False
 
 
 def account_config(sign_in):
@@ -352,7 +382,8 @@ def hand_over(session, build, bundle_id, record, signed, sign_in=None):
                 def edit(p):
                     p["isPairingReset"] = False
                     p["activePairingProtocol"] = protocol
-                    changed.extend(sidestore_anisette(p))
+                    changed.extend(sidestore_anisette(p, sign_in.anisette_servers[0] if signed.opens_signed_in and
+                                                      signed.takes_token and sign_in is not None else ""))
 
                 try:
                     update_plist(afc, prefs, edit)
@@ -361,6 +392,10 @@ def hand_over(session, build, bundle_id, record, signed, sign_in=None):
                 except services.ServiceError as e:
                     handed.notes.append("Couldn't set SideStore's anisette server (%s). If its sign-in fails, pick "
                                         "“SideStore (New)” in its settings." % e)
+            if signed.executable_contains(PROMPTING_IMPORTER) and leftover_account(
+                    afc, vended(docs + "Account.sideconf", whole) or "/Account.sideconf"):
+                handed.notes.append("SideStore has an Account.sideconf you exported, and asks for its file password. "
+                                    "Delete it in the Files app to stop that.")
             if signed.opens_signed_in:
                 signed_in(afc, whole, "SideStore")
             elif sign_in is not None and not signed.executable_contains(PROMPTING_IMPORTER):

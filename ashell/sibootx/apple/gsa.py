@@ -178,9 +178,9 @@ def bare_plist(data):
 
 
 class GrandSlam:
-    def __init__(self, server, adv, claim):
+    def __init__(self, server, adv, claim, identity=None):
         self.http = http_client()
-        a = anisette.Anisette.for_claim(server, adv, claim)
+        a = identity or anisette.Anisette.for_claim(server, adv, claim)
         if a is None:
             raise RuntimeError("%s cannot sign in as %s" % (server, claim))
         self.anisette = a
@@ -776,8 +776,9 @@ def candidate_servers(client):
     return out
 
 
-def login(email, password, ask, status, store_client):
-    """Signs in through every server and claim in turn until one works.
+def login(email, password, ask, status, store_client, way=None):
+    """Signs in through every server and claim in turn until one works; with
+    `way` (storelogin.py), for a store to go on with rather than siboot X.
 
     * HTTP 503 from Apple, or -80045/-80046/-23782/-22410: Apple refused that
       client or identity before looking at the password; the next claim or
@@ -794,8 +795,8 @@ def login(email, password, ask, status, store_client):
     email = email.strip().lower()
     last = Other("no anisette server answered")
     refused, no_code, mismatched, attempts, unreachable = [], [], [], 0, 0
-    route = saved_route()
-    for server in candidate_servers(store_client):
+    route = None if way else saved_route()
+    for server in way.servers(store_client) if way else candidate_servers(store_client):
         try:
             adv = anisette.advertised(http_client(), server)
         except RuntimeError as e:
@@ -803,15 +804,18 @@ def login(email, password, ask, status, store_client):
             anisette.note_answer(server, False)
             last = Other(str(e)) if not mismatched else last
             continue
-        claims = [anisette.CURRENT_MAC] if server == anisette.ON_DEVICE else list(anisette.CLAIMS)
+        claims = [anisette.CURRENT_MAC] if way or server == anisette.ON_DEVICE else list(anisette.CLAIMS)
         if route and route[0] == server and route[1] in claims:
             claims.remove(route[1])
             claims.insert(0, route[1])
         for claim in claims:
             if refused.count(claim) >= 2 or claim in no_code or server in mismatched:
                 continue
+            identity = way.identity(server, adv) if way else None
+            if way and identity is None:
+                continue
             try:
-                gs = GrandSlam(server, adv, claim)
+                gs = GrandSlam(server, adv, claim, identity)
             except AppleUnreachable as e:
                 log("gsa: %s" % e)
                 unreachable += 1
@@ -830,7 +834,8 @@ def login(email, password, ask, status, store_client):
             try:
                 account = _login_past_mismatch(gs, email, password, ask, host, status)
                 anisette.note_answer(server, True)
-                _save_route(server, claim, adv)
+                if not way:
+                    _save_route(server, claim, adv)
                 return gs, account
             except ServiceRefused as e:
                 log("gsa: %s as %s: %s" % (host, claim, e.args[0]))
@@ -841,7 +846,7 @@ def login(email, password, ask, status, store_client):
                 no_code.append(claim)
                 last = e
             except IdentityMismatch as e:
-                e.picked = bool(anisette.chosen())
+                e.picked = not way and bool(anisette.chosen())
                 mismatched.append(server)
                 last = e
                 if len(mismatched) >= MAX_MISMATCHED:

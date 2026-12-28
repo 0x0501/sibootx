@@ -89,7 +89,7 @@ impl Anisette {
         let config = clientconfig::current();
         let info = info(&config);
         let mut a = Anisette { server: ON_DEVICE.into(), via: ON_DEVICE.into(), keychain_id: rand::random(),
-                               host: rand::random(), routing: String::new(), adi_pb: None, info, config };
+                               host: rand::random(), routing: String::new(), adi_pb: None, info, config, store: None };
         let Ok(Value::Dictionary(d)) = plist::from_file::<_, Value>(a.state_path()) else { return a };
         let data = |k: &str| d.get(k).and_then(Value::as_data);
         let text = |k: &str| d.get(k).and_then(Value::as_string).unwrap_or("");

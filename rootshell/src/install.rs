@@ -287,7 +287,7 @@ pub struct Context<'a> {
     pub status: &'a dyn Fn(String),
     pub progress: &'a dyn Fn(String, u32),
     /// For an install; a refresh has nothing to hand over.
-    pub courier: Option<courier::Choice>,
+    pub courier: Option<&'a courier::Choice>,
 }
 
 pub(crate) fn date(unix: u64) -> String {
@@ -740,7 +740,7 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
 
     let (mut loads, mut takes_token) = (HashMap::new(), false);
     if let (Some(choice), Some(store), Some(s @ (Special::SideStore | Special::SideStoreLc | Special::AltStore))) =
-        (ctx.courier.filter(|c| c.on), build.filter(|b| !courier::services(*b).is_empty()), special) {
+        (ctx.courier, build.filter(|b| !courier::services(*b).is_empty()), special) {
         let target = match s {
             Special::SideStoreLc => bundles.iter().find(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore"),
             _ => Some(&main),
@@ -748,15 +748,17 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
         if let Some(b) = target {
             let code = ipa.files.get(&format!("{}/{}", b.dir, b.executable)).map(|e| e.data.as_slice()).unwrap_or(&[]);
             let has_token = code.windows(courier::TOKEN_MARKER.len()).any(|w| w == courier::TOKEN_MARKER);
-            let (add, token) = choice.takes(store, has_token);
+            let room = crate::sign::codesign::weak_load(code, courier::LOAD_PATH).is_ok();
+            let (add, token) = if room { choice.takes(store, has_token).await } else { (false, false) };
             takes_token = token;
-            if add && crate::sign::codesign::weak_load(code, courier::LOAD_PATH).is_ok() {
+            if add {
                 loads.insert(b.dir.clone(), courier::LOAD_PATH.to_string());
                 add_files.push((format!("{}/Frameworks/{}", main.dir, courier::LIBRARY), courier::BINARY.to_vec()));
                 logf!("install: the store gets SignInCourier, to open signed in");
             } else {
                 logf!("install: the store asks for the Apple ID itself ({})",
-                      if add { "no room for the library" } else { "it takes no token, and it isn't given the password" });
+                      if !room { "no room for the library" } else if token { "it has no sign-in to go on with" }
+                      else { "it takes the password only, and isn't given it" });
             }
         }
     }

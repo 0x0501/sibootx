@@ -44,6 +44,20 @@ impl App {
         (i.account, i.accounts) = (account, all);
     }
 
+    /// Asks for Apple's verification code.
+    pub(super) fn code_asker(&self) -> Box<gsa::CodeAsker> {
+        let app = self.clone();
+        Box::new(move |prompt| {
+            let app = app.clone();
+            Box::pin(async move {
+                let options: Vec<String> = prompt.options.iter().map(|(v, l)| format!("{v}\t{l}")).collect();
+                app.ask(Question { kind: "code".into(), title: "Verification code".into(), message: prompt.message,
+                                   options, ..Default::default() })
+                    .await.and_then(|v| v.as_str().map(str::to_string))
+            })
+        })
+    }
+
     /// Asks for a password and signs in as whichever Apple ID is typed, which
     /// is the one in use from then on (as `only`, where that one has to sign
     /// its apps). Another one's sign-in waits in its folder, and is back when
@@ -62,16 +76,7 @@ impl App {
         if email.is_empty() || password.is_empty() {
             return Err("Sign-in cancelled.".into());
         }
-        let app = self.clone();
-        let ask: Box<gsa::CodeAsker> = Box::new(move |prompt| {
-            let app = app.clone();
-            Box::pin(async move {
-                let options: Vec<String> = prompt.options.iter().map(|(v, l)| format!("{v}\t{l}")).collect();
-                app.ask(Question { kind: "code".into(), title: "Verification code".into(), message: prompt.message,
-                                   options, ..Default::default() })
-                    .await.and_then(|v| v.as_str().map(str::to_string))
-            })
-        });
+        let ask = self.code_asker();
         let before = accounts::in_use();
         let other = email != before && (!before.is_empty() || accounts::known(&email));
         let mut back = None;

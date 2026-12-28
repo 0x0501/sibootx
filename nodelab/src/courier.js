@@ -67,15 +67,23 @@ function note(build, takesToken, signIn, udid, ios, now) {
     team: { identifier: signIn.team, name: signIn.teamName || signIn.email, type: signIn.teamType } };
 }
 
-/** What an install may do to a store: add the library (`on`), rely on a token (`token`: not one made with this
- *  iPhone's own anisette, which no other app can use) or on the password (`password`: it may be handed over and is at
- *  hand). */
+/** What a store being signed is given to open signed in. `on`: Settings has it so. `token()` gets the sign-in its token
+ *  comes from and `password(name)` the password, each asking the user where it has to; null or '' when the store is to
+ *  ask for the Apple ID itself. Each is asked once, though an app may be signed again. */
 class Choice {
-  constructor(on, token, password) { Object.assign(this, { on, token, password }); }
+  constructor(on, token, password) {
+    this.on = on; this.askToken = token; this.askPassword = password;
+    this.asked = false; this.signIn = null; this.password = '';
+  }
   /** [add the library, the store takes the token]. */
-  takes(build, binaryHasToken) {
-    const takesToken = this.token && build !== catalog.ALTSTORE && binaryHasToken;
-    return [this.on && (takesToken || this.password), takesToken];
+  async takes(build, binaryHasToken) {
+    const takesToken = build !== catalog.ALTSTORE && binaryHasToken;
+    if (this.on && !this.asked) {
+      this.asked = true;
+      if (takesToken) this.signIn = await this.askToken();
+      else this.password = await this.askPassword(build === catalog.ALTSTORE ? 'AltStore' : 'This SideStore');
+    }
+    return [this.on && Boolean(takesToken ? this.signIn : this.password), takesToken];
   }
 }
 

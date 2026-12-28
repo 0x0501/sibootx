@@ -7,10 +7,11 @@ the store it signs, and leaves a note in the store's container once it's
 installed. The first time the store opens, the library moves the note into the
 store's Keychain, marks the account active in its database and deletes it.
 
-SideStore takes the developer-portal token of this sign-in in place of the
-password. AltStore, and SideStore builds from before it kept tokens, sign in
-with the password only: they get it when the user turned that on and signed in
-while siboot X was open, since siboot X never saves it."""
+SideStore takes a developer-portal token in place of the password, with the
+anisette identity it was issued to: this sign-in's where SideStore can show
+that identity, else one made for it (apple/storelogin.py). AltStore, and
+SideStore builds from before it kept tokens, sign in with the password only:
+siboot X asks whether it may hand it over, and never saves it."""
 
 import base64
 import datetime
@@ -94,18 +95,27 @@ def note(build, takes_token, sign_in, udid, ios, now):
 
 
 class Choice:
-    """What an install may do to a store: add the library (`on`), rely on a
-    token (`token`: not one made with this iPhone's own anisette, which no
-    other app can use) or on the password (`password`: it may be handed over
-    and is at hand)."""
+    """What a store being signed is given to open signed in. `on`: Settings
+    has it so. `token()` gets the sign-in its token comes from and
+    `password(name)` the password, each asking the user where it has to; None
+    or "" when the store is to ask for the Apple ID itself. Each is asked
+    once, though an app may be signed again."""
 
     def __init__(self, on, token, password):
-        self.on, self.token, self.password = on, token, password
+        self.on, self._token, self._password = on, token, password
+        self.asked = False
+        self.sign_in, self.password = None, ""
 
     def takes(self, build, binary_has_token):
         """(add the library, the store takes the token)."""
-        takes_token = self.token and build != catalog.ALTSTORE and binary_has_token
-        return self.on and (takes_token or self.password), takes_token
+        takes_token = build != catalog.ALTSTORE and binary_has_token
+        if self.on and not self.asked:
+            self.asked = True
+            if takes_token:
+                self.sign_in = self._token()
+            else:
+                self.password = self._password("AltStore" if build == catalog.ALTSTORE else "This SideStore")
+        return self.on and bool(self.sign_in if takes_token else self.password), takes_token
 
 
 def leave(write, name, build, takes_token, sign_in, udid, ios, now):

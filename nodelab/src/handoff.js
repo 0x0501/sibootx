@@ -129,9 +129,18 @@ function keepsClientInfo(saved) {
   return parts[0] > 10 || (parts[0] === 10 && minor >= 13);
 }
 
-/** Sets SideStore's anisette the way its users get past Apple's -80046 and 503s; what changed. */
-function sidestoreAnisette(prefs) {
+/** Sets SideStore's anisette the way its users get past Apple's -80046 and 503s; what changed. `server`: the one that
+ *  made the identity SideStore is handed with a token, which goes with no other, nor with another Mac than the one it
+ *  was made for. */
+function sidestoreAnisette(prefs, server = '') {
   const changes = [];
+  if (server) {
+    const fixed = { menuAnisetteURL: server, customAnisetteClientInfo: SIDESTORE_CLIENT_INFO, customAnisetteUserAgent: SIDESTORE_USER_AGENT };
+    if (Object.keys(fixed).some(k => prefs[k] !== fixed[k])) {
+      Object.assign(prefs, fixed);
+      changes.push("its sign-in's server, " + catalog.hostOf(server));
+    }
+  }
   if (prefs.useOnDeviceAnisette !== false) { prefs.useOnDeviceAnisette = false; changes.push('on-device anisette off'); }
   if (prefs.disableAnisetteRotation !== true) { prefs.disableAnisetteRotation = true; changes.push('auto-rotation off'); }
   const picked = typeof prefs.menuAnisetteURL === 'string' ? prefs.menuAnisetteURL : '';
@@ -146,6 +155,25 @@ function sidestoreAnisette(prefs) {
     changes.push('client info macOS 26.6, spelled “Mac OS X”');
   }
   return changes;
+}
+
+/** Deletes an `Account.sideconf` that SideStore can't import: a plain one, from another installer or an earlier
+ *  SideStore. A build that asks for a file password asks for it at every launch, and no password opens it. One that is
+ *  encrypted is the user's own export, and stays. Whether one stayed. */
+async function leftoverAccount(afc, path) {
+  let data;
+  try { data = await afc.readFile(path, 4 << 20); } catch (e) { if (!isServiceError(e)) throw e; return false; }
+  let plain = null;
+  try { plain = JSON.parse(Buffer.from(data).toString('utf8')); } catch (e) { /* not a plain one */ }
+  if (plain === null || typeof plain !== 'object' || Array.isArray(plain)) return data.length > 0;
+  try {
+    await afc.remove(path);
+    log("handoff: an Account.sideconf this SideStore can't import is deleted");
+  } catch (e) {
+    if (!isServiceError(e)) throw e;
+    log("handoff: the old Account.sideconf couldn't be deleted: " + e.message);
+  }
+  return false;
 }
 
 /** SideStore's `Account.sideconf` JSON: the certificate it then signs with, and the anisette identity. */
@@ -243,7 +271,7 @@ async function handOver(session, build, bundleId, record, signed, signIn = null)
           await updatePlist(afc, prefs, p => {
             p.isPairingReset = false;
             p.activePairingProtocol = protocol;
-            changed.push(...sidestoreAnisette(p));
+            changed.push(...sidestoreAnisette(p, signed.opensSignedIn && signed.takesToken && signIn ? signIn.anisetteServers[0] : ''));
           });
           if (changed.length) log("handoff: SideStore's anisette: " + changed.join(', '));
         } catch (e) {
@@ -251,8 +279,12 @@ async function handOver(session, build, bundleId, record, signed, signIn = null)
           handed.notes.push(`Couldn't set SideStore's anisette server (${e.message}). If its sign-in fails, pick “SideStore (New)” in its settings.`);
         }
       }
+      const prompting = await signed.executableContains(PROMPTING_IMPORTER);
+      if (prompting && await leftoverAccount(afc, vended(docs + 'Account.sideconf', whole) || '/Account.sideconf')) {
+        handed.notes.push('SideStore has an Account.sideconf you exported, and asks for its file password. Delete it in the Files app to stop that.');
+      }
       if (signed.opensSignedIn) await signedIn(afc, whole, 'SideStore');
-      else if (signIn && !(await signed.executableContains(PROMPTING_IMPORTER))) {
+      else if (signIn && !prompting) {
         try {
           await writeChecked(afc, vended(docs + 'Account.sideconf', whole) || '/Account.sideconf', Buffer.from(accountConfig(signIn), 'utf8'));
           handed.certificate = true;
@@ -353,4 +385,4 @@ async function writeInto(session, target, bundleId, record) {
 module.exports = { SIDESTORE_SERVER, SIDESTORE_CLIENT_INFO, SIDESTORE_USER_AGENT, KEPT_HOSTS, PROMPTING_IMPORTER, MADEIRA_SIGNING_KEY,
   MADEIRA_SERVERS, STANDALONE, IN_LIVECONTAINER, ILOADERX_PAIRING, ILOADERX_MERGED, ILOADERX_CERTIFICATE, ILOADERX_CERTIFICATE_PASSWORD,
   ILOADERX_PAIRING_NAME_KEY, ILOADERX_CERTIFICATE_PASSWORD_KEY, ILOADERX_PAIRING_NAME, SignIn, Handed, Signed, container, vended,
-  writeChecked, updatePlist, sidestoreAnisette, keepsClientInfo, accountConfig, madeiraSigning, handOver, Target, TARGETS, matchTargets, writeInto };
+  writeChecked, updatePlist, sidestoreAnisette, leftoverAccount, keepsClientInfo, accountConfig, madeiraSigning, handOver, Target, TARGETS, matchTargets, writeInto };

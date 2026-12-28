@@ -316,6 +316,13 @@ and what hasn't is [below](#whats-been-tested).
 - **Downloads go on from where they stopped** when the connection drops, and Cancel ends one at once. A file that isn't an
   app no longer takes the last imported IPA's place.
 
+### Stores that open signed in
+
+SideStore 0.7.0, alone or inside LiveContainer, now opens signed in: it gets a sign-in made for it, as it can't use
+siboot X's. AltStore's password is asked about before it's handed over, and the old `Account.sideconf` that had
+SideStore ask for a “File Password” at every launch is deleted ([how](#sidestore-and-altstore-open-signed-in)). Not run
+on an iPhone yet.
+
 ### New in the app
 
 - **Customize** (Install tab, a build › Customize): another name, icon or version, tweaks (.deb, .dylib, a framework or a
@@ -375,10 +382,20 @@ A SideStore, LiveContainer + SideStore or AltStore that siboot X installs with y
 SignInCourier, and leaves a note in the store's container; at its first opening the library moves the note into the
 store's Keychain and deletes it. A note nobody opens isn't used after 7 days.
 
-- **SideStore builds that sign in with a token** get the developer-portal token, the anisette identity it belongs to and
-  the signing certificate: **never the password**.
-- **AltStore, and older SideStore builds, take only the password.** They get it only with **Hand over the password too**
-  on (off by default) and when you typed it since siboot X opened, as siboot X never saves it. Else they ask for it.
+- **SideStore builds that sign in with a token**, inside LiveContainer too, get a developer-portal token, the anisette
+  identity it was issued to and the signing certificate: **never the password**.
+- **The token comes from a sign-in made for the store** (in 2.11.2; before, SideStore 0.7.0 still asked for the Apple
+  ID). A token works only with the anisette identity it was issued to, one made on this iPhone works in no other app,
+  and SideStore shows a server's identity in another form, which makes it another device to Apple. So where siboot X's
+  own sign-in doesn't fit, the install asks **Sign in for SideStore?**: it takes your password, if you haven't typed
+  it since siboot X opened, and one code. It's kept beside your own, so the next installs ask for nothing, and
+  SideStore is set to the server it was made with. After **Not now**, or if it fails, the app is installed all the
+  same and asks for the Apple ID. **This hasn't run on an iPhone yet.**
+- **AltStore, and older SideStore builds, take only the password.** The install asks **Open it signed in?** and checks
+  the password with Apple before the store gets it; siboot X never saves it. With **Hand over the password without
+  asking** on (off by default), one typed since siboot X opened goes without the question.
+- **The “File Password” at every launch** comes from an old, plain `Account.sideconf` that newer SideStore builds can't
+  import, and no password opens it: the install deletes it. One you exported from SideStore, encrypted, stays.
 - Until the store is opened, the note is a file in its container. In LiveContainer that's inside Documents, which the
   Files app shows: open it right after the install.
 
@@ -392,8 +409,8 @@ nothing of Apple's is in this repository, and no server but Apple's is asked. Th
 next about one.
 
 - **Each engine keeps its own sign-in**: switching puts the other's aside, and switching back finds it again.
-- **Its identity works in no other app.** With it, a token can't be handed to SideStore, AltStore or Madeira: they sign
-  in by themselves, or with the password if you allowed it.
+- **Its identity works in no other app.** With it, SideStore and Madeira get
+  [a sign-in of their own](#sidestore-and-altstore-open-signed-in).
 
 ### Client configuration
 

@@ -191,15 +191,15 @@ test('the note for AltStore', () => {
   assert.deepStrictEqual(n.defaults, { activeAppsLimit: 3 });
 });
 
-test('the iOS that limits a free Apple ID, and what an install may do', () => {
+test('the iOS that limits a free Apple ID, and what an install may do', async () => {
   for (const [ios, limited] of [['17.7', false], ['18.7.1', false], ['18.7.2', true], ['26.0', false], ['26.0.1', false], ['26.0.2', true],
     ['27.0', true], ['', false]]) assert.strictEqual(courier.limitsActiveApps(ios), limited, ios);
-  const takes = (on, token, password, build, has) => new courier.Choice(on, token, password).takes(build, has);
-  assert.deepStrictEqual(takes(true, true, false, catalog.SIDESTORE, true), [true, true]);
-  assert.deepStrictEqual(takes(true, true, false, catalog.SIDESTORE, false), [false, false]);
-  assert.deepStrictEqual(takes(true, false, false, catalog.SIDESTORE, true), [false, false]);
-  assert.deepStrictEqual(takes(true, true, true, catalog.ALTSTORE, true), [true, false]);
-  assert.strictEqual(takes(false, true, true, catalog.SIDESTORE, true)[0], false);
+  const takes = (on, token, password, build, has) => new courier.Choice(on, async () => token || null, async () => (password ? 'pw' : '')).takes(build, has);
+  assert.deepStrictEqual(await takes(true, true, false, catalog.SIDESTORE, true), [true, true]);
+  assert.deepStrictEqual(await takes(true, true, false, catalog.SIDESTORE, false), [false, false]);
+  assert.deepStrictEqual(await takes(true, false, true, catalog.SIDESTORE, true), [false, true]);
+  assert.deepStrictEqual(await takes(true, true, true, catalog.ALTSTORE, true), [true, false]);
+  assert.strictEqual((await takes(false, true, true, catalog.SIDESTORE, true))[0], false);
 });
 
 test('the password goes nowhere unless asked', async () => {

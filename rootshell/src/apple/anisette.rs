@@ -328,7 +328,7 @@ fn android_adi(info: &ClientInfo) -> bool {
 }
 
 /// The macOS version a client info names, as (major, minor).
-fn mac_version(client: &str) -> Option<(u32, u32)> {
+pub fn mac_version(client: &str) -> Option<(u32, u32)> {
     let rest = ["<macOS;", "<Mac OS X;"].iter().find_map(|m| client.split_once(m).map(|(_, r)| r))?;
     let mut parts = rest.split([';', '>']).next()?.trim().split('.');
     let major = parts.next()?.parse().ok()?;
@@ -403,6 +403,18 @@ pub struct Anisette {
     routing: String,
     /// The client configuration it was opened with; a server's has none.
     config: super::clientconfig::Config,
+    /// Made for a store to go on with by itself (storelogin.rs).
+    store: Option<Store>,
+}
+
+/// How an identity made for a store differs: the store asks no other server,
+/// and it's kept with its sign-in, in no file of its own.
+#[derive(Clone, Copy)]
+struct Store {
+    /// SideStore's: the identifier as hexadecimal digits.
+    hex: bool,
+    /// Its token is made: another identity in its place wouldn't do.
+    kept: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -471,7 +483,7 @@ impl Anisette {
         }
         let info = claim.info(advertised);
         let mut a = Anisette { server: server.into(), via: server.into(), info,
-                               keychain_id: rand::random(), adi_pb: None, host: [0; 16], routing: String::new(), config: Default::default() };
+                               keychain_id: rand::random(), adi_pb: None, host: [0; 16], routing: String::new(), config: Default::default(), store: None };
         if let Ok(Value::Dictionary(d)) = plist::from_file::<_, Value>(a.state_path()) {
             if let (Some(id), Some(pb)) = (d.get("keychain_identifier").and_then(Value::as_data),
                                            d.get("adi_pb").and_then(Value::as_data)) {
@@ -487,6 +499,23 @@ impl Anisette {
         Some(a)
     }
 
+    /// An identity for a store: a new one, or `identity`, the one its token
+    /// was issued to.
+    pub fn for_store(server: &str, info: ClientInfo, hex: bool, identity: Option<([u8; 16], Vec<u8>)>) -> Anisette {
+        let kept = identity.is_some();
+        let (keychain_id, adi_pb) = match identity {
+            Some((id, pb)) => (id, Some(pb)),
+            None => (rand::random(), None),
+        };
+        Anisette { server: server.into(), via: server.into(), info, keychain_id, adi_pb, host: [0; 16], routing: String::new(),
+                   config: Default::default(), store: Some(Store { hex, kept }) }
+    }
+
+    /// The identifier as the server is told it.
+    fn wire(&self) -> String {
+        if self.store.is_some_and(|s| s.hex) { hex::encode(self.keychain_id) } else { B64.encode(self.keychain_id) }
+    }
+
     /// The identity this server signs in with: its 16 bytes and its
     /// provisioning (adi.pb), which SideStore and Madeira take over with a
     /// sign-in (handoff.rs). None before it is provisioned.
@@ -499,6 +528,9 @@ impl Anisette {
     }
 
     pub fn device_id(&self) -> String {
+        if self.store.is_some_and(|s| s.hex) {
+            return uuid::Uuid::from_bytes(self.keychain_id).to_string().to_uppercase();     // as Swift writes one
+        }
         self.config.get("customDeviceID").cloned()
             .unwrap_or_else(|| uuid::Uuid::from_bytes(self.keychain_id).to_string())
     }
@@ -526,10 +558,16 @@ impl Anisette {
         if self.server == ON_DEVICE {
             (self.host, self.routing) = (rand::random(), String::new());
         }
+        if self.store.is_some() {
+            return;
+        }
         let _ = std::fs::remove_file(self.state_path());
     }
 
     fn save(&self) {
+        if self.store.is_some() {
+            return;
+        }
         let mut d = Dictionary::new();
         d.insert("keychain_identifier".into(), Value::Data(self.keychain_id.to_vec()));
         if let Some(pb) = &self.adi_pb {
@@ -554,7 +592,7 @@ impl Anisette {
                 self.provision(gs).await?;
             }
             let mut body = serde_json::json!({
-                "identifier": B64.encode(self.keychain_id),
+                "identifier": self.wire(),
                 "adi_pb": B64.encode(self.adi_pb.as_ref().unwrap()),
             });
             if let Some(sim) = sim {
@@ -577,6 +615,9 @@ impl Anisette {
                     let message = text("message").unwrap_or_else(|| reply.to_string());
                     logf!("anisette: {} get_headers: {message}", self.server);
                     if message.contains("-45061") {
+                        if self.store.is_some_and(|s| s.kept) {
+                            return Err(format!("{} no longer knows the store's anisette identity", self.server));
+                        }
                         self.forget();
                         continue;
                     }
@@ -595,7 +636,8 @@ impl Anisette {
         where F: std::future::Future<Output = Result<serde_json::Value, String>>
     {
         let mut servers = vec![self.via.clone()];
-        for s in std::iter::once(self.server.clone()).chain(siblings(&self.server)) {
+        let others = if self.store.is_some() { Vec::new() } else { siblings(&self.server) };
+        for s in std::iter::once(self.server.clone()).chain(others) {
             if !servers.contains(&s) {
                 servers.push(s);
             }
@@ -683,7 +725,7 @@ impl Anisette {
             let m: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let field = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
             let reply = match field("result").as_str() {
-                "GiveIdentifier" => serde_json::json!({"identifier": B64.encode(self.keychain_id)}),
+                "GiveIdentifier" => serde_json::json!({"identifier": self.wire()}),
                 "GiveStartProvisioningData" => {
                     let mut body = Dictionary::new();
                     body.insert("Header".into(), Value::Dictionary(Dictionary::new()));

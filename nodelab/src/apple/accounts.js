@@ -21,6 +21,7 @@ const { line: log } = require('../log');
 const anisette = require('./anisette');
 
 const SIGN_IN = ['account.plist', 'team', 'anisette-server'];
+const STORES = ['store-sign-in-sidestore.plist', 'store-sign-in-madeira.plist'];       // storelogin.FILES: theirs, with either engine
 const AWAY = 'anisette-away-';         // before the names of the sign-in made with the other anisette engine (`swapEngine`)
 const KEYS = ['signing-key.der', 'signing-key.previous.der'];
 const FOLDER = 'accounts';
@@ -70,7 +71,7 @@ function saved() {
 const known = email => isDir(homeOf(email));
 
 /** The files of an Apple ID in `folder`. */
-const names = (folder = '') => listed(folder).filter(n => BOTH.includes(n) || KEYS.includes(n) || (n.startsWith('anisette-') && n.endsWith('.plist')));
+const names = (folder = '') => listed(folder).filter(n => BOTH.includes(n) || KEYS.includes(n) || STORES.includes(n) || (n.startsWith('anisette-') && n.endsWith('.plist')));
 
 /** Copies the one in use to its folder (as `email`'s, when siboot X's own files no longer say whose they are). */
 function park(email = '') {
@@ -87,7 +88,7 @@ function park(email = '') {
 /** Puts the files of `email` in siboot X's own folder. One that has none here starts with the key and the identities
  *  siboot X has, so a certificate made from that key is found again; one signed out goes on with its own. */
 function load(email) {
-  clear(BOTH);
+  clear([...BOTH, ...STORES]);
   if (!known(email)) return;
   const home = homeOf(email), its = names(home), last = 'account.plist';       // signed in once all of it is there
   clear(names().filter(n => !its.includes(n)));
@@ -109,9 +110,9 @@ function changeTo(email, parkFirst = true) {
 function forget(email) {
   const mine = email.toLowerCase() === inUse();
   if (mine) park();
-  clear(BOTH.map(n => path.join(homeOf(email), n)));
+  clear([...BOTH, ...STORES].map(n => path.join(homeOf(email), n)));
   if (!mine) return;
-  clear(BOTH);
+  clear([...BOTH, ...STORES]);
   const others = saved();
   if (others.length) load(others[0].email);
 }

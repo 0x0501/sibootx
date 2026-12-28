@@ -228,7 +228,7 @@ def forget_current():
             pass
     try:
         for name in os.listdir(state.home()):
-            if name.startswith("anisette-"):
+            if name.startswith(("anisette-", "store-sign-in-")):
                 os.remove(state.path(name))
     except OSError:
         pass

@@ -40,7 +40,7 @@ class Mismatch(Patched):
         test = self
 
         class Gs:
-            def __init__(self, server, adv, claim):
+            def __init__(self, server, adv, claim, identity=None):
                 import threading
                 self.server, self.anisette_lock = server, threading.Lock()
                 self.anisette, self.info = self, anisette.claim_info(claim, adv)
@@ -108,7 +108,7 @@ class Mismatch(Patched):
     def test_apple_out_of_reach_says_why_after_two_servers(self):
         asked = []
 
-        def unreachable(server, adv, claim):
+        def unreachable(server, adv, claim, identity=None):
             asked.append(server)
             raise gsa.AppleUnreachable("gsa.apple.com: DNS lookup failed")
         self.patch(gsa, "GrandSlam", unreachable)

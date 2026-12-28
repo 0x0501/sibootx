@@ -479,15 +479,15 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '', kept
       : bundles.find(b => b.kind === bundle.FRAMEWORK && b.id === 'com.SideStore.SideStore');
     if (store) {
       const [room, hasToken] = await ipa.canLoad(`${store.dir}/${store.executable}`, courier.LOAD_PATH, courier.TOKEN_MARKER);
-      let add;
-      [add, takesToken] = ctx.courier.takes(build, hasToken);
-      if (add && room) {
+      let add = false;
+      if (room) [add, takesToken] = await ctx.courier.takes(build, hasToken);
+      if (add) {
         loads[store.dir] = courier.LOAD_PATH;
         addFiles.push([`${main.dir}/Frameworks/${courier.LIBRARY}`, courier.library()]);
         log('install: the store gets SignInCourier, to open signed in');
       } else {
-        log(`install: the store asks for the Apple ID itself (${add ? 'no room for the library'
-          : "it takes no token, and it isn't given the password"})`);
+        log(`install: the store asks for the Apple ID itself (${!room ? 'no room for the library'
+          : takesToken ? 'it has no sign-in to go on with' : "it takes the password only, and isn't given it"})`);
       }
     }
   }

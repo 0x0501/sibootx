@@ -740,6 +740,10 @@ pub mod fake_afc {
                             out.extend(reply(packet, OP_DATA, &body));
                         }
                     }
+                    OP_REMOVE => {
+                        self.files.remove(&name(&header));
+                        out.extend(reply(packet, OP_STATUS, &0u64.to_le_bytes()));
+                    }
                     OP_MKDIR => {
                         let dir = name(&header);
                         if !self.dirs.contains(&dir) {
