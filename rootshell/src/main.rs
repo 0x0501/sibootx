@@ -868,7 +868,7 @@ async fn open() -> i32 {
     say(&style(DIM, "in its Settings, or with Ctrl-C."));
     #[cfg(feature = "ish")]
     rt::spawn(say_background());
-    web::serve(app::App::new(), listener, running.key).await;
+    let _ = web::serve(app::App::new(), listener, running.key).await;
     0
 }
 

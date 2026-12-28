@@ -14,8 +14,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const WINDOW: Duration = Duration::from_secs(60);
-/// The most in `WINDOW`; iOS's own is 48 s.
-const MOST: Duration = Duration::from_secs(40);
+/// The most in `WINDOW`; iOS's own is said to be 48 s. Signing iLoader X
+/// for the first time takes an iPhone about as much as this: 40, in 1.13.0,
+/// made it wait 20 seconds and more for the last few.
+const MOST: Duration = Duration::from_secs(45);
 const REST: Duration = Duration::from_millis(100);
 
 /// Microseconds of CPU, every thread's that has said so (`note`).

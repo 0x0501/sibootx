@@ -189,7 +189,7 @@ async fn hold(app: &App) {
     let served = match net::TcpListener::bind(running.port) {
         Ok(listener) => {
             running.save();
-            Some(rt::spawn(web::serve(app.clone(), listener, running.key.clone())))
+            Some(web::serve(app.clone(), listener, running.key.clone()))
         }
         Err(e) => {
             logf!("siboot X can't answer on port {}: {e}", running.port);
@@ -424,7 +424,7 @@ mod tests {
     fn serve() -> (App, Running, rt::JoinHandle<()>) {
         let (app, running) = (App::new(), Running::next());
         let listener = net::TcpListener::bind(running.port).unwrap();
-        let task = rt::spawn(web::serve(app.clone(), listener, running.key.clone()));
+        let task = web::serve(app.clone(), listener, running.key.clone());
         (app, running, task)
     }
 

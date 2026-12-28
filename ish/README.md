@@ -43,6 +43,17 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.13.1
+
+From a log of 1.13.0 on an iPhone with iOS 27: iLoader X went over at 3.9 MB/s (0.5 before) and iOS didn't stop iSH, yet
+the page said "siboot X isn't answering" until Try again.
+
+- **The page is answered while an app is being signed.** siboot X took the page's requests only once the signing was
+  done, half a minute later, and after 20 seconds the page takes no answer for a stop. That was so before 1.13.0 too. In
+  iSH's own code, on a computer: no answer in more than a minute before, one in 0.2 seconds now, 1.6 at most.
+- **Pauses later.** siboot X rests after 45 seconds of the processor in a minute, not 40: in that log it waited more than
+  20 seconds with only a few seconds of work left.
+
 ## What's new in 1.13.0
 
 **Much less work for the iPhone.** iSH emulates its processor, and what siboot X calculates (hashes, encryption,
@@ -1056,9 +1067,12 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
-- **siboot X 1.13.0 for iSH** (28 December 2026): on Linux, every test. In iSH's own code, for x86 and for ARM64 as on an
+- **siboot X 1.13.1 for iSH** (28 December 2026): on Linux, every test, and the page asked every 0.6 seconds while iSH's
+  own code signs iLoader X. **Not yet run on an iPhone.**
+- **siboot X 1.13.0 for iSH** (28 December 2026): on an iPhone with iOS 27, iLoader X signed in 33 seconds (pauses
+  included), sent at 3.9 MB/s and installed; the page lost siboot X meanwhile. Before that, on Linux, every test. In iSH's own code, for x86 and for ARM64 as on an
   iPhone, the tests of the new calculations, and signing an app. iLoader X signed by 1.13.0 differs from the same signed
-  by 1.12.1 only in the signatures. **Not yet run on an iPhone.**
+  by 1.12.1 only in the signatures.
 - **siboot X 1.12.1 for iSH** (28 December 2026): on an iPhone, over Direct Connection: iLoader X signed in 33 seconds
   and sent at 0.5 MB/s. iOS stopped iSH for 117 seconds meanwhile, and the upload went on from where it was.
 - **siboot X 1.12.0 for iSH** (28 December 2026): on an iPhone with iOS 27, iLoader X installed over Direct Connection:

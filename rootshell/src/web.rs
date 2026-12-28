@@ -182,7 +182,16 @@ fn used() {
 
 /// Serves the page on `listener` under `key`, each connection in a task of
 /// its own, until siboot X quits.
-pub async fn serve(app: App, listener: TcpListener, key: String) {
+///
+/// In a task itself, never awaited where it's called: while a task works
+/// something out, `rt::check_in` lets the other tasks go on, but not the
+/// future `block_on` was given. Up to 1.13.0 that was this one, and the page
+/// got no answer for as long as an app was being signed.
+pub fn serve(app: App, listener: TcpListener, key: String) -> rt::JoinHandle<()> {
+    rt::spawn(accept(app, listener, key))
+}
+
+async fn accept(app: App, listener: TcpListener, key: String) {
     *SERVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Served { port: listener.port(), key });
     used();
     let idle = app.clone();
@@ -986,6 +995,38 @@ mod tests {
     use super::*;
     use base64::Engine;
 
+    /// The page is answered while a task works something out, as signing does.
+    #[test]
+    #[cfg_attr(not(feature = "ish"), ignore = "rootshell's sockets wait for each other on this one thread")]
+    fn answers_while_a_task_is_busy() {
+        use std::io::{Read, Write};
+        let _home = crate::state::test_home();
+        rt::block_on(async {
+            let listener = TcpListener::bind(crate::free_port(None)).unwrap();
+            let port = listener.port();
+            let _server = serve(App::new(), listener, "k".into());
+            let page = std::thread::spawn(move || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                write!(s, "GET /k/api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+                let mut said = String::new();
+                let _ = s.read_to_string(&mut said);
+                said.starts_with("HTTP/1.1 200")
+            });
+            // As `main` waits: the work is a task's, the future here only waits for it.
+            let answered = rt::spawn(async move {
+                rt::block_in_place(|| {
+                    let started = Instant::now();
+                    while !page.is_finished() && started.elapsed() < Duration::from_secs(12) {
+                        rt::check_in();
+                    }
+                    page.join().unwrap()
+                })
+            }).await.unwrap();
+            assert!(answered, "no answer until the work was done");
+        });
+    }
+
     /// The page's own requests, over its real address.
     #[test]
     #[cfg_attr(not(feature = "ish"), ignore = "rootshell's sockets wait for each other on this one thread")]
@@ -996,7 +1037,7 @@ mod tests {
             let listener = TcpListener::bind(crate::free_port(None)).unwrap();
             let url = format!("http://127.0.0.1:{}/k", listener.port());
             let app = App::new();
-            let server = rt::spawn(serve(app.clone(), listener, "k".into()));
+            let server = serve(app.clone(), listener, "k".into());
             let client = crate::http::Client::builder().timeout(Duration::from_secs(20)).fresh_connections().build();
             let act = |r: Value| {
                 let ask = client.post(format!("{url}/api/action")).json(&r);
