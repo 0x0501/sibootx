@@ -282,6 +282,20 @@ uses, and LiveContainer2/3 copies from it).
   is never sent back to the page, and the log never holds an email, a password,
   a code or the page's key.
 
+## What's new in 2.12.3
+
+**Installs over Direct Connection on iOS 28, once more.** 2.12.2 noticed the silent tunnel and went on over a new one, but
+the first still stopped after 2 to 5 MB and the second was very slow. Both times it stopped with the same bytes missing,
+at the end of a megabyte: what counts is how siboot X packs the data, not how much it sends.
+
+- **One packet in each TLS record,** as idevice (iLoader X, SideInstaller) sends them. siboot X joined up to 256 KB of
+  packets, and TLS cut them every 16 KB, in the middle of a packet.
+- **A lost packet goes again after 0.2 seconds,** not 0.4.
+- **The log shows how an upload goes** every 10 seconds, and, when the tunnel stops, which side did: the bytes iOS hasn't
+  taken, and those siboot X hasn't read.
+
+It's a strong lead, not a proof. The iSH version (1.11.3) and the Node.js Lab version (2.12.3) have it too.
+
 ## What's new in 2.12.2
 
 **Installs over Direct Connection that stopped, again.** 2.12.1 didn't cure them, and its log showed why: on iOS 28 the
@@ -298,7 +312,7 @@ whatever is sent again. siboot X's own TCP isn't it: against a kernel's TCP, thr
 
 Why iOS 28 does it isn't known, so whether 64 KB is little enough is for an iPhone to say. The
 [iSH version](../ish/README.md#whats-new-in-1112) (1.11.2) and the
-[Node.js Lab version](../nodelab/README.md#installs-that-stood-still-2122-nodelab1) (2.12.2) have the same.
+[Node.js Lab version](../nodelab/README.md#installs-that-stood-still-2123-nodelab1) (2.12.2) have the same.
 
 ## What's new in 2.12.1
 
@@ -1112,8 +1126,10 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
 
 ## What's been tested
 
-- **siboot X 2.12.2** (28 December 2026): on Linux, every test. 60 MB through the real TLS stream and threads to a
-  kernel's TCP; stand-ins that drop packets, shut their window, or fall silent for good. **Not yet run on an iPhone.**
+- **siboot X 2.12.3** (28 December 2026): on Linux, every test, and 60 MB through the real TLS stream and threads to a
+  kernel's TCP. **Not yet run on an iPhone.**
+- **siboot X 2.12.2** (28 December 2026): on an iPhone with iOS 28 the upload stopped after 2 to 5 MB and went on over a
+  new tunnel, too slowly to be waited for.
 - **siboot X 2.12.1** (28 December 2026): on an iPhone with iOS 28 installs over Direct Connection still stopped.
 - **siboot X 2.12.0** (27 December 2026): on Linux, every test, and the new pages in Chromium with a stand-in for the
   iPhone and for the map's servers, which couldn't be reached from there. The new sign-in up to the password, against

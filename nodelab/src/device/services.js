@@ -288,8 +288,13 @@ async function upload(session, ipa, remote, progress) {
     there = await afc.size(remote);
     if (there > size) there = 0;
     if (there) log(`install: ${Math.floor(there / 1e6)} of ${Math.floor(size / 1e6)} MB on the iPhone already: going on from there`);
-    let last = -1;
+    let last = -1, told = started;
     await afc.writeFile(remote, ipa, size, (done, total) => {
+      if (Date.now() - told >= 10000) {
+        told = Date.now();
+        log(`install: ${Math.floor(done / 1e6)} of ${Math.floor(total / 1e6)} MB there after ${Math.round((told - started) / 1000)} s, `
+          + `${afc.s.conn.resent} segments sent again`);
+      }
       const pct = Math.floor(done * 100 / Math.max(total, 1));
       if (pct !== last) { last = pct; progress('Sending', pct); }
     }, there);

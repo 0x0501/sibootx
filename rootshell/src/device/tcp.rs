@@ -38,7 +38,8 @@ static PACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::ne
 const SILENCE: Duration = Duration::from_secs(10);
 /// Before the SYN-ACK names one: the IPv6 minimum MTU minus headers.
 const DEFAULT_MSS: usize = 1220;
-const FIRST_RTO: Duration = Duration::from_millis(400);
+/// The iPhone is this one, or on the same Wi-Fi.
+const FIRST_RTO: Duration = Duration::from_millis(200);
 const TICK: Duration = Duration::from_millis(50);
 
 fn lt(a: u32, b: u32) -> bool {

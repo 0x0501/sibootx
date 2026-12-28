@@ -30,6 +30,7 @@ import queue
 import selectors
 import socket
 import struct
+import sys
 import threading
 import time
 import uuid
@@ -947,6 +948,10 @@ def _connects(ports, window, rate, wait, silent, answered, done, host=None):
         sel.close()
 
 
+# sys/socket.h on Darwin: the bytes to read, and those the other end hasn't taken yet.
+SO_NREAD, SO_NWRITE = 0x1020, 0x1024
+
+
 class Tunnel:
     """The CDTunnel to the device and our TCP stack on it, by one of two
     routes. `where` the RemotePairing service's (host, port), as `endpoint`
@@ -1080,6 +1085,7 @@ class Tunnel:
         self.rsd_port = rsd_port
         self.outgoing = queue.Queue()
         self.stack = Stack(client, server, int(mtu), self.outgoing.put)
+        self.came = time.monotonic()
         self.writing = 0            # since when a write to the tunnel waits; 0: none does
         self.stack.sending = self._sending
         self.closed = False
@@ -1087,8 +1093,17 @@ class Tunnel:
         threading.Thread(target=self._write, args=(writer,), daemon=True, name="tunnel-out").start()
 
     def _sending(self):
-        since = self.writing
-        return ", a write to it waits since %d s" % (time.monotonic() - since) if since else ", everything was sent"
+        """Which side of the tunnel stopped, for the log: what waits in its socket, on Darwin."""
+        since, now = self.writing, time.monotonic()
+        out = ", a write to it waits since %d s" % (now - since) if since else ", everything was sent"
+        out += ", its last bytes %d s ago" % (now - self.came)
+        if sys.platform in ("darwin", "ios"):
+            try:
+                unread, unsent = (self.sock.getsockopt(socket.SOL_SOCKET, o) for o in (SO_NREAD, SO_NWRITE))
+                out += "; iOS hasn't taken %d bytes, siboot X hasn't read %d" % (unsent, unread)
+            except (OSError, AttributeError):
+                pass
+        return out
 
     def _read(self, reader, rest):
         assembler = Reassembler()
@@ -1103,29 +1118,20 @@ class Tunnel:
                 self.stack.link_down("the tunnel closed: %s" % e)
                 self.outgoing.put(None)
                 return
+            self.came = time.monotonic()
             for p in assembler.push(data):
                 self.stack.deliver(p)
 
     def _write(self, writer):
+        """One packet a write, so one a TLS record, as idevice and iOS's own tools send them. Joined, packets were cut
+        where a record ended, and iOS 28's tunnel stopped for good at the end of a megabyte."""
         while True:
-            first = self.outgoing.get()
-            if first is None:
+            packet = self.outgoing.get()
+            if packet is None:
                 return
-            batch = [first]
-            size = len(first)
-            while size < 256 * 1024:
-                try:
-                    p = self.outgoing.get_nowait()
-                except queue.Empty:
-                    break
-                if p is None:
-                    self.outgoing.put(None)
-                    break
-                batch.append(p)
-                size += len(p)
             self.writing = time.monotonic()
             try:
-                writer.write(b"".join(batch))
+                writer.write(packet)
             except Exception as e:      # or everything after it would wait for good
                 if not self.closed:
                     log("device: the tunnel stopped sending: %s" % (e if isinstance(e, tls_psk.TlsError) else repr(e)))

@@ -1,4 +1,4 @@
-// siboot X 2.12.2-nodelab.1 for Node.js Lab
+// siboot X 2.12.3-nodelab.1 for Node.js Lab
 // One file, built by nodelab/build.js from iamgasgass/sibootX (main): edit the sources, not this.
 // Run it in Node.js Lab (or through app.js, which keeps it up to date). MIT licensed.
 'use strict';
@@ -10846,8 +10846,13 @@ async function upload(session, ipa, remote, progress) {
     there = await afc.size(remote);
     if (there > size) there = 0;
     if (there) log(`install: ${Math.floor(there / 1e6)} of ${Math.floor(size / 1e6)} MB on the iPhone already: going on from there`);
-    let last = -1;
+    let last = -1, told = started;
     await afc.writeFile(remote, ipa, size, (done, total) => {
+      if (Date.now() - told >= 10000) {
+        told = Date.now();
+        log(`install: ${Math.floor(done / 1e6)} of ${Math.floor(total / 1e6)} MB there after ${Math.round((told - started) / 1000)} s, `
+          + `${afc.s.conn.resent} segments sent again`);
+      }
       const pct = Math.floor(done * 100 / Math.max(total, 1));
       if (pct !== last) { last = pct; progress('Sending', pct); }
     }, there);
@@ -11979,8 +11984,8 @@ class Tunnel {
     log('device: tunnel ' + mdns.ipv6Text(client) + ' -> ' + mdns.ipv6Text(server) + ', RSD port ' + rsdPort + ', MTU ' + mtu);
     t.rsdPort = rsdPort;
     t.closed = false;
-    // Packets go out in batches: what the stack sends while one write is on
-    // its way goes with the next (up to 256 KiB), as the a-Shell build's writer thread does.
+    // One packet a write, so one a TLS record, as idevice and iOS's own tools send them. Joined, packets were cut
+    // where a record ended, and iOS 28's tunnel stopped for good at the end of a megabyte.
     t.outgoing = [];
     t.writing = false;
     t.writer = writer;
@@ -12000,10 +12005,7 @@ class Tunnel {
     this.writing = true;
     try {
       while (this.outgoing.length && !this.closed) {
-        const batch = [];
-        let size = 0;
-        while (this.outgoing.length && size < 256 * 1024) { const p = this.outgoing.shift(); batch.push(p); size += p.length; }
-        await this.writer.write(Buffer.concat(batch));
+        await this.writer.write(this.outgoing.shift());
       }
     } catch (e) {
       this.outgoing = [];
@@ -12123,6 +12125,7 @@ const SEND_BUFFER = 1 << 20;
 // [bytes in flight at most, whatever the peer's window says; bytes a packet at most]: the first until a tunnel falls
 // silent, then the next, for as long as siboot X runs.
 const PACES = [[64 << 10, 8192], [32 << 10, 1280], [16 << 10, 1280]];
+const FIRST_RTO = 0.2;      // seconds: the iPhone is this one, or on the same Wi-Fi
 const pacing = { step: 0, silence: 10 };    // seconds
 const DEFAULT_MSS = 1220;
 const TICK = 50;
@@ -12216,7 +12219,7 @@ class Conn {
     this.out = new SendBuf();
     this.ooo = new Map();
     const t = now();
-    this.rto = 0.4; this.retransmitAt = t + 1; this.synDeadline = t + 10;
+    this.rto = FIRST_RTO; this.retransmitAt = t + 1; this.synDeadline = t + 10;
     this.finSent = false; this.finReceived = false;
     this.closing = null;
     this.incoming = []; this.incomingLen = 0;
@@ -12381,7 +12384,7 @@ class Stack {
    *  one that's missing. */
   acknowledged(c, acked, plain) {
     if (acked) {
-      c.dupAcks = 0; c.rto = 0.4;
+      c.dupAcks = 0; c.rto = FIRST_RTO;
       c.retransmitAt = now() + c.rto;
       if (c.recover === null) {
         c.pace = Math.min(c.pace + (c.pace < c.enough ? acked : Math.max(Math.floor(c.mss * acked / c.pace), 1)), this.window);
@@ -15263,7 +15266,7 @@ MODULES["src/index.js"] = function (module, exports, require, __filename, __dirn
 // module for module, with nothing from npm.
 
 module.exports = {
-  VERSION: '2.12.2-nodelab.1',
+  VERSION: '2.12.3-nodelab.1',
   // Where siboot X is published: the bootstrap and Check for updates read
   // nodelab/bin/sibootx.js and nodelab/bin/latest.json from this branch.
   REPOSITORY: 'iamgasgass/sibootX',

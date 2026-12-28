@@ -29,6 +29,7 @@ const SEND_BUFFER = 1 << 20;
 // [bytes in flight at most, whatever the peer's window says; bytes a packet at most]: the first until a tunnel falls
 // silent, then the next, for as long as siboot X runs.
 const PACES = [[64 << 10, 8192], [32 << 10, 1280], [16 << 10, 1280]];
+const FIRST_RTO = 0.2;      // seconds: the iPhone is this one, or on the same Wi-Fi
 const pacing = { step: 0, silence: 10 };    // seconds
 const DEFAULT_MSS = 1220;
 const TICK = 50;
@@ -122,7 +123,7 @@ class Conn {
     this.out = new SendBuf();
     this.ooo = new Map();
     const t = now();
-    this.rto = 0.4; this.retransmitAt = t + 1; this.synDeadline = t + 10;
+    this.rto = FIRST_RTO; this.retransmitAt = t + 1; this.synDeadline = t + 10;
     this.finSent = false; this.finReceived = false;
     this.closing = null;
     this.incoming = []; this.incomingLen = 0;
@@ -287,7 +288,7 @@ class Stack {
    *  one that's missing. */
   acknowledged(c, acked, plain) {
     if (acked) {
-      c.dupAcks = 0; c.rto = 0.4;
+      c.dupAcks = 0; c.rto = FIRST_RTO;
       c.retransmitAt = now() + c.rto;
       if (c.recover === null) {
         c.pace = Math.min(c.pace + (c.pace < c.enough ? acked : Math.max(Math.floor(c.mss * acked / c.pace), 1)), this.window);

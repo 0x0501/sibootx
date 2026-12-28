@@ -43,6 +43,11 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.11.3
+
+As siboot X 2.12.3 for a-Shell ([why](../ashell/README.md#whats-new-in-2123)): over Direct Connection each packet goes in
+a TLS record of its own, as idevice sends them, and the log shows how an upload goes.
+
 ## What's new in 1.11.2
 
 As siboot X 2.12.2 for a-Shell ([why and how](../ashell/README.md#whats-new-in-2122)): an upload over Direct Connection
@@ -977,7 +982,7 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
-- **siboot X 1.11.2 for iSH** (28 December 2026): on Linux, every test, with stand-ins for an iPhone that drops what
+- **siboot X 1.11.3 for iSH** (28 December 2026): on Linux, every test, with stand-ins for an iPhone that drops what
   doesn't fit and for a tunnel that falls silent. **Not yet run on an iPhone.**
 - **siboot X 1.11.0 for iSH** (28 December 2026): on Linux, every test, and the new pages in Chromium, served by the i586
   binary. The map's servers couldn't be reached from there: the tests stand in for them. **Not yet run on an iPhone.**

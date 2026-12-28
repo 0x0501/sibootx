@@ -33,6 +33,7 @@ SEND_BUFFER = 1 << 20
 # (bytes in flight at most, whatever the peer's window says; bytes a packet at most): the first until a tunnel
 # falls silent, then the next.
 PACES = ((64 << 10, 8192), (32 << 10, 1280), (16 << 10, 1280))
+FIRST_RTO = 0.2             # seconds: the iPhone is this one, or on the same Wi-Fi
 SILENCE = 10                # seconds
 FELL_SILENT = "the tunnel fell silent"
 DEFAULT_MSS = 1220          # before the SYN-ACK names one: IPv6's minimum MTU minus headers
@@ -129,7 +130,7 @@ class _Conn:
         self.out = _SendBuf()
         self.ooo = {}
         now = time.monotonic()
-        self.rto, self.retransmit_at, self.syn_deadline = 0.4, now + 1, now + 10
+        self.rto, self.retransmit_at, self.syn_deadline = FIRST_RTO, now + 1, now + 10
         self.fin_sent = self.fin_received = False
         self.closing = None
         self.incoming = bytearray()
@@ -278,7 +279,7 @@ class Stack:
         """Paces what follows, once `acked` more bytes arrived; none, in a `plain` acknowledgment: a segment came
         after one that's missing."""
         if acked:
-            c.repeats, c.rto = 0, 0.4
+            c.repeats, c.rto = 0, FIRST_RTO
             c.retransmit_at = time.monotonic() + c.rto
             if c.recover is None:
                 c.pace += acked if c.pace < c.enough else max(c.mss * acked // c.pace, 1)

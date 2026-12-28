@@ -1,6 +1,6 @@
 # siboot X for Node.js Lab
 
-siboot X 2.12.2 (`2.12.2-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
+siboot X 2.12.3 (`2.12.3-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
 free on the App Store: siboot X for a-Shell ([`../ashell`](../ashell#readme)) written again in
 JavaScript for Node.js Lab's Node 18, module for module, with the same page (iLoader X's tabs) in
 Node.js Lab's browser. Nothing from npm: one file, `sibootx.js`, and Node's own modules.
@@ -142,11 +142,12 @@ As in a-Shell: siboot X's page is served on the iPhone's loopback (127.0.0.1) un
 only with the way to the page, and only for 10 minutes after siboot X starts (or `app.js` is run
 again) and until the page is opened. Port 80 answers only with the way to siboot X's port.
 
-## Installs that stood still (2.12.2-nodelab.1)
+## Installs that stood still (2.12.3-nodelab.1)
 
-As siboot X 2.12.2 for a-Shell ([why and how](../ashell/README.md#whats-new-in-2122)): an upload over Direct Connection
-has at most 64 KB on its way, a tunnel that falls silent is given up after 10 seconds, and the upload goes on over a new
-one from what the iPhone has, more carefully each time. Not yet run on an iPhone.
+As siboot X 2.12.3 for a-Shell ([why and how](../ashell/README.md#whats-new-in-2123)): an upload over Direct Connection
+sends one packet in each TLS record and has at most 64 KB on its way. A tunnel that falls silent is given up after 10
+seconds, and the upload goes on over a new one from what the iPhone has, more carefully each time. Not yet
+run on an iPhone.
 
 ## Customize, Location, several Apple IDs, crash logs (2.12.0-nodelab.1)
 

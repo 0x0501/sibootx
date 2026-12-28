@@ -409,7 +409,13 @@ pub async fn upload(session: &Session, ipa: &std::path::Path, remote: &str, prog
     } else {
         WRITE_TRUNCATE
     };
+    let mut told = started;
     afc.write_from(remote, mode, &mut file, there, size, &mut |done, total| {
+        if told.elapsed().as_secs() >= 10 {
+            told = std::time::Instant::now();
+            crate::logf!("install: {} of {} MB there after {} s", done / 1_000_000, total / 1_000_000,
+                         started.elapsed().as_secs());
+        }
         progress("Sending", (done * 100 / total.max(1)) as u32);
     }).await.map_err(fault)?;
     let secs = started.elapsed().as_secs_f64();

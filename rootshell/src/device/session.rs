@@ -1083,15 +1083,10 @@ impl Tunnel {
             }
         });
         rt::spawn(async move {
-            while let Some(first) = outgoing.recv().await {
-                let mut batch = first;
-                while batch.len() < 256 * 1024 {
-                    match outgoing.try_recv() {
-                        Ok(p) => batch.extend_from_slice(&p),
-                        Err(_) => break,
-                    }
-                }
-                if let Err(e) = writer.write(&batch).await {
+            // One packet a write, so one a TLS record, as idevice and iOS's own tools send them. Joined, packets were
+            // cut where a record ended, and iOS 28's tunnel stopped for good at the end of a megabyte.
+            while let Some(packet) = outgoing.recv().await {
+                if let Err(e) = writer.write(&packet).await {
                     logf!("device: the tunnel stopped sending: {e}");
                     sending.link_down(format!("the tunnel closed: {e}"));
                     return;

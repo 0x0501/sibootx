@@ -171,6 +171,28 @@ class SmallQueue:
                 seq += 2
 
 
+class OnePacketAWrite(unittest.TestCase):
+    def test_packets_are_never_joined(self):
+        """As idevice sends them: joined, iOS 28's tunnel stopped at the end of a megabyte."""
+        from sibootx.device import session
+        t = session.Tunnel.__new__(session.Tunnel)
+        t.outgoing, t.closed, wrote = queue.Queue(), False, []
+        packets = [bytes([i]) * n for i, n in enumerate((60, 8192, 8192, 7788, 100))]
+        for p in packets + [None]:
+            t.outgoing.put(p)
+        t._write(mock.Mock(write=wrote.append))
+        self.assertEqual(wrote, packets)
+
+    def test_the_log_says_which_side_stopped(self):
+        from sibootx.device import session
+        t = session.Tunnel.__new__(session.Tunnel)
+        t.writing, t.came = 0, time.monotonic() - 12
+        t.sock = mock.Mock(getsockopt=lambda level, option: {0x1020: 7, 0x1024: 32364}[option])
+        with mock.patch.object(session.sys, "platform", "ios"):
+            self.assertEqual(t._sending(), ", everything was sent, its last bytes 12 s ago; iOS hasn't taken 32364 bytes, "
+                                           "siboot X hasn't read 7")
+
+
 class Losses(unittest.TestCase):
     """An upload to an iPhone that drops what doesn't fit: iOS 28 dropped half of each megabyte, and each lost segment
     took 0.4 s to go again, so a write wasn't answered in the minute it has."""

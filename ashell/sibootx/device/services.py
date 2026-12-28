@@ -147,6 +147,10 @@ class Afc:
     def close(self):
         self.s.close()
 
+    def resent(self):
+        """How many segments had to go again."""
+        return self.s.conn.resent
+
     def _op(self, op, header_payload, data=b""):
         this = 40 + len(header_payload)
         self.s.conn.write_all(AFC_MAGIC + struct.pack("<QQQQ", this + len(data), this, self.packet, op)
@@ -317,7 +321,16 @@ def _upload(session, ipa, remote, progress):
         if there:
             log("install: %d of %d MB on the iPhone already: going on from there" % (there // 1000000, size // 1000000))
         with open(ipa, "rb") as f:
-            afc.write_file(remote, f, size, lambda done, total: progress("Sending", done * 100 // max(total, 1)), there)
+            told = [started]
+
+            def went(done, total):
+                now = time.monotonic()
+                if now - told[0] >= 10:
+                    told[0] = now
+                    log("install: %d of %d MB there after %d s, %d segments sent again" % (
+                        done // 1000000, total // 1000000, now - started, afc.resent()))
+                progress("Sending", done * 100 // max(total, 1))
+            afc.write_file(remote, f, size, went, there)
     finally:
         afc.close()
     secs = max(time.monotonic() - started, 0.001)
