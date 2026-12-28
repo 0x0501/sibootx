@@ -377,6 +377,21 @@ describe('the page and what it signs', () => {
     assert.ok(done.includes('name written over 3 translations'), done.join('; '));
   });
 
+  test('a minimum iOS is typed', { skip: !ident }, async () => {
+    // Any version, a decimal keypad's comma too; the extensions' lowered where theirs is higher; nothing that isn't a version.
+    const more = (id, least) => plist.dumps({ CFBundleIdentifier: id, CFBundleExecutable: 'X', MinimumOSVersion: least });
+    const p = await custom(appFiles({ more: [[APP + 'PlugIns/H.appex/Info.plist', more('com.a.h', '18.2'), 0o644], [APP + 'PlugIns/H.appex/X', binary(), 0o755],
+      [APP + 'PlugIns/L.appex/Info.plist', more('com.a.l', '15.0'), 0o644], [APP + 'PlugIns/L.appex/X', binary(), 0o755]] }));
+    await act('customize_set', { choices: { minimum_os: '16,4' } });
+    const { done, files } = await signed(p);
+    same(['Info.plist', 'PlugIns/H.appex/Info.plist', 'PlugIns/L.appex/Info.plist'].map(f => plist.loads(files[APP + f]).MinimumOSVersion), ['16.4', '16.4', '15.0']);
+    assert.ok(done.includes('minimum iOS → 16.4 (and 1 extension)'), done.join('; '));
+    const r = await act('customize_set', { choices: { minimum_os: 'v17' } });
+    assert.ok(!r.ok && r.message.includes('looks like'), r.message);
+    await act('customize_set', { choices: { minimum_os: '' } });
+    same(kept().choices().minimum_os, '');
+  });
+
   test('an app with nothing changed is signed as it is', { skip: !ident }, async () => {
     const p = await custom(appFiles({ info: { UISupportedDevices: ['iPhone1,1'] } }));
     await act('customize_set', { choices: { name: 'Ay', rename_translations: false } });

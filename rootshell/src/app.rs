@@ -495,6 +495,12 @@ impl App {
         let tracks: serde_json::Map<String, Json> = installed.iter()
             .map(|e| (e.bundle_id.clone(), json!(tracks(&i.catalog, e)))).collect();
         let customized = self.customizer.changed(i.custom.as_ref());
+        // `own_icon`: the picture is Customize's, asked for by the app (api/icon?app=).
+        let installed: Vec<Json> = installed.iter().map(|e| {
+            let mut j = json!(e);
+            j["own_icon"] = json!(customize::of_installed(&e.bundle_id).has_icon());
+            j
+        }).collect();
         let mut out = json!({
             "version": env!("CARGO_PKG_VERSION"),
             "boot": boot_id(),
@@ -3055,27 +3061,22 @@ impl App {
     // --- Install options and an app's own (BariStore's) ---
 
     /// The Install tab's Install options for the next install: remove
-    /// extensions, Increased Memory Limit, an icon of the user's, an App ID
-    /// typed or reused, a LiveContainer copy.
+    /// extensions, Increased Memory Limit, every device, an App ID to reuse,
+    /// a LiveContainer copy. An icon, a name, a minimum iOS and Documents in
+    /// Files are Customize's.
     pub fn set_install_options(&self, patch: &Json) -> Result<(), String> {
         let Some(patch) = patch.as_object() else { return Ok(()) };
         let mut i = lock(&self.inner);
         let mut o = i.options.as_object().cloned().unwrap_or_default();
-        for k in ["remove_extensions", "increased_memory", "main_profile", "any_device", "file_sharing"] {
+        for k in ["remove_extensions", "increased_memory", "main_profile", "any_device"] {
             if let Some(v) = patch.get(k).filter(|v| v.is_boolean()) {
                 o.insert(k.into(), v.clone());
             }
         }
-        for k in ["icon", "app_id", "copy"] {
+        for k in ["app_id", "copy"] {
             if let Some(v) = patch.get(k).filter(|v| v.is_string()) {
                 o.insert(k.into(), v.clone());
             }
-        }
-        if let Some(name) = patch.get("name").and_then(Json::as_str) {
-            o.insert("name".into(), Json::String(crate::sign::bundle::valid_name(name)?));
-        }
-        if let Some(min_ios) = patch.get("min_ios").and_then(Json::as_str) {
-            o.insert("min_ios".into(), Json::String(crate::sign::bundle::valid_min_ios(min_ios)?));
         }
         if let Some(id) = o.get("app_id").and_then(Json::as_str).filter(|id| !id.is_empty()) {
             if !i.account.team.is_empty() {
@@ -3095,6 +3096,10 @@ impl App {
         if let Some(icon) = icon {
             if !icon.is_empty() && install::custom_icon(&icon).is_none() {
                 return Err("The icon you chose is gone: choose it again.".into());
+            }
+            let its = customize::of_installed(bundle_id);
+            if icon.is_empty() && its.has_icon() {
+                its.set_icon(&HashMap::new())?;        // the one picked in Customize
             }
             e.options.icon = icon;
         }

@@ -456,6 +456,24 @@ class Signed(Case):
         thin = codesign.Thin(files[APP + "A"], len(files[APP + "A"]))
         self.assertEqual(sum(thin.signature[1:]), len(files[APP + "A"]))
 
+    def test_a_minimum_ios_is_typed(self):
+        """Any version, a decimal keypad's comma too; the extensions' lowered
+        where theirs is higher; and nothing that isn't a version."""
+        more = lambda id, least: plistlib.dumps({"CFBundleIdentifier": id, "CFBundleExecutable": "X", "MinimumOSVersion": least})
+        path = self.custom(app_files(more=[
+            (APP + "PlugIns/H.appex/Info.plist", more("com.a.h", "18.2"), 0o644), (APP + "PlugIns/H.appex/X", binary(), 0o755),
+            (APP + "PlugIns/L.appex/Info.plist", more("com.a.l", "15.0"), 0o644), (APP + "PlugIns/L.appex/X", binary(), 0o755)]))
+        self.act("customize_set", choices={"minimum_os": "16,4"})
+        done, _, _, files = self.sign(path, self.editor.kept("custom"))
+        least = lambda p: plistlib.loads(files[APP + p])["MinimumOSVersion"]
+        self.assertEqual([least("Info.plist"), least("PlugIns/H.appex/Info.plist"), least("PlugIns/L.appex/Info.plist")],
+                         ["16.4", "16.4", "15.0"])
+        self.assertIn("minimum iOS → 16.4 (and 1 extension)", done)
+        with self.assertRaisesRegex(customize.CustomizeError, "looks like"):
+            self.editor.set("custom", {"minimum_os": "v17"})
+        self.act("customize_set", choices={"minimum_os": ""})
+        self.assertEqual(self.editor.kept("custom").choices()["minimum_os"], "")
+
     def test_an_app_with_nothing_changed_is_signed_as_it_is(self):
         path = self.custom(app_files(info={"UISupportedDevices": ["iPhone1,1"]}))
         self.act("customize_set", choices={"name": "Ay", "rename_translations": False})

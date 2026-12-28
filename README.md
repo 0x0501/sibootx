@@ -7,7 +7,7 @@
 **iLoader X from a terminal. Sideload straight from your iPhone. No PC, no certificate.**
 
 [![Install](https://img.shields.io/badge/Install-siboot%20X-AC1A32?style=for-the-badge)](#how-to-use-it)
-[![Version](https://img.shields.io/badge/a--Shell-2.12.3-AC1A32?style=for-the-badge)](ashell#whats-been-tested)
+[![Version](https://img.shields.io/badge/a--Shell-2.12.4-AC1A32?style=for-the-badge)](ashell#whats-been-tested)
 [![Platform](https://img.shields.io/badge/platform-iOS%2027%2B-lightgrey?style=for-the-badge&logo=apple)](#requirements)
 [![Runs in](https://img.shields.io/badge/runs%20in-a--Shell-orange?style=for-the-badge)](https://apps.apple.com/app/id1473805438)
 [![Runs in](https://img.shields.io/badge/runs%20in-iSH-orange?style=for-the-badge)](https://apps.apple.com/app/id1436902243)
@@ -166,8 +166,8 @@ keeps Node.js Lab running meanwhile. Later, run `app.js` again; About › **Chec
 newest build. It's the a-Shell version written again in JavaScript, with the same page and tools.
 Details: [nodelab/README.md](nodelab#readme).
 
-The iSH version (1.11.3), the a-Shell version (2.12.3) and the Node.js Lab version (2.12.3) all have BariStore 1.3.3's extras: themes (OLED black included), your own
-anisette servers, install options (extensions, Increased Memory Limit, your own icon, App ID,
+The iSH version (1.11.4), the a-Shell version (2.12.4) and the Node.js Lab version (2.12.4) all have BariStore 1.3.3's extras: themes (OLED black included), your own
+anisette servers, install options (extensions, Increased Memory Limit, App ID,
 LiveContainer copies), an app's own options and Sign again, updates from sources, Install to
 LiveContainer, a certificate imported from Files, enterprise certificates instead of the Apple ID,
 `sibootx refresh` for Shortcuts (not in Node.js Lab, which no Shortcut can run), storage, log checks
@@ -198,8 +198,8 @@ the others paired, each with its UDID, last address, pairing file and the apps i
 days they have left, and the one picked is what Install, My Apps and Tools work on. Another iPhone is
 paired as this one is (**Pair with siboot X** in its Settings), found on the network by the identifier
 its RemotePairing service publishes, so it's found again when its address changes, or reached at an
-address typed. They also have more install options for the app's Info.plist (a name, every device,
-Documents in Files, a minimum iOS), **Tools › Profiles** to remove the provisioning profiles that can go,
+address typed. They also have **Every device** in the install options (an app made
+for some models installs on this one too), **Tools › Profiles** to remove the provisioning profiles that can go,
 **Import pairing file** in Tools › Pairing and in the pairing popup (a-Shell and Node.js Lab as iSH), and
 `sibootx install IPA [--lc]` from the command line
 ([how](ashell/README.md#whats-new-in-2100)). Confirmed working on an iPhone, in a-Shell, iSH and the
@@ -246,9 +246,12 @@ stopped, more commands for Shortcuts, a **sign-in Apple takes the first time** (
 [in Node.js Lab](nodelab/README.md#customize-location-several-apple-ids-crash-logs-2120-nodelab1)). Tested on Linux; not
 run on an iPhone yet.
 
+Changed in the a-Shell version 2.12.4, the Node.js Lab version 2.12.4 and the iSH version 1.11.4: Install options no
+longer repeat what Customize has ([what moved](ashell/README.md#whats-new-in-2124)).
+
 Changed in the a-Shell version 2.12.3, the Node.js Lab version 2.12.3 and the iSH version 1.11.3: installs over Direct
 Connection that stopped with "the device did not answer in time" on iOS 28 ([why](ashell/README.md#whats-new-in-2123)).
-Not run on an iPhone yet.
+Confirmed on an iPhone with iOS 28, in a-Shell: 28 MB sent in 0.4 seconds.
 
 #### Direct Connection (no VPN)
 
@@ -434,9 +437,9 @@ and keep and run nothing that doesn't match.
 
 | Path | What's in it |
 | :-- | :-- |
-| `ish/` | siboot X 1.11.3 for iSH: the Rust source in `rootshell/` built as a 32-bit x86 Linux program (`bin/sibootx-i586`), and its `install.sh` |
-| `ashell/` | siboot X 2.12.3 for a-Shell and a-Shell mini (recommended): a Python package (`sibootx/`), built into `bin/sibootx.zip` by `build.py`, its page, tests and `install.sh` |
-| `nodelab/` | siboot X 2.12.3 for Node.js Lab: the a-Shell version written again in JavaScript (`src/`), built into one file, `bin/sibootx.js` (its SHA-256 in `bin/latest.json`), by `build.js`, its page, tests, and `bin/app.js`, the file kept in Node.js Lab that downloads and starts it |
+| `ish/` | siboot X 1.11.4 for iSH: the Rust source in `rootshell/` built as a 32-bit x86 Linux program (`bin/sibootx-i586`), and its `install.sh` |
+| `ashell/` | siboot X 2.12.4 for a-Shell and a-Shell mini (recommended): a Python package (`sibootx/`), built into `bin/sibootx.zip` by `build.py`, its page, tests and `install.sh` |
+| `nodelab/` | siboot X 2.12.4 for Node.js Lab: the a-Shell version written again in JavaScript (`src/`), built into one file, `bin/sibootx.js` (its SHA-256 in `bin/latest.json`), by `build.js`, its page, tests, and `bin/app.js`, the file kept in Node.js Lab that downloads and starts it |
 | `rootshell/` | siboot X's Rust source (the iSH build's too); for rootshell a WebAssembly program (`bin/sibootx.wasm`), discontinued there |
 | `minis/` | siboot X 0.23.0 for Open Minis (discontinued): its own Rust program on SideInstaller's vendored idevice and isideload, built for aarch64 Linux (`bin/sibootx-aarch64`), and its `install.sh` |
 

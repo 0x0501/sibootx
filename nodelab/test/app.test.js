@@ -823,8 +823,11 @@ describe('Settings', () => {
   test('install options for the next install', () => {
     const a = new App();
     a.i.account.team = 'TEAM123456';
-    a.setInstallOptions({ remove_extensions: true, app_id: 'com.me.app', copy: 'nonsense', increased_memory: 'yes' });
+    a.setInstallOptions({ remove_extensions: true, app_id: 'com.me.app', copy: 'nonsense', increased_memory: 'yes',
+      icon: 'x.png', name: 'x', min_ios: '17.0', file_sharing: true });
     const o = a.snapshot().options;
+    // An icon, a name, a minimum iOS and Documents in Files are Customize's.
+    assert.deepStrictEqual([o.icon, o.name, o.min_ios, o.file_sharing], ['', '', '', false]);
     assert.deepStrictEqual([o.remove_extensions, o.app_id, o.copy, o.increased_memory], [true, 'com.me.app', '', true]);
     assert.throws(() => a.setInstallOptions({ app_id: 'not an id' }), Failure);
   });

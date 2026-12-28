@@ -43,6 +43,11 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.11.4
+
+As siboot X 2.12.4 for a-Shell ([what moved](../ashell/README.md#whats-new-in-2124)): Install options no longer repeat what
+Customize has. The icon, the name, the identifier, the minimum iOS and the app's files in Files are only in Customize.
+
 ## What's new in 1.11.3
 
 As siboot X 2.12.3 for a-Shell ([why](../ashell/README.md#whats-new-in-2123)): over Direct Connection each packet goes in
@@ -452,7 +457,7 @@ As siboot X 2.10.0 for a-Shell ([details](../ashell/README.md#whats-new-in-2100)
   to the Wi-Fi's broadcast address and to every address of the subnet, as iSH can't join a multicast
   group; rootshell asks the mDNS group. Another iPhone's files are in `~/.sibootx/devices/<UDID>/`.
 - **Install options** for the app's Info.plist: a name, every device (UISupportedDevices left out),
-  Documents in Files, a minimum iOS.
+  Documents in Files, a minimum iOS (since 1.11.4 all but every device are in Customize).
 - **Tools › Profiles**, a new tool: the iPhone's provisioning profiles, and Remove for those that
   can go.
 - **`sibootx install IPA [--lc]`** in iSH's terminal.
@@ -801,7 +806,7 @@ Everything [siboot X for a-Shell](../ashell#readme) 2.3.0 took from BariStore 1.
   (network, tunnel, anisette, a test sign-in: one block of text to share, without passwords or keys);
   **Reset siboot X**; and an install that stopped half-way (iSH closed) is said at the next start.
 - **Install options** (Install tab) and **an app's own** (My apps): remove extensions, Increased
-  Memory Limit off, a custom App ID, your own icon, LiveContainer2 / LiveContainer3 copies; **Sign
+  Memory Limit off, an App ID to reuse, your own icon (My apps), LiveContainer2 / LiveContainer3 copies; **Sign
   again** applies a change.
 - **Updates** (My apps): apps from your sources update over themselves (App ID, data and options
   kept), one by one or **Update all**; a beta track per app when its source has one; a newer siboot X
@@ -982,6 +987,7 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
+- **siboot X 1.11.4 for iSH** (28 December 2026): on Linux, every test. **Not yet run on an iPhone.**
 - **siboot X 1.11.3 for iSH** (28 December 2026): on Linux, every test, with stand-ins for an iPhone that drops what
   doesn't fit and for a tunnel that falls silent. **Not yet run on an iPhone.**
 - **siboot X 1.11.0 for iSH** (28 December 2026): on Linux, every test, and the new pages in Chromium, served by the i586

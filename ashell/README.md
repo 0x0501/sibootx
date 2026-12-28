@@ -231,8 +231,8 @@ Everything BariStore 1.3.2 has for a store that fits siboot X's tabs:
   stay behind. siboot X's iSH, Minis and rootshell builds don't make this file
   yet.
 - **Install options** on the Install tab, for the next install: extensions,
-  Increased Memory Limit, a picture of yours as the app's icon, an App ID typed
-  or reused, a LiveContainer copy (LiveContainer2, LiveContainer3…) to keep
+  Increased Memory Limit, every device, an App ID of your team to reuse, a
+  LiveContainer copy (LiveContainer2, LiveContainer3…) to keep
   next to the first.
 - **My Apps**: per app, Increased Memory Limit and its icon, kept for every
   later signing, and **Sign again** over itself (its data stays); **Updates**
@@ -282,6 +282,22 @@ uses, and LiveContainer2/3 copies from it).
   is never sent back to the page, and the log never holds an email, a password,
   a code or the page's key.
 
+## What's new in 2.12.4
+
+**Install options no longer repeat what Customize has.** Each choice is in one place now: what's changed in the app
+itself is in **Customize**, kept for that app; how it's signed and registered is in **Install options**.
+
+- **Only in Customize:** the icon, the name, the identifier (Install options' App ID › Type one), the minimum iOS and
+  the app's files in Files.
+- **Still in Install options:** Remove extensions (all at once; Customize takes them out one by one), Use main profile,
+  Increased Memory Limit, Every device, an App ID of your team to reuse, and LiveContainer's copies.
+- **Customize does what the others did better:** any minimum iOS can be typed (16.4, not only five of them), and the
+  app's extensions are lowered with it; a picture with transparency goes on white, not black.
+- **My Apps** shows the icon picked in Customize, and **App's own icon** takes it off again.
+
+An app installed with one of the options that went keeps it: every refresh and **Sign again** still apply it. The iSH
+version (1.11.4) and the Node.js Lab version (2.12.4) have the same.
+
 ## What's new in 2.12.3
 
 **Installs over Direct Connection on iOS 28, once more.** 2.12.2 noticed the silent tunnel and went on over a new one, but
@@ -294,7 +310,7 @@ at the end of a megabyte: what counts is how siboot X packs the data, not how mu
 - **The log shows how an upload goes** every 10 seconds, and, when the tunnel stops, which side did: the bytes iOS hasn't
   taken, and those siboot X hasn't read.
 
-It's a strong lead, not a proof. The iSH version (1.11.3) and the Node.js Lab version (2.12.3) have it too.
+It was it: on an iPhone with iOS 28, 28 MB were then sent in 0.4 seconds, with nothing stopped. The iSH version (1.11.3) and the Node.js Lab version (2.12.3) have it too.
 
 ## What's new in 2.12.2
 
@@ -689,7 +705,8 @@ tab, My Apps and Tools work on, and a chip at the top of every tab says which on
   An app installed on another iPhone opens there, so **Open** is left out for it; on this one, Open,
   LiveContainer and the page's Host check are as they were.
 
-**More install options** (Install › Install options, and Settings › Install options for every install),
+**More install options** (in Install › Install options; since [2.12.4](#whats-new-in-2124) all but Every device are in
+Customize),
 applied to the app's Info.plist before it's signed, by siboot X's signing and an enterprise certificate's
 alike:
 
@@ -1126,8 +1143,10 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
 
 ## What's been tested
 
-- **siboot X 2.12.3** (28 December 2026): on Linux, every test, and 60 MB through the real TLS stream and threads to a
-  kernel's TCP. **Not yet run on an iPhone.**
+- **siboot X 2.12.4** (28 December 2026): on Linux, every test, and the two pages in Chromium. **Not yet run on an
+  iPhone.**
+- **siboot X 2.12.3** (28 December 2026): on an iPhone with iOS 28, iLoader X installed over Direct Connection: 28 MB
+  sent in 0.4 seconds.
 - **siboot X 2.12.2** (28 December 2026): on an iPhone with iOS 28 the upload stopped after 2 to 5 MB and went on over a
   new tunnel, too slowly to be waited for.
 - **siboot X 2.12.1** (28 December 2026): on an iPhone with iOS 28 installs over Direct Connection still stopped.

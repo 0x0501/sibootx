@@ -30,7 +30,7 @@ const FIELDS = { name: '', bundle_id: '', version: '', version_of: '', icon: fal
   no_url_schemes: false, rename_translations: true, liquid_glass: '', tweaks: [], into_extensions: false, entitlements: '' };
 // The ones that say how others are done, and change nothing themselves.
 const HOW = ['version_of', 'rename_translations', 'into_extensions'];
-const VALUES = { appearance: ['', 'Light', 'Dark'], liquid_glass: ['', 'off', 'on'], minimum_os: ['', '18.0', '17.0', '16.0', '15.0', '14.0'] };
+const VALUES = { appearance: ['', 'Light', 'Dark'], liquid_glass: ['', 'off', 'on'] };
 // Info.plist keys a switch turns on, and what the log calls it.
 const SWITCHES = [['files_access', ['LSSupportsOpeningDocumentsInPlace', 'UIFileSharingEnabled'], 'shown in Files'],
   ['document_browser', ['UISupportsDocumentBrowser'], 'document browser'],
@@ -62,6 +62,7 @@ function clean(raw) {
     out[k] = Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string'))] : typeof v === 'string' ? v.trim() : v;
   }
   if (out.bundle_id && !isBundleId(out.bundle_id)) out.bundle_id = '';
+  try { out.minimum_os = bundle.validMinIos(out.minimum_os); } catch (e) { out.minimum_os = ''; }
   return out;
 }
 
@@ -136,6 +137,7 @@ class Kept {
     this.change({ tweaks: this.choices().tweaks.filter(n => n !== name).concat([name]) });
   }
 
+  hasIcon() { return fs.existsSync(this.path('icon-180.png')); }
   icon(side = 180) { return this.choices().icon ? this.read(`icon-${side}.png`) : null; }
 
   /** `pictures`: a PNG by its side in pixels, one for each of ICONS; {} for the app's own again. */
@@ -282,7 +284,11 @@ async function apply(ipa, kept) {
   }
   if (c.icon) { newIcon(ipa, main.dir, info, kept); done.push('new icon'); }
   if (c.appearance) { info.UIUserInterfaceStyle = c.appearance; done.push('appearance → ' + c.appearance); }
-  if (c.minimum_os) { info.MinimumOSVersion = c.minimum_os; done.push('minimum iOS → ' + c.minimum_os); }
+  if (c.minimum_os) {
+    info.MinimumOSVersion = c.minimum_os;
+    const lowered = lowerExtensions(ipa, main, c.minimum_os);
+    done.push(`minimum iOS → ${c.minimum_os}${lowered ? ` (and ${plural('extension', lowered)})` : ''}`);
+  }
   for (const [key, names, what] of SWITCHES) {
     if (!c[key]) continue;
     for (const n of names) info[n] = true;
@@ -303,6 +309,20 @@ async function apply(ipa, kept) {
   const extra = kept.entitlements();
   if (extra) done.push('the entitlements in ' + c.entitlements);
   return [done, extra];
+}
+
+/** Lowers the minimum iOS of what's inside the app where it's higher, or its extensions would stay off on the iOS it now
+ *  runs on; how many were. */
+function lowerExtensions(ipa, main, minimum) {
+  let count = 0;
+  for (const b of ipa.bundles()) {
+    const now = b.info.MinimumOSVersion;
+    if (b.dir === main.dir || b.kind === bundle.FRAMEWORK || typeof now !== 'string' ||
+        bundle.compareKeys(bundle.versionKey(now), bundle.versionKey(minimum)) <= 0) continue;
+    ipa.writeInfo(b.dir, { ...b.info, MinimumOSVersion: minimum });
+    count++;
+  }
+  return count;
 }
 
 /** Moves every app and extension inside the app from under its old identifier to `to`, with the keys that name the app
@@ -507,6 +527,9 @@ class Editor {
     patch = Object.fromEntries(Object.entries(patch).filter(([k]) => has(FIELDS, k) && !['icon', 'entitlements', 'version_of'].includes(k)));
     if (patch.bundle_id && !isBundleId(String(patch.bundle_id).trim())) {
       throw new CustomizeError('An identifier has only letters, digits, hyphens and dots.');
+    }
+    if (typeof patch.minimum_os === 'string') {
+      try { bundle.validMinIos(patch.minimum_os); } catch (e) { throw new CustomizeError(e.message); }
     }
     const p = this.ipa(key);
     if (patch.version && p) patch.version_of = (await this.contents(p)).version;

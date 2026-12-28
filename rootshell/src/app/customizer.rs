@@ -151,6 +151,9 @@ impl Customizer {
         if given("bundle_id").is_some_and(|id| !is_bundle_id(id)) {
             return Err("An identifier has only letters, digits, hyphens and dots.".into());
         }
+        if let Some(minimum) = given("minimum_os") {
+            crate::sign::bundle::valid_min_ios(minimum)?;
+        }
         if let (Some(_), Some(path)) = (given("version"), self.ipa(app, build)) {
             patch.insert("version_of".into(), self.contents(&path)?["version"].clone());
         }
@@ -392,6 +395,25 @@ mod tests {
         let out = state::path("out.ipa");
         ipa.write(&out).unwrap();
         (done, extra, main, Ipa::read(&out, &|_, _| {}).unwrap())
+    }
+
+    /// Any version, a decimal keypad's comma too; the extensions' lowered
+    /// where theirs is higher; and nothing that isn't a version.
+    #[test]
+    fn a_minimum_ios_is_typed() {
+        let _home = state::test_home();
+        let app = fresh();
+        let more = |id: &str, min: &str| xml(&d(&[("CFBundleIdentifier", s(id)), ("CFBundleExecutable", s("X")), ("MinimumOSVersion", s(min))]));
+        let path = custom(&app, &[], &[("PlugIns/H.appex/Info.plist", more("com.a.h", "18.2")), ("PlugIns/H.appex/X", plain(&[])),
+                                       ("PlugIns/L.appex/Info.plist", more("com.a.l", "15.0")), ("PlugIns/L.appex/X", plain(&[]))]);
+        set(&app, json!({"minimum_os": "16,4"})).unwrap();
+        let (done, _, _, back) = signed(&app, &path);
+        let min = |p: &str| read(&back.read_file(&format!("{APP}{p}")).unwrap())["MinimumOSVersion"].clone();
+        assert_eq!([min("Info.plist"), min("PlugIns/H.appex/Info.plist"), min("PlugIns/L.appex/Info.plist")], [s("16.4"), s("16.4"), s("15.0")]);
+        assert!(done.contains(&"minimum iOS → 16.4 (and 1 extension)".to_string()), "{done:?}");
+        assert!(set(&app, json!({"minimum_os": "v17"})).unwrap_err().contains("looks like"));
+        set(&app, json!({"minimum_os": ""})).unwrap();
+        assert_eq!(app.customizer.kept(&app, B).unwrap().choices().text("minimum_os"), "");
     }
 
     #[test]

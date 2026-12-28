@@ -31,8 +31,7 @@ FIELDS = {"name": "", "bundle_id": "", "version": "", "version_of": "", "icon": 
           "rename_translations": True, "liquid_glass": "", "tweaks": [], "into_extensions": False, "entitlements": ""}
 # The ones that say how others are done, and change nothing themselves.
 HOW = ("version_of", "rename_translations", "into_extensions")
-VALUES = {"appearance": ("", "Light", "Dark"), "liquid_glass": ("", "off", "on"),
-          "minimum_os": ("", "18.0", "17.0", "16.0", "15.0", "14.0")}
+VALUES = {"appearance": ("", "Light", "Dark"), "liquid_glass": ("", "off", "on")}
 # Info.plist keys a switch turns on, and what the log calls it.
 SWITCHES = [("files_access", ("LSSupportsOpeningDocumentsInPlace", "UIFileSharingEnabled"), "shown in Files"),
             ("document_browser", ("UISupportsDocumentBrowser",), "document browser"),
@@ -67,6 +66,10 @@ def clean(raw):
             v.strip() if isinstance(v, str) else v
     if out["bundle_id"] and not is_bundle_id(out["bundle_id"]):
         out["bundle_id"] = ""
+    try:
+        out["minimum_os"] = bundle.valid_min_ios(out["minimum_os"])
+    except ValueError:
+        out["minimum_os"] = ""
     return out
 
 
@@ -174,6 +177,9 @@ class Kept:
 
     def icon(self, side=180):
         return self._read("icon-%d.png" % side) if self.choices()["icon"] else None
+
+    def has_icon(self):
+        return os.path.isfile(self.path("icon-180.png"))
 
     def set_icon(self, pictures):
         """`pictures`: a PNG by its side in pixels, one for each of ICONS;
@@ -349,7 +355,9 @@ def apply(ipa, kept):
         done.append("appearance → %s" % c["appearance"])
     if c["minimum_os"]:
         info["MinimumOSVersion"] = c["minimum_os"]
-        done.append("minimum iOS → %s" % c["minimum_os"])
+        lowered = _lower_extensions(ipa, main, c["minimum_os"])
+        done.append("minimum iOS → %s%s" % (c["minimum_os"], " (and %d extension%s)" % (
+            lowered, "" if lowered == 1 else "s") if lowered else ""))
     for key, names, what in SWITCHES:
         if c[key]:
             info.update({n: True for n in names})
@@ -374,6 +382,19 @@ def apply(ipa, kept):
     if extra:
         done.append("the entitlements in %s" % c["entitlements"])
     return done, extra
+
+
+def _lower_extensions(ipa, main, minimum):
+    """Lowers the minimum iOS of what's inside the app where it's higher, or its
+    extensions would stay off on the iOS it now runs on; how many were."""
+    count = 0
+    for b in ipa.bundles():
+        now = b.info.get("MinimumOSVersion")
+        if b.dir != main.dir and b.kind != bundle.FRAMEWORK and isinstance(now, str) and \
+                bundle.version_key(now) > bundle.version_key(minimum):
+            ipa.write_info(b.dir, dict(b.info, MinimumOSVersion=minimum))
+            count += 1
+    return count
 
 
 def _move_identifiers(ipa, main, new):
@@ -599,6 +620,11 @@ class Editor:
         patch = {k: v for k, v in patch.items() if k in FIELDS and k not in ("icon", "entitlements", "version_of")}
         if patch.get("bundle_id") and not is_bundle_id(str(patch["bundle_id"]).strip()):
             raise CustomizeError("An identifier has only letters, digits, hyphens and dots.")
+        if isinstance(patch.get("minimum_os"), str):
+            try:
+                bundle.valid_min_ios(patch["minimum_os"])
+            except ValueError as e:
+                raise CustomizeError(str(e))
         path = self.ipa(key)
         if patch.get("version") and path:
             patch["version_of"] = self.contents(path)["version"]

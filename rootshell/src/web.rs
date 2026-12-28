@@ -361,10 +361,14 @@ async fn handle(mut stream: TcpStream, app: App) -> std::io::Result<()> {
             json_reply(&mut stream, &app.snapshot_having(have)).await
         }
         ("GET", "/api/icon") => {
-            // A picture the user chose as an app's icon (app-icons/), by its name.
-            let name = query.split('&').find_map(|p| p.strip_prefix("name=")).map(percent_decode)
+            // A picture the user chose as an app's icon: by its name (app-icons/), or by the app installed with it
+            // (Customize's; `v` changes with each install).
+            let asked = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)).map(percent_decode)
                 .map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-            match crate::install::custom_icon(&name) {
+            let its = asked("app=");
+            let picture = if its.is_empty() { crate::install::custom_icon(&asked("name=")) }
+                          else { crate::customize::of_installed(&its).icon(180) };
+            match picture {
                 Some(png) => respond(&mut stream, "200 OK", "image/png", &png, "private, max-age=86400").await,
                 None => respond(&mut stream, "404 Not Found", "text/plain", b"", "no-store").await,
             }

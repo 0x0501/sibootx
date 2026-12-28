@@ -1630,7 +1630,15 @@ class Tools(unittest.TestCase):
         self.assertFalse(kept["com.example.slow.TEAM123456"].options.increased_memory)
         self.assertEqual(kept["com.example.slow.TEAM123456"].expires, 1900000000)
         # The quick one has none: the change waits for its next signing.
+        # The icon picked in Customize is shown in My Apps, and the app's own takes its place.
+        from sibootx import customize
+        its = customize.of_installed("com.example.quick.TEAM123456")
+        square = lambda px: customize.PNG + b"\x00\x00\x00\rIHDR" + px.to_bytes(4, "big") * 2
+        its.set_icon({px: square(px) for _, px in customize.ICONS})
+        shown = lambda: {e["bundle_id"]: e["own_icon"] for e in siboot.snapshot()["installed"]}
+        self.assertEqual((shown()["com.example.quick.TEAM123456"], shown()["com.example.slow.TEAM123456"]), (True, False))
         self.assertFalse(siboot.set_app_options("com.example.quick.TEAM123456", None, ""))
+        self.assertFalse(shown()["com.example.quick.TEAM123456"] or its.choices()["icon"])
         t = self.task(siboot, "apps", lambda a: a.sign_again("com.example.quick.TEAM123456"))
         self.assertIn("no longer has this app's IPA", t["error"])
         with self.assertRaises(app_mod.Failure):
@@ -2257,9 +2265,12 @@ class InstallOptionsOnThePage(unittest.TestCase):
         self.assertTrue(name.endswith(".png") and len(name) == 28)
         with self.assertRaises(app_mod.Failure):
             a.save_icon(base64.b64encode(b"not a picture").decode())
-        a.set_install_options({"remove_extensions": True, "icon": name, "nonsense": 1})
+        # An icon, a name, a minimum iOS and Documents in Files are Customize's.
+        a.set_install_options({"remove_extensions": True, "any_device": True, "icon": name, "name": "x", "min_ios": "17.0",
+                               "file_sharing": True, "nonsense": 1})
         o = a.snapshot()["options"]
-        self.assertEqual((o["remove_extensions"], o["icon"], o["increased_memory"]), (True, name, True))
+        self.assertEqual((o["remove_extensions"], o["any_device"], o["increased_memory"]), (True, True, True))
+        self.assertEqual((o["icon"], o["name"], o["min_ios"], o["file_sharing"]), ("", "", "", False))
         with a.lock:
             a.i["account"]["team"] = "ABCDE12345"
         with self.assertRaises(app_mod.Failure):

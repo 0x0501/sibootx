@@ -491,7 +491,7 @@ class App:
                 "sources": i["sources"], "suggested": sources.suggested(i["sources"]), "catalog": i["catalog"],
                 "refreshing": i["refreshing"], "updates": sources_updates(i["catalog"], entries, self.ios()),
                 "tracks": {e.bundle_id: tracks(i["catalog"], e) for e in entries},
-                "installed": [e.json() for e in entries], "downloads": downloads,
+                "installed": [dict(e.json(), own_icon=customize.of_installed(e.bundle_id).has_icon()) for e in entries], "downloads": downloads,
                 "settings": state.settings(), "options": self.install_options().json(),
                 "anisette": anisette.chosen() or "",
                 "anisette_servers": [{"name": n, "url": u, "library": anisette.library(u)} for n, u in anisette.LIST],
@@ -2790,26 +2790,19 @@ class App:
 
     def set_install_options(self, patch):
         """The Install tab's Install options for the next install: remove
-        extensions, Increased Memory Limit, an icon of the user's, an App ID
-        typed or reused, a LiveContainer copy, and the Info.plist ones (a
-        name, every device, Documents in Files, a minimum iOS)."""
+        extensions, Increased Memory Limit, every device, an App ID to reuse,
+        a LiveContainer copy. An icon, a name, a minimum iOS and Documents in
+        Files are Customize's."""
         if not isinstance(patch, dict):
             return
         with self.lock:
             o = dict(self.i.get("options") or {})
-            for k in ("remove_extensions", "increased_memory", "main_profile", "any_device", "file_sharing"):
+            for k in ("remove_extensions", "increased_memory", "main_profile", "any_device"):
                 if isinstance(patch.get(k), bool):
                     o[k] = patch[k]
-            for k in ("icon", "app_id", "copy"):
+            for k in ("app_id", "copy"):
                 if isinstance(patch.get(k), str):
                     o[k] = patch[k]
-            try:
-                if isinstance(patch.get("name"), str):
-                    o["name"] = bundle.valid_name(patch["name"])
-                if isinstance(patch.get("min_ios"), str):
-                    o["min_ios"] = bundle.valid_min_ios(patch["min_ios"])
-            except ValueError as e:
-                raise Failure(str(e))
             if o.get("app_id"):
                 team = self.i["account"]["team"]
                 if team:
@@ -2832,6 +2825,9 @@ class App:
             if icon and icons.custom_icon(icon) is None:
                 raise Failure("The icon you chose is gone: choose it again.")
             e.options.icon = icon
+            its = customize.of_installed(bundle_id)
+            if not icon and its.has_icon():
+                its.set_icon({})        # the one picked in Customize
         if memory is not None:
             e.options.increased_memory = memory
         install.save(entries)

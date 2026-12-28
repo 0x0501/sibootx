@@ -644,10 +644,10 @@ class Web {
     }
     if (route === '/api/ping') return json(res, { sibootx: true, boot: appMod.bootId(), busy: app.busy() });
     if (route === '/api/icon') {
-      // A picture the user chose as an app's icon (app-icons/), by its name.
+      // A picture the user chose as an app's icon: by its name (app-icons/), or by the app installed with it (Customize's).
       const icons = require('./icons');
-      const name = new URLSearchParams(query).get('name') || '';
-      const data = icons.customIcon(name);
+      const asked = new URLSearchParams(query), its = asked.get('app');
+      const data = its ? require('./customize').ofInstalled(its).icon() : icons.customIcon(asked.get('name') || '');
       if (data === null) return send(res, 404);
       return send(res, 200, data, icons.kind(data) || 'image/png');
     }

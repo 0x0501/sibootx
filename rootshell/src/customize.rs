@@ -43,7 +43,7 @@ fn may_be(key: &str, value: &str) -> bool {
     match key {
         "appearance" => ["", "Light", "Dark"].contains(&value),
         "liquid_glass" => ["", "off", "on"].contains(&value),
-        "minimum_os" => ["", "18.0", "17.0", "16.0", "15.0", "14.0"].contains(&value),
+        "minimum_os" => crate::sign::bundle::valid_min_ios(value).is_ok(),
         _ => true,
     }
 }
@@ -98,6 +98,8 @@ impl Choices {
         if !c.text("bundle_id").is_empty() && !is_bundle_id(c.text("bundle_id")) {
             c.set("bundle_id", json!(""));
         }
+        let minimum = crate::sign::bundle::valid_min_ios(c.text("minimum_os")).unwrap_or_default();
+        c.set("minimum_os", json!(minimum));
         c
     }
 
@@ -249,6 +251,10 @@ impl Kept {
         names.retain(|n| *n != name);
         names.push(name);
         self.change(&json!({"tweaks": names}))
+    }
+
+    pub fn has_icon(&self) -> bool {
+        self.icon_path(180).is_file()
     }
 
     pub fn icon(&self, side: u32) -> Option<Vec<u8>> {
@@ -485,11 +491,16 @@ pub fn apply(ipa: &mut Ipa, kept: &Kept) -> Result<(Vec<String>, Option<Dictiona
         new_icon(ipa, &main.dir, &mut info, kept)?;
         done.push("new icon".into());
     }
-    for (choice, key, what) in [("appearance", "UIUserInterfaceStyle", "appearance"), ("minimum_os", "MinimumOSVersion", "minimum iOS")] {
-        if !c.text(choice).is_empty() {
-            info.insert(key.into(), text(c.text(choice)));
-            done.push(format!("{what} → {}", c.text(choice)));
-        }
+    if !c.text("appearance").is_empty() {
+        info.insert("UIUserInterfaceStyle".into(), text(c.text("appearance")));
+        done.push(format!("appearance → {}", c.text("appearance")));
+    }
+    let minimum = c.text("minimum_os");
+    if !minimum.is_empty() {
+        info.insert("MinimumOSVersion".into(), text(minimum));
+        let lowered = lower_extensions(ipa, &main, minimum)?;
+        let others = if lowered > 0 { format!(" (and {lowered} extension{})", if lowered == 1 { "" } else { "s" }) } else { String::new() };
+        done.push(format!("minimum iOS → {minimum}{others}"));
     }
     for (choice, keys, what) in SWITCHES {
         if c.on(choice) {
@@ -524,6 +535,24 @@ pub fn apply(ipa: &mut Ipa, kept: &Kept) -> Result<(Vec<String>, Option<Dictiona
         done.push(format!("the entitlements in {}", c.text("entitlements")));
     }
     Ok((done, extra))
+}
+
+/// Lowers the minimum iOS of what's inside the app where it's higher, or its
+/// extensions would stay off on the iOS it now runs on; how many were.
+fn lower_extensions(ipa: &mut Ipa, main: &Bundle, minimum: &str) -> Result<usize, String> {
+    use crate::sign::bundle::version_key;
+    let mut count = 0;
+    for b in ipa.bundles()? {
+        let higher = b.info.get("MinimumOSVersion").and_then(Value::as_string).is_some_and(|v| version_key(v) > version_key(minimum));
+        if b.dir == main.dir || b.kind == Kind::Framework || !higher {
+            continue;
+        }
+        let mut info = b.info.clone();
+        info.insert("MinimumOSVersion".into(), text(minimum));
+        ipa.write_info(&b.dir, &info)?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Moves every app and extension inside the app from under its old

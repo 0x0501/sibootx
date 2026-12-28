@@ -246,10 +246,12 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/ping":
             return self._json({"sibootx": True, "boot": app_mod.boot_id(), "busy": app.busy()})
         if route == "/api/icon":
-            # A picture the user chose as an app's icon (app-icons/), by its name.
-            from . import icons
-            name = (urllib.parse.parse_qs(query).get("name") or [""])[0]
-            data = icons.custom_icon(name)
+            # A picture the user chose as an app's icon: by its name (app-icons/), or by the app installed with
+            # it (Customize's).
+            from . import customize, icons
+            asked = urllib.parse.parse_qs(query)
+            its = (asked.get("app") or [""])[0]
+            data = customize.of_installed(its).icon() if its else icons.custom_icon((asked.get("name") or [""])[0])
             if data is None:
                 return self._send(404)
             return self._send(200, data, icons.kind(data) or "image/png")

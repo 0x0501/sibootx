@@ -915,4 +915,4 @@ function verify(ipa) {
 module.exports = { BundleError, Entry, APP, EXTENSION, FRAMEWORK, bundleKind, Bundle, Signing, Plan, archive, names, APPLE_DOUBLE,
   watchApp, macosLeftover, extensionCounts, mainInfoName, Peek, peek, jitRequestsOf, icon, profilePlist, Packing, ICON_FILES, leadsOut, Ipa, COPY_LEAVES_OUT,
   newUuid, livecontainerCopy, replaceIcon, sign, verify, byCodePoint, INFO_STRINGS, NAME_LIMIT, validName, validMinIos,
-  versionKey, decodeStrings, encodeStrings, renamedStrings, applyInfoOptions };
+  versionKey, compareKeys, decodeStrings, encodeStrings, renamedStrings, applyInfoOptions };

@@ -469,7 +469,7 @@ class App {
       versions, apps: i.apps, profiles: i.profiles, devices: this.devicesView(), discovered: i.discovered, certs: i.certs, certs_xcode: i.certs_xcode, targets: i.targets, app_ids: i.app_ids, app_ids_info: i.app_ids_info, portal: i.portal,
       jit_apps: i.jit_apps, jit_txm: i.jit_txm, lc_apps: i.lc_apps, sources: i.sources, suggested: sources.suggested(i.sources),
       catalog: i.catalog, refreshing: i.refreshing, updates: sourcesUpdates(i.catalog, entries, this.ios()), tracks: trackOf,
-      installed: entries.map(e => e.json()), downloads, settings: state.settings(), options: this.installOptions().json(),
+      installed: entries.map(e => ({ ...e.json(), own_icon: customize.ofInstalled(e.bundle_id).hasIcon() })), downloads, settings: state.settings(), options: this.installOptions().json(),
       anisette: anisette.chosen() || '', anisette_servers: anisette.LIST.map(([name, url]) => ({ name, url, library: anisette.library(url) })),
       anisette_client: App.anisetteClient(), anisette_added: anisette.added(),
       enterprise: i.enterprise, self_update: i.self_update, keep_awake: require('./awake').held(),
@@ -2576,21 +2576,15 @@ class App {
    *  Settings › Install options (the defaults). */
   installOptions() { return install.Options.of({ ...(this.i.options || {}) }, state.settings()); }
 
-  /** The Install tab's Install options for the next install. */
+  /** The Install tab's Install options for the next install. An icon, a name, a minimum iOS and Documents in Files
+   *  are Customize's. */
   setInstallOptions(patch) {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
     const o = { ...(this.i.options || {}) };
-    for (const k of ['remove_extensions', 'increased_memory', 'main_profile', 'any_device', 'file_sharing']) {
+    for (const k of ['remove_extensions', 'increased_memory', 'main_profile', 'any_device']) {
       if (typeof patch[k] === 'boolean') o[k] = patch[k];
     }
-    for (const k of ['icon', 'app_id', 'copy']) if (typeof patch[k] === 'string') o[k] = patch[k];
-    try {
-      if (typeof patch.name === 'string') o.name = bundle.validName(patch.name);
-      if (typeof patch.min_ios === 'string') o.min_ios = bundle.validMinIos(patch.min_ios);
-    } catch (e) {
-      if (e instanceof bundle.BundleError) throw new Failure(e.message);
-      throw e;
-    }
+    for (const k of ['app_id', 'copy']) if (typeof patch[k] === 'string') o[k] = patch[k];
     if (o.app_id) {
       const team = this.i.account.team;
       if (team) {
@@ -2613,6 +2607,8 @@ class App {
     if (icon !== null && icon !== undefined) {
       if (icon && icons.customIcon(icon) === null) throw new Failure('The icon you chose is gone: choose it again.');
       e.options.icon = icon;
+      const its = customize.ofInstalled(bundleId);
+      if (!icon && its.hasIcon()) its.setIcon({});        // the one picked in Customize
     }
     if (memory !== null && memory !== undefined) e.options.increasedMemory = memory;
     install.save(entries);
