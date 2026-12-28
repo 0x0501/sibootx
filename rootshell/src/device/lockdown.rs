@@ -98,8 +98,13 @@ fn pem(record: &Dictionary, key: &str) -> Result<Vec<u8>, LockdownError> {
 }
 
 fn provider() -> Arc<CryptoProvider> {
-    static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    PROVIDER.get_or_init(|| Arc::new(rustls_rustcrypto::provider())).clone()
+    #[cfg(feature = "ish")]
+    return crate::fast::gcm::provider();
+    #[cfg(not(feature = "ish"))]
+    {
+        static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
+        PROVIDER.get_or_init(|| Arc::new(rustls_rustcrypto::provider())).clone()
+    }
 }
 
 /// lockdownd's certificate, taken as it is: lockdownd checks ours. Its
@@ -136,6 +141,12 @@ impl ServerCertVerifier for AnyCertificate {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
     }
+}
+
+/// The verifier that takes any certificate, for the tests of the suites.
+#[cfg(all(test, feature = "ish"))]
+pub fn any_certificate() -> Arc<dyn ServerCertVerifier> {
+    Arc::new(AnyCertificate(provider()))
 }
 
 /// The record's host key: PEM (PKCS#1 "RSA PRIVATE KEY", PKCS#8, SEC1), or
@@ -324,6 +335,15 @@ impl Writer {
         }
     }
 
+    /// "TLS, TLS13_AES_128_GCM_SHA256", or "plain".
+    pub fn said(&self) -> String {
+        match self {
+            Writer::Plain(_) => "plain".into(),
+            Writer::Tls(tls) => tls.lock().negotiated_cipher_suite().map_or("TLS".into(), |s| format!("TLS, {:?}", s.suite())),
+        }
+    }
+
+    #[cfg(test)]
     pub fn is_tls(&self) -> bool {
         matches!(self, Writer::Tls(_))
     }

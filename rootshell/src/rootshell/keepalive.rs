@@ -252,6 +252,7 @@ fn watch(path: &'static str) {
 /// Waits a second. Whether iOS stopped iSH in it.
 fn second() -> bool {
     let fix = lock(&LAST_FIX).map(|t| t.elapsed().as_secs());
+    let busy = crate::rt::cpu::lately().as_secs();
     let before = SystemTime::now();
     *lock(&BEATS) = Some((before, Duration::ZERO));
     super::nap(Duration::from_secs(1));
@@ -267,7 +268,7 @@ fn second() -> bool {
     *last = Some(Hold { number, secs, at: SystemTime::now() });
     drop(last);
     let fix = fix.map_or("no position yet".to_string(), |s| format!("the last position {s} s before"));
-    crate::logf!("keepalive: iOS stopped iSH for {secs} s ({fix})");
+    crate::logf!("keepalive: iOS stopped iSH for {secs} s ({fix}; siboot X had used {busy} s of CPU in a minute)");
     true
 }
 

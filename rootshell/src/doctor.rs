@@ -36,8 +36,28 @@ pub async fn report(checks: bool) -> String {
     add!(&format!("siboot X {}", env!("CARGO_PKG_VERSION")), if checks { "checks".into() } else { "log".into() });
     add!("host", if cfg!(feature = "ish") { "iSH (i586)".to_string() } else { crate::rootshell::HOST.to_string() });
     add!("home", state::home().display().to_string());
+    // iSH's Direct Connection needs neither Loopback nor a VPN: it's looked at first.
+    #[cfg(feature = "ish")]
+    let direct: Vec<(String, Result<(), String>)> = {
+        let mut said = Vec::new();
+        if direct::record().is_some() && direct::enabled() {
+            for host in direct::hosts() {
+                let answer = direct::look(&host).await.map(|_| ()).map_err(|e| e.to_string());
+                said.push((host, answer));
+            }
+        }
+        said
+    };
+    #[cfg(feature = "ish")]
+    let straight = direct.iter().any(|(_, said)| said.is_ok());
+    #[cfg(not(feature = "ish"))]
+    let straight = false;
     let route = session::route().await;
-    add!("connection", match route { Ok(()) => "Wi-Fi and Loopback".into(), Err(e) => e.to_string() });
+    add!("connection", match route {
+        Ok(()) => "Wi-Fi and Loopback".into(),
+        Err(_) if straight => "Direct Connection (Loopback isn't on, nor needed)".into(),
+        Err(e) => e.to_string(),
+    });
     let port = std::fs::read_to_string(state::path("device-port")).ok().map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty());
     add!("device port", port.unwrap_or_else(|| format!("{} (none saved)", session::PAIRING_PORT)));
@@ -48,12 +68,10 @@ pub async fn report(checks: bool) -> String {
         None => add!("direct", "no Lockdown file".into()),
         Some(r) if !direct::enabled() => add!("direct", format!("off (Lockdown file {})", r.imported.unwrap_or_default())),
         Some(_) => {
-            let at = direct::hosts();
-            if at.is_empty() {
+            if direct.is_empty() {
                 add!("direct", "no Wi-Fi or Personal Hotspot address".into());
             }
-            for host in at {
-                let said = direct::look(&host).await;
+            for (host, said) in direct {
                 vpn |= said.is_ok(); // without the loopback
                 add!("direct", format!("{host}: {}", said.err().unwrap_or_else(|| "answers".into())));
             }

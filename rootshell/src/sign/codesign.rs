@@ -53,6 +53,25 @@ pub struct Target<'a> {
     pub code_resources: Option<&'a [u8]>,
     /// A library it's made to load as well (`weak_load`).
     pub load: Option<&'a str>,
+    /// What's known of its pages' hashes.
+    pub pages: Option<&'a Pages<'a>>,
+}
+
+/// The page hashes of the bytes a binary came with, for those that are still
+/// as they came, and the hashes of all its pages once it's signed.
+pub struct Pages<'a> {
+    /// By page; all zeros: not known.
+    pub came: &'a [[u8; 32]],
+    /// From where to where the bytes to sign are as they came.
+    pub same: (usize, usize),
+    pub signed: std::sync::OnceLock<Vec<[u8; 32]>>,
+}
+
+impl Pages<'_> {
+    fn known(&self, i: usize) -> Option<[u8; 32]> {
+        let inside = self.same.0 <= i * PAGE && (i + 1) * PAGE <= self.same.1;
+        self.came.get(i).copied().filter(|h| inside && *h != [0; 32])
+    }
 }
 
 /// Code iOS loads: a program, a library or a bundle, thin or fat, by its
@@ -492,6 +511,7 @@ pub fn cms(code_directory: &[u8], id: &Identity, sign: bool) -> Result<Vec<u8>, 
 /// header that announces it is written first, every page hashed once, and
 /// one RSA signature made (it took up to four rounds, each signed).
 fn sign_thin(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> {
+    let before = data;
     let loading;
     let data = match t.load {
         Some(path) => {
@@ -540,7 +560,14 @@ fn sign_thin(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> 
     let mut out = mach.patched(dataoff, size)?;
     out.truncate(code_end);
     out.resize(dataoff, 0);
-    let cd = directory(&page_hashes(&out));
+    let pages = page_hashes(&out, |i| {
+        let at = i * PAGE..(i + 1) * PAGE;
+        t.pages.and_then(|p| p.known(i)).filter(|_| out.get(at.clone()).is_some_and(|new| before.get(at) == Some(new)))
+    });
+    let cd = directory(&pages);
+    if let Some(p) = t.pages {
+        let _ = p.signed.set(pages);
+    }
     blobs.push((SLOT_SIGNATURE, blob(CSMAGIC_BLOBWRAPPER, &cms(&cd, id, true)?)));
     blobs.push((SLOT_CODEDIRECTORY, cd));
     let mut sb = superblob(blobs);
@@ -552,8 +579,34 @@ fn sign_thin(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> 
     Ok(out)
 }
 
-/// SHA-256 of each page of `body`, the page answering every 64 pages.
-fn page_hashes(body: &[u8]) -> Vec<[u8; 32]> {
+/// SHA-256 of each page of `body`, the page answering every 64 pages. In iSH
+/// four pages at a time (`crate::fast`), on several threads, and only those
+/// `known` has none for.
+#[cfg(feature = "ish")]
+pub fn page_hashes(body: &[u8], known: impl Fn(usize) -> Option<[u8; 32]>) -> Vec<[u8; 32]> {
+    let mut out: Vec<Option<[u8; 32]>> = (0..body.len().div_ceil(PAGE)).map(known).collect();
+    // The runs still to hash, 64 pages each at most.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in (0..out.len()).filter(|i| out[*i].is_none()) {
+        match runs.last_mut() {
+            Some(r) if r.1 == i && r.1 - r.0 < 64 => r.1 += 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    let hashed = crate::rt::side_by_side(&runs, &|| {}, |&(from, to)| {
+        crate::rt::check_in();
+        crate::fast::sha256::pages(&body[from * PAGE..(to * PAGE).min(body.len())])
+    });
+    for (&(from, _), hashes) in runs.iter().zip(hashed) {
+        for (i, h) in hashes.into_iter().enumerate() {
+            out[from + i] = Some(h);
+        }
+    }
+    out.into_iter().map(|h| h.expect("every page hashed")).collect()
+}
+
+#[cfg(not(feature = "ish"))]
+pub fn page_hashes(body: &[u8], _: impl Fn(usize) -> Option<[u8; 32]>) -> Vec<[u8; 32]> {
     (0..body.len().div_ceil(PAGE)).map(|i| {
         if i % 64 == 0 {
             crate::rt::check_in();
@@ -642,7 +695,7 @@ pub fn sign_macho(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, Str
         if align > 24 {
             return Err("bad fat header".into());
         }
-        slices.push((cpu, sub, align.max(4), sign_thin(slice, t, id)?));
+        slices.push((cpu, sub, align.max(4), sign_thin(slice, &Target { pages: None, ..*t }, id)?));
     }
     let count = slices.len();
     let mut out = (0xCAFEBABEu32).to_be_bytes().to_vec();
@@ -758,7 +811,7 @@ pub mod tests {
     #[test]
     fn a_signature_left_badly_is_replaced() {
         let id = identity();
-        let target = Target { identifier: "WCDuoStyle.dylib", entitlements: None, info_plist: None, code_resources: None, load: None };
+        let target = Target { identifier: "WCDuoStyle.dylib", entitlements: None, info_plist: None, code_resources: None, load: None, pages: None };
         let sign = |d: &[u8]| sign_macho(d, &target, &id);
         let changed = |d: &[u8], values: &[(usize, u32)]| {
             let mut d = d.to_vec();
@@ -823,7 +876,7 @@ pub mod tests {
     fn fat_kinds() {
         let (id, m) = (identity(), macho(0x8000));
         let armv7 = [vec![0xCE, 0xFA, 0xED, 0xFE, 12, 0, 0, 0, 9, 0, 0, 0, 6, 0, 0, 0], vec![0; 0x1000]].concat();
-        let target = Target { identifier: "x", entitlements: None, info_plist: None, code_resources: None, load: None };
+        let target = Target { identifier: "x", entitlements: None, info_plist: None, code_resources: None, load: None, pages: None };
         let sign = |d: &[u8]| sign_macho(d, &target, &id);
         // The CMS has the time in it: up to the signature.
         let same = |d: &[u8]| d[..0x4000 + 0x8000].to_vec();
@@ -854,7 +907,7 @@ pub mod tests {
         let mut ent = Dictionary::new();
         ent.insert("get-task-allow".into(), Value::Boolean(true));
         let target = Target { identifier: "com.example.test", entitlements: Some(&ent), info_plist: Some(b"info"),
-                              code_resources: Some(b"resources"), load: None };
+                              code_resources: Some(b"resources"), load: None, pages: None };
         let macho = macho(0x4_8000);
         let signed = sign_macho(&macho, &target, &id).unwrap();
         let thin = Thin::parse(&signed).unwrap();

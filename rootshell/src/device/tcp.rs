@@ -51,7 +51,7 @@ fn le(a: u32, b: u32) -> bool {
 
 /// RFC 1071 checksum over `parts`; every part but the last must have an
 /// even length (the pseudo-header fields do), so 16-bit words never straddle.
-fn checksum(parts: &[&[u8]]) -> u16 {
+pub fn checksum(parts: &[&[u8]]) -> u16 {
     let mut sum: u64 = 0;
     for part in parts {
         let mut words = part.chunks_exact(2);

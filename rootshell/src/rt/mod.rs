@@ -14,6 +14,8 @@
 //!   lets the other tasks run meanwhile (the page keeps answering) and keeps
 //!   WebKit going.
 
+#[cfg(feature = "ish")]
+pub mod cpu;
 pub mod io;
 pub mod time;
 
@@ -322,6 +324,73 @@ pub fn block_in_place<R>(work: impl FnOnce() -> R) -> R {
     work()
 }
 
+/// How many threads share long work in iSH: an iPhone has two fast cores and
+/// four more; the page, the tunnel and iSH's own need some.
+#[cfg(feature = "ish")]
+const BESIDE: usize = 3;
+
+#[cfg(feature = "ish")]
+thread_local! {
+    /// This thread is one of `side_by_side`'s.
+    static HELPS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `f` over `items`, in iSH `BESIDE` at a time on threads of their own, the
+/// earlier ones first; this one lets the page answer meanwhile and calls
+/// `tick`. In turn elsewhere, for a single item, and in one of those threads.
+#[cfg(feature = "ish")]
+pub fn side_by_side<T: Sync, R: Send>(items: &[T], tick: &dyn Fn(), f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if items.len() < 2 || HELPS.with(Cell::get) {
+        return in_turn(items, tick, f);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    let work = || {
+        while let Some(i) = Some(next.fetch_add(1, Ordering::SeqCst)).filter(|i| *i < items.len()) {
+            let out = f(&items[i]);
+            *lock(&done[i]) = Some(out);
+        }
+    };
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..BESIDE.min(items.len())).filter_map(|_| {
+            std::thread::Builder::new().name("beside".into()).stack_size(1 << 20).spawn_scoped(scope, || {
+                HELPS.with(|h| h.set(true));
+                work();
+                cpu::note();
+            }).ok()
+        }).collect();
+        if handles.is_empty() {
+            work(); // no thread to be had
+        }
+        while handles.iter().any(|h| !h.is_finished()) {
+            check_in();
+            tick();
+            crate::rootshell::nap(Duration::from_millis(5));
+        }
+        for h in handles {
+            if let Err(e) = h.join() {
+                std::panic::resume_unwind(e);
+            }
+        }
+    });
+    tick();
+    done.into_iter().map(|d| d.into_inner().unwrap_or_else(|e| e.into_inner()).expect("every item done")).collect()
+}
+
+#[cfg(not(feature = "ish"))]
+pub fn side_by_side<T, R>(items: &[T], tick: &dyn Fn(), f: impl Fn(&T) -> R) -> Vec<R> {
+    in_turn(items, tick, f)
+}
+
+fn in_turn<T, R>(items: &[T], tick: &dyn Fn(), f: impl Fn(&T) -> R) -> Vec<R> {
+    items.iter().map(|item| {
+        check_in();
+        let out = f(item);
+        tick();
+        out
+    }).collect()
+}
+
 /// Work that blocks (a connection and its TLS handshake, an mDNS question,
 /// an RSA key), on a thread of its own in iSH, which runs each thread on
 /// one of the iPhone's cores: awaited without holding up the page and the
@@ -373,10 +442,36 @@ fn beside<R: Send + 'static, F: FnOnce() -> R + Send + 'static>(work: F)
     let taken = kept.clone();
     match std::thread::Builder::new().name("beside".into()).spawn(move || {
         let work = lock(&taken).take().expect("the work, given once");
-        work()
+        let out = work();
+        cpu::note();
+        out
     }) {
         Ok(handle) => Ok(handle),
         Err(_) => Err(lock(&kept).take().expect("the work, not started")),
+    }
+}
+
+/// What the threads used of the CPU since `Used::now`, for the log: in iSH
+/// alone, where it's what iOS may hold against an app in the background.
+pub struct Used {
+    #[cfg(feature = "ish")]
+    from: Duration,
+}
+
+impl Used {
+    pub fn now() -> Used {
+        Used {
+            #[cfg(feature = "ish")]
+            from: cpu::spent(),
+        }
+    }
+
+    /// ", 12.3 s of CPU"; nothing elsewhere.
+    pub fn said(&self) -> String {
+        #[cfg(feature = "ish")]
+        return format!(", {:.1} s of CPU", cpu::spent().saturating_sub(self.from).as_secs_f64());
+        #[cfg(not(feature = "ish"))]
+        String::new()
     }
 }
 
@@ -389,6 +484,14 @@ pub fn check_in() {
         return;
     }
     LAST_CHECK_IN.with(|l| l.set(Some(now)));
+    #[cfg(feature = "ish")]
+    {
+        let helps = HELPS.with(Cell::get);
+        cpu::pace(!helps);
+        if helps {
+            return; // the tasks are the main thread's
+        }
+    }
     EXECUTOR.with(|ex| {
         time::fire();
         io::turn(Some(now));

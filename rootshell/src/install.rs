@@ -776,15 +776,15 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
     };
     let opens_signed_in = !plan.loads.is_empty();
     (ctx.status)("Signing".into());
-    let started = std::time::Instant::now();
+    let (started, used) = (std::time::Instant::now(), crate::rt::Used::now());
     let out = signed_path();
     let size = crate::rt::block_in_place(|| {
         bundle::sign(&mut ipa, &plan, &mut |n, t| (ctx.progress)(format!("Signing {n} of {t}"), (n * 100 / t.max(1)) as u32))?;
         (ctx.status)("Packing the app".into());
         ipa.write(&out)
     })?;
-    logf!("install: signed and packed in {:.1} s ({:.1} MB{})", started.elapsed().as_secs_f64(), size as f64 / 1e6,
-          if increased_memory { ", Increased Memory Limit" } else { "" });
+    logf!("install: signed and packed in {:.1} s ({:.1} MB{}{})", started.elapsed().as_secs_f64(), size as f64 / 1e6,
+          used.said(), if increased_memory { ", Increased Memory Limit" } else { "" });
     let read = |path: &str| ipa.files.get(path).map(|e| e.data.clone()).unwrap_or_default();
     let info: Dictionary = plist::from_bytes(&read(&format!("{}/Info.plist", main.dir))).unwrap_or_default();
     let sidestore_executable = bundles.iter().find(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore")
@@ -909,13 +909,13 @@ pub fn sign_enterprise(ent: &crate::enterprise::Enterprise, ipa_path: &Path, bui
         bundles: planned, info_edits: HashMap::new(), add_files: Vec::new(), loads: HashMap::new(),
     };
     status("Signing".into());
-    let started = std::time::Instant::now();
+    let (started, used) = (std::time::Instant::now(), crate::rt::Used::now());
     let out = signed_path();
     bundle::sign(&mut ipa, &plan, &mut |n, t| progress(format!("Signing {n} of {t}"), (n * 100 / t.max(1)) as u32))?;
     status("Packing the app".into());
     let size = ipa.write(&out)?;
-    logf!("install: signed with the enterprise certificate and packed in {:.1} s ({:.1} MB)",
-          started.elapsed().as_secs_f64(), size as f64 / 1e6);
+    logf!("install: signed with the enterprise certificate and packed in {:.1} s ({:.1} MB{})",
+          started.elapsed().as_secs_f64(), size as f64 / 1e6, used.said());
     let read = |path: &str| ipa.files.get(path).map(|e| e.data.clone()).unwrap_or_default();
     let info: Dictionary = plist::from_bytes(&read(&format!("{}/Info.plist", main.dir))).unwrap_or_default();
     let sidestore_executable = bundles.iter().find(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore")

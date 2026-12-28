@@ -28,6 +28,8 @@ mod devices;
 mod doctor;
 mod enterprise;
 mod expiry;
+#[cfg(feature = "ish")]
+mod fast;
 mod handoff;
 mod http;
 mod install;
@@ -197,7 +199,7 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("--join") {
         return rt::block_on(join(&args[1..]));
     }
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "dev"))]
     if args.first().map(String::as_str) == Some("dev") {
         return match dev(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
@@ -979,14 +981,69 @@ fn with_command(old: &str) -> String {
     kept
 }
 
+/// `sibootx dev speed`: what each part of an install's work costs here.
+#[cfg(any(debug_assertions, feature = "dev"))]
+fn speed() -> Result<(), String> {
+    use std::io::{Read, Write};
+    let data: Vec<u8> = { let mut x = 1u32; (0..2 << 20).map(|i: u32| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); if i % 3 == 0 { (x >> 24) as u8 } else { (i >> 6) as u8 } }).collect() };
+    let mb = data.len() as f64 / 1e6;
+    let timed = |name: &str, f: &mut dyn FnMut()| {
+        let t = std::time::Instant::now();
+        f();
+        say(&format!("{name:<18} {:8.2} MB/s", mb / t.elapsed().as_secs_f64()));
+    };
+    timed("sha256 pages", &mut || { sign::codesign::page_hashes(&data, |_| None); });
+    {
+        use rsa::pkcs8::DecodePrivateKey;
+        let key = rsa::RsaPrivateKey::from_pkcs8_der(&std::fs::read("k.der").unwrap()).unwrap();
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            std::hint::black_box(key.sign(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &[7; 32]).unwrap());
+            say(&format!("RSA signature {:.3} s", t.elapsed().as_secs_f64()));
+        }
+    }
+    #[cfg(feature = "ish")]
+    timed("both of 4 files", &mut || { fast::files::digests(&data.chunks(data.len() / 4).collect::<Vec<_>>()); });
+    timed("sha1", &mut || { use sha1::Digest; std::hint::black_box(sha1::Sha1::digest(&data)); });
+    timed("sha256", &mut || { use sha2::Digest; std::hint::black_box(sha2::Sha256::digest(&data)); });
+    timed("crc32", &mut || { let mut c = flate2::Crc::new(); c.update(&data); std::hint::black_box(c.sum()); });
+    let mut packed = Vec::new();
+    for level in [1, 6] {
+        timed(&format!("deflate {level}"), &mut || { let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level)); z.write_all(&data).unwrap(); packed = z.finish().unwrap(); });
+    }
+    timed("inflate", &mut || { let mut out = Vec::new(); flate2::read::DeflateDecoder::new(&packed[..]).read_to_end(&mut out).unwrap(); });
+    timed("copy", &mut || { std::hint::black_box(data.clone()); });
+    {
+        use aes_gcm::aead::{AeadInPlace, KeyInit};
+        let a = aes_gcm::Aes128Gcm::new(&[7; 16].into());
+        let b = aes_gcm::Aes256Gcm::new(&[7; 32].into());
+        let c = chacha20poly1305::ChaCha20Poly1305::new(&[7; 32].into());
+        timed("aes-128-gcm", &mut || for part in data.chunks(16384) { a.encrypt_in_place(&[1; 12].into(), b"", &mut part.to_vec()).unwrap(); });
+        timed("aes-256-gcm", &mut || for part in data.chunks(16384) { b.encrypt_in_place(&[1; 12].into(), b"", &mut part.to_vec()).unwrap(); });
+        timed("chacha20-poly1305", &mut || for part in data.chunks(16384) { c.encrypt_in_place(&[1; 12].into(), b"", &mut part.to_vec()).unwrap(); });
+    }
+    #[cfg(feature = "ish")]
+    timed("tls-psk", &mut || device::tls_psk::sealing(&data));
+    #[cfg(feature = "ish")]
+    for bytes in [16, 32] {
+        let gcm = fast::gcm::Gcm::new(&vec![7; bytes]);
+        timed(&format!("fast aes-{}-gcm", bytes * 8), &mut || for part in data.chunks(16384) { std::hint::black_box(gcm.seal(&[1; 12], b"", &mut part.to_vec())); });
+    }
+    timed("tcp checksum", &mut || for part in data.chunks(8132) { std::hint::black_box(device::tcp::checksum(&[part])); });
+    Ok(())
+}
+
 /// `sibootx dev sign <in.ipa> <out.ipa> <cert.der> <key.pk8.der> <team>`
 /// (debug builds only): signs an IPA as an install does, with a stand-in
 /// profile and the entitlements every profile has, for checking the
 /// signatures off the iPhone.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "dev"))]
 fn dev(args: &[String]) -> Result<(), String> {
     use plist::Value;
     use sign::bundle::{self, Kind, Plan, Signing};
+    if args.first().is_some_and(|a| a == "speed") {
+        return speed();
+    }
     let usage = "dev sign <in.ipa> <out.ipa> <cert.der> <key.pk8.der> <team>";
     let [what, input, output, cert, key, team] = args else { return Err(usage.into()) };
     if what != "sign" {
@@ -997,8 +1054,13 @@ fn dev(args: &[String]) -> Result<(), String> {
         use rsa::pkcs8::DecodePrivateKey;
         rsa::RsaPrivateKey::from_pkcs8_der(&std::fs::read(key).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
     };
+    #[cfg(feature = "ish")]
+    let cpu = || rt::cpu::spent().as_secs_f64();
+    #[cfg(not(feature = "ish"))]
+    let cpu = || 0.0;
     let started = std::time::Instant::now();
     let mut ipa = bundle::Ipa::read(std::path::Path::new(input), &|_, _| {})?;
+    say(&format!("read in {:.1} s, CPU {:.1} s", started.elapsed().as_secs_f64(), cpu()));
     let main = ipa.main_app()?;
     let main_new = install::new_identifier(&main.id, team);
     let mut entitlements = plist::Dictionary::new();
@@ -1018,8 +1080,9 @@ fn dev(args: &[String]) -> Result<(), String> {
         bundles: planned, info_edits: Default::default(), add_files: vec![], loads: Default::default(),
     };
     bundle::sign(&mut ipa, &plan, &mut |n, t| say(&format!("signed {n} of {t}")))?;
+    say(&format!("signed at {:.1} s, CPU {:.1} s", started.elapsed().as_secs_f64(), cpu()));
     let size = ipa.write(std::path::Path::new(output))?;
-    say(&format!("{size} bytes in {:.1} s", started.elapsed().as_secs_f64()));
+    say(&format!("{size} bytes in {:.1} s, CPU {:.1} s", started.elapsed().as_secs_f64(), cpu()));
     Ok(())
 }
 

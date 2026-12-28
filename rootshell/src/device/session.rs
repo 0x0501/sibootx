@@ -968,7 +968,7 @@ impl Tunnel {
             }
             Err(e) => return Err(OpenError::Failed(format!("lockdown: {e}"))),
         };
-        logf!("device: CoreDeviceProxy up through lockdownd ({})", if writer.is_tls() { "TLS" } else { "plain" });
+        logf!("device: CoreDeviceProxy up through lockdownd ({})", writer.said());
         let keep = Keep::Lockdown(beat);
         let (stack, rsd_port) = Tunnel::start(Reading::Lockdown(reader), Writing::Lockdown(writer)).await?;
         Ok(Tunnel { keep, stack, rsd_port })

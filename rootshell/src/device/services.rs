@@ -395,7 +395,7 @@ pub async fn upload(session: &Session, ipa: &std::path::Path, remote: &str, prog
     -> Result<(), Fault>
 {
     use std::io::{Seek, SeekFrom};
-    let started = std::time::Instant::now();
+    let (started, used) = (std::time::Instant::now(), crate::rt::Used::now());
     let mut file = std::fs::File::open(ipa).map_err(|e| Fault::Refused(e.to_string()))?;
     let size = file.metadata().map_err(|e| Fault::Refused(e.to_string()))?.len();
     let mut afc = Afc::open(session).await.map_err(fault)?;
@@ -419,8 +419,8 @@ pub async fn upload(session: &Session, ipa: &std::path::Path, remote: &str, prog
         progress("Sending", (done * 100 / total.max(1)) as u32);
     }).await.map_err(fault)?;
     let secs = started.elapsed().as_secs_f64();
-    crate::logf!("install: sent {} MB in {secs:.1} s ({:.1} MB/s)", (size - there) / 1_000_000,
-                 (size - there) as f64 / 1e6 / secs.max(0.001));
+    crate::logf!("install: sent {} MB in {secs:.1} s ({:.1} MB/s{})", (size - there) / 1_000_000,
+                 (size - there) as f64 / 1e6 / secs.max(0.001), used.said());
     Ok(())
 }
 
@@ -474,6 +474,11 @@ pub async fn install_staged(session: &Session, remote: &str, progress: &mut dyn 
         Err(Fault::Lost(why)) if sent => Err(Fault::Unconfirmed(why)),
         Err(Fault::Lost(why)) => Err(Fault::Lost(why)),
         done => {
+            // What iOS refused may have come of what was known of the IPA: the next try hashes all of it.
+            #[cfg(feature = "ish")]
+            if done.is_err() {
+                crate::sign::known::forget();
+            }
             clear_staging(session).await;
             done
         }

@@ -43,12 +43,42 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.13.0
+
+**Much less work for the iPhone.** iSH emulates its processor, and what siboot X calculates (hashes, encryption,
+compression) costs many times what it would in an app. In a log of 1.12.1, signing iLoader X took 33 seconds, sending it
+went at half a megabyte a second, and iOS stopped iSH in the middle.
+
+| In iSH's own code, on a Linux computer (not an iPhone) | 1.12.1 | 1.13.0 |
+|---|---|---|
+| Encrypting what goes to the iPhone, Direct Connection (AES-128-GCM) | 0.35 MB/s | 5.7 MB/s |
+| Hashing an app's pages (SHA-256) | 1.1 MB/s | 5.1 MB/s |
+| Signing and packing iLoader X, the first time: processor time | 82 s | 56 s, on three threads |
+| The same IPA again | 82 s | 10 s |
+| iLoader X, signed | 30.2 MB | 27.1 MB |
+
+- **Encryption by tables**, for Direct Connection, Loopback's tunnel and every download and sign-in.
+- **Four pages, or four files, hashed at a time**, and signing on three threads.
+- **What didn't change isn't packed again.** Signing changes the beginning and the end of an executable: what lies
+  between goes into the signed IPA as it was packed. That's quicker, and there's less to send.
+- **An IPA already signed is remembered.** A refresh, or a second try, of the same file hashes only what changed. An
+  install iOS refuses makes siboot X forget it, and the next one starts from nothing.
+- **Pauses.** After 40 seconds of the processor in a minute, siboot X rests in between (on that
+  computer the first signing took 68 seconds with them). iOS is said to end apps that use
+  more than 80 % for a minute in the background; Apple documents no figure, and whether that's what stopped iSH isn't known.
+- **The log says more:** the processor time signing and sending took, how much siboot X had used when iOS stopped iSH, and
+  the encryption the iPhone chose. "connection" says Direct Connection when that's what answers.
+
+The calculations that use the processor's SSE2 are checked against the usual ones as siboot X starts using them: iSH gets
+a few of its instructions wrong, and where a result differs siboot X goes on the slow way and the log says so.
+
 ## What's new in 1.12.1
 
 From a log of 1.12.0 on an iPhone with iOS 27: an install went well, but siboot X noted twice that iOS had stopped iSH.
 
 - **Asked again sooner.** Where positions come now and then (indoors), siboot X waited 15 seconds before asking iOS for
-  them again, and iOS stopped iSH before that. It asks after 6 now.
+  them again. It asks after 6 now. That wasn't what stopped iSH: in a log of 1.12.1 a position had come right before iOS
+  stopped it for two minutes ([1.13.0](#whats-new-in-1130)).
 - **"iOS stopped iSH" only when it did.** While iSH is busy signing, siboot X's watch can wait seconds for its turn, and
   took that for a stop. It looks at whether the work went on now, and the log says how old the last position was.
 - **A short stop that's over** (under 30 seconds) stays in the log and no longer in the page.
@@ -978,6 +1008,13 @@ rather than zlib-rs's (which also picks SIMD by CPUID: the `zlib-rs` feature,
 on for rootshell, off here) and TLS is rustls with RustCrypto's pure-Rust
 provider, no assembly. It's a static musl binary: iSH needs no package.
 
+`src/fast` is the exception: SHA-1, SHA-256 and GCM's hash with SSE2, in functions of their own. Every SSE2 instruction
+was run in iSH and on a real processor, and iSH gets these wrong: shifts by a register's count, `shufps` and `shufpd`,
+`movhlps`, `movlhps` and `movmskps`. The compiler picks some of them by itself to move words between lanes, so lanes are
+taken apart in functions built without SSE2. Each kernel checks itself against RustCrypto the first time (`sound`).
+
+`--features ish,dev` adds `sibootx dev speed`, what each calculation does in a second, and `sibootx dev sign`.
+
 The `ish` feature changes, against rootshell's build: pairing is a file
 import (`app.rs`, `pairing_question`); sockets are the system's
 (`src/rootshell/native.rs`, as in tests), with TLS in `src/rootshell/tls.rs`
@@ -1019,8 +1056,11 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
-- **siboot X 1.12.1 for iSH** (28 December 2026): on Linux, every test, and the i586 binary in iSH's own code with a
-  stand-in for `/dev/location`. **Not yet run on an iPhone.**
+- **siboot X 1.13.0 for iSH** (28 December 2026): on Linux, every test. In iSH's own code, for x86 and for ARM64 as on an
+  iPhone, the tests of the new calculations, and signing an app. iLoader X signed by 1.13.0 differs from the same signed
+  by 1.12.1 only in the signatures. **Not yet run on an iPhone.**
+- **siboot X 1.12.1 for iSH** (28 December 2026): on an iPhone, over Direct Connection: iLoader X signed in 33 seconds
+  and sent at 0.5 MB/s. iOS stopped iSH for 117 seconds meanwhile, and the upload went on from where it was.
 - **siboot X 1.12.0 for iSH** (28 December 2026): on an iPhone with iOS 27, iLoader X installed over Direct Connection:
   30 MB signed in 33 seconds and sent in 75. iOS stopped iSH meanwhile, and it went on.
 - **siboot X 1.11.4 for iSH** (28 December 2026): on Linux, every test. **Not yet run on an iPhone.**

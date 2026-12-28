@@ -37,7 +37,7 @@ fn config() -> Arc<ClientConfig> {
             let added = certs.flatten().filter(|c| roots.add(c.clone()).is_ok()).count();
             crate::logf!("tls: {added} certificate(s) trusted from extra-ca.pem");
         }
-        let provider = Arc::new(rustls_rustcrypto::provider());
+        let provider = crate::fast::gcm::provider();
         Arc::new(ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions()
             .expect("rustls-rustcrypto has TLS 1.2 and 1.3").with_root_certificates(roots).with_no_client_auth())
     }).clone()
