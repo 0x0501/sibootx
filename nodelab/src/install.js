@@ -483,7 +483,7 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '', kept
       if (room) [add, takesToken] = await ctx.courier.takes(build, hasToken);
       if (add) {
         loads[store.dir] = courier.LOAD_PATH;
-        addFiles.push([`${main.dir}/Frameworks/${courier.LIBRARY}`, courier.library()]);
+        addFiles.push([courier.libraryPath(store.dir), courier.library()]);
         log('install: the store gets SignInCourier, to open signed in');
       } else {
         log(`install: the store asks for the Apple ID itself (${!room ? 'no room for the library'

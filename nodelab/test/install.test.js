@@ -40,11 +40,12 @@ class FakePortal {
   }
 }
 
-async function sign(files, { build = null, refuseMemory = false, teamFree = true, appIds = [], opts = null, memory = '' } = {}) {
+async function sign(files, { build = null, refuseMemory = false, teamFree = true, appIds = [], opts = null, memory = '', gives = null } = {}) {
   const src = await h.makeIpa(require('path').join(h.scratch('in'), 'in.ipa'), files);
   const fake = new FakePortal(refuseMemory, memory);
   const team = new portal.Team('TEAM123456', 'Test', '', teamFree);
   const ctx = new install.Context(fake, team, '00008140-TEST', 'Test iPhone', async () => null, () => {}, () => {});
+  ctx.courier = gives;
   const sh = new install.Shared(cert, [...appIds]);
   const record = h.record();
   const prepared = await install.sign(ctx, sh, src, build, record, opts);
@@ -146,6 +147,26 @@ test('LiveContainer2 made as LiveContainer makes it', opt, async () => {
   assert.ok(!Object.keys(carried.out).some(n => n.includes('SideStoreApp')));
   assert.ok(!Object.keys(out).some(n => n.includes('PlugIns/')));
   await assert.rejects(sign(APP_WITH_WIDGET, { opts: new install.Options(false, true, '', '', 'LiveContainer3') }), install.InstallError);
+});
+
+test('the store finds the library it loads', opt, async () => {
+  // LiveContainer opens SideStore out of a framework, which dyld then takes for the app: what SideStore loads is looked
+  // for from its own binary, or it would open without it and say nothing.
+  const courier = require('../src/courier'), catalog = require('../src/catalog');
+  const exe = Buffer.from(h.macho(0x8000));
+  courier.TOKEN_MARKER.copy(exe, 0x1800);
+  const lc = 'Payload/LiveContainer.app', guest = lc + '/Frameworks/SideStoreApp.framework', alone = 'Payload/SideStore.app';
+  const store = dir => [[dir + '/Info.plist', h.info('com.SideStore.SideStore', 'SideStore'), 0o644], [dir + '/SideStore', exe, 0o755]];
+  const inside = [[lc + '/Info.plist', h.info('com.kdt.livecontainer', 'LiveContainer'), 0o644], [lc + '/LiveContainer', h.macho(0x8000), 0o755], ...store(guest)];
+  for (const [files, build, dir] of [[inside, catalog.LIVECONTAINER, guest], [store(alone), catalog.SIDESTORE, alone]]) {
+    const { prepared, out } = await sign(files, { build, gives: new courier.Choice(true, async () => ({}), async () => '') });
+    assert.ok(prepared.opensSignedIn && prepared.takesToken);
+    assert.ok(out[dir + '/SideStore'].includes(courier.LOAD_PATH));
+    const library = courier.LOAD_PATH.replace('@loader_path', dir);
+    assert.deepStrictEqual(Object.keys(out).filter(n => n.endsWith(courier.LIBRARY)), [library]);
+    const seal = plist.loads(out[dir + '/_CodeSignature/CodeResources']).files2['Frameworks/' + courier.LIBRARY];
+    assert.ok(Buffer.from(seal.hash2).equals(nodeCrypto.createHash('sha256').update(out[library]).digest()));
+  }
 });
 
 test('options are kept with the app', () => {

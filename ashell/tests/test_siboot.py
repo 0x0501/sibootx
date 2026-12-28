@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import helpers  # noqa: E402
 from helpers import identity, macho, make_ipa, scratch  # noqa: E402
-from sibootx import app as app_mod, catalog, handoff, http as http_mod, install, main, mobiledata, sources, state, web  # noqa: E402
+from sibootx import app as app_mod, catalog, courier, handoff, http as http_mod, install, main, mobiledata, sources, state, web  # noqa: E402
 from sibootx.apple import portal  # noqa: E402
 from sibootx.device import jit, services  # noqa: E402
 from sibootx.pairing import identity as pairing_identity, netinfo  # noqa: E402
@@ -349,13 +349,15 @@ class Install(unittest.TestCase):
             self.assertTrue(any(der.cert_info(install._cert(r)).subject == i.issuer for r in install.ROOTS), name)
         self.assertEqual(install.date(0), "1970-01-01")
 
-    def sign(self, files, build=None, refuse_memory=False, team_free=True, app_ids=(), opts=None, memory=""):
+    def sign(self, files, build=None, refuse_memory=False, team_free=True, app_ids=(), opts=None, memory="",
+             gives=None):
         src = os.path.join(scratch("in"), "in.ipa")
         make_ipa(src, files)
         fake = FakePortal(self.cert, refuse_memory, memory)
         team = portal.Team("TEAM123456", "Test", "", team_free)
         ctx = install.Context(fake, team, "00008140-TEST", "Test iPhone", lambda *a: None, lambda t: None,
                               lambda t, p: None)
+        ctx.courier = gives
         sh = install.Shared(self.cert, list(app_ids))
         self.record = record()
         prepared = install.sign(ctx, sh, src, build, self.record, opts)
@@ -450,6 +452,29 @@ class Install(unittest.TestCase):
         self.assertEqual(shared(self.sign(lc + inside)[1]), shared(fake))
         with self.assertRaises(install.InstallError):
             self.sign(self.APP_WITH_WIDGET, opts=install.Options(copy="LiveContainer3"))
+
+    def test_the_store_finds_the_library_it_loads(self):
+        # LiveContainer opens SideStore out of a framework, which dyld then takes for the app: what SideStore loads is
+        # looked for from its own binary, or it would open without it and say nothing.
+        exe = bytearray(macho(0x8000))
+        exe[0x1800:0x1800 + len(courier.TOKEN_MARKER)] = courier.TOKEN_MARKER
+        lc = "Payload/LiveContainer.app"
+        guest = lc + "/Frameworks/SideStoreApp.framework"
+        inside = [(lc + "/Info.plist", info("com.kdt.livecontainer", "LiveContainer"), 0o644),
+                  (lc + "/LiveContainer", macho(0x8000), 0o755),
+                  (guest + "/Info.plist", info("com.SideStore.SideStore", "SideStore"), 0o644),
+                  (guest + "/SideStore", bytes(exe), 0o755)]
+        alone = [("Payload/SideStore.app/Info.plist", info("com.SideStore.SideStore", "SideStore"), 0o644),
+                 ("Payload/SideStore.app/SideStore", bytes(exe), 0o755)]
+        for files, build, store in ((inside, catalog.LIVECONTAINER, guest), (alone, catalog.SIDESTORE, "Payload/SideStore.app")):
+            given = courier.Choice(True, lambda: object(), lambda name: "")
+            prepared, _, out = self.sign(files, build=build, gives=given)
+            self.assertTrue(prepared.opens_signed_in and prepared.takes_token)
+            self.assertIn(courier.LOAD_PATH.encode(), out[store + "/SideStore"])
+            library = courier.LOAD_PATH.replace("@loader_path", store)
+            self.assertEqual([n for n in out if n.endswith(courier.LIBRARY)], [library])
+            seal = plistlib.loads(out[store + "/_CodeSignature/CodeResources"])["files2"]
+            self.assertEqual(seal["Frameworks/" + courier.LIBRARY]["hash2"], hashlib.sha256(out[library]).digest())
 
     def test_options_are_kept_with_the_app(self):
         self.assertEqual(install.custom_identifier("com.me.app", "TEAM123456"), "com.me.app.TEAM123456")

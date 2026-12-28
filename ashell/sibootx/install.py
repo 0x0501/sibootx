@@ -596,7 +596,7 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios="", kept=None):
             add, takes_token = ctx.courier.takes(build, has_token) if room else (False, False)
             if add:
                 loads[store.dir] = courier.LOAD_PATH
-                add_files.append(("%s/Frameworks/%s" % (main.dir, courier.LIBRARY), courier.library()))
+                add_files.append((courier.library_path(store.dir), courier.library()))
                 log("install: the store gets SignInCourier, to open signed in")
             else:
                 log("install: the store asks for the Apple ID itself (%s)" % (

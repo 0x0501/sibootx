@@ -753,7 +753,7 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
             takes_token = token;
             if add {
                 loads.insert(b.dir.clone(), courier::LOAD_PATH.to_string());
-                add_files.push((format!("{}/Frameworks/{}", main.dir, courier::LIBRARY), courier::BINARY.to_vec()));
+                add_files.push((courier::library_path(&b.dir), courier::BINARY.to_vec()));
                 logf!("install: the store gets SignInCourier, to open signed in");
             } else {
                 logf!("install: the store asks for the Apple ID itself ({})",

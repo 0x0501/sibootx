@@ -394,6 +394,12 @@ store's Keychain and deletes it. A note nobody opens isn't used after 7 days.
 - **AltStore, and older SideStore builds, take only the password.** The install asks **Open it signed in?** and checks
   the password with Apple before the store gets it; siboot X never saves it. With **Hand over the password without
   asking** on (off by default), one typed since siboot X opened goes without the question.
+- **Inside LiveContainer the library wasn't loaded at all** until 28 December 2026: LiveContainer has iOS take SideStore
+  for the app before it opens it, so a library in the app's folder isn't found, and nothing says so. It's now beside
+  SideStore itself. SideStore also signs itself out at its first launch and in the clean-up after an update: the library
+  passes over that where it can, and for half a minute puts back a sign-in that went. To see whether it ran: once
+  SideStore has been opened, `signin-courier.plist` is gone from LiveContainer › SideStore › Library › Preferences in
+  the Files app.
 - **The “File Password” at every launch** comes from an old, plain `Account.sideconf` that newer SideStore builds can't
   import, and no password opens it: the install deletes it. One you exported from SideStore, encrypted, stays.
 - Until the store is opened, the note is a file in its container. In LiveContainer that's inside Documents, which the

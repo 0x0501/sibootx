@@ -1802,8 +1802,11 @@ pub mod tests {
             bundles: HashMap::from([("Payload/A.app".to_string(),
                                      Signing { new_id: "com.a.T".into(), profile: b"profile".to_vec(), entitlements: ent })]),
             info_edits: HashMap::new(),
-            add_files: vec![(format!("Payload/A.app/Frameworks/{}", courier::LIBRARY), courier::BINARY.to_vec())],
-            loads: HashMap::from([("Payload/A.app".to_string(), courier::LOAD_PATH.to_string())]),
+            // As a store in a framework too, as LiveContainer has SideStore.
+            add_files: ["Payload/A.app", "Payload/A.app/Frameworks/F.framework"]
+                .map(|d| (courier::library_path(d), courier::BINARY.to_vec())).to_vec(),
+            loads: ["Payload/A.app", "Payload/A.app/Frameworks/F.framework"]
+                .map(|d| (d.to_string(), courier::LOAD_PATH.to_string())).into(),
         };
         let mut steps = Vec::new();
         sign(&mut ipa, &plan, &mut |n, t| steps.push((n, t))).unwrap();
@@ -1834,8 +1837,13 @@ pub mod tests {
         // SignInCourier: loaded by the app alone, signed and sealed as its other libraries.
         let loads = |b: &[u8]| b.windows(courier::LOAD_PATH.len()).any(|w| w == courier::LOAD_PATH.as_bytes());
         let (library, name) = (read("Payload/A.app/Frameworks/SignInCourier.dylib").0, "Frameworks/SignInCourier.dylib");
-        assert!(loads(&exe) && !loads(&read("Payload/A.app/Frameworks/F.framework/F").0) && library != courier::BINARY);
+        assert!(loads(&exe) && loads(&read("Payload/A.app/Frameworks/F.framework/F").0) && library != courier::BINARY);
         assert_eq!(hash(name), Sha256::digest(&library).to_vec());
+        assert!(!loads(&read("Payload/A.app/Frameworks/libx.dylib").0));
+        let inside: Dictionary =
+            plist::from_bytes(&read("Payload/A.app/Frameworks/F.framework/_CodeSignature/CodeResources").0).unwrap();
+        let sealed = inside["files2"].as_dictionary().unwrap()[name].as_dictionary().unwrap()["hash2"].as_data().unwrap();
+        assert_eq!(sealed, &Sha256::digest(read(&courier::library_path("Payload/A.app/Frameworks/F.framework")).0)[..]);
         assert!(blob_at(&exe, 0x10000).is_some());
         assert_eq!(read("Payload/A.app/res.txt").0, b"resource".repeat(5000));
     }

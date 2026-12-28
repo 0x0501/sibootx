@@ -15,7 +15,11 @@ const resources = require('./resources');
 const { line: log } = require('./log');
 
 const LIBRARY = 'SignInCourier.dylib';
-const LOAD_PATH = '@executable_path/Frameworks/' + LIBRARY;
+// From the store's own binary: LiveContainer has dyld take SideStore's for the app's executable before it opens it, so
+// @executable_path isn't the app's folder there.
+const LOAD_PATH = '@loader_path/Frameworks/' + LIBRARY;
+/** Where LOAD_PATH looks for it, for the store whose binary is in `storeDir`. */
+const libraryPath = storeDir => `${storeDir}/Frameworks/${LIBRARY}`;
 // In every SideStore build that signs in with a token: the Keychain name it keeps it under.
 const TOKEN_MARKER = Buffer.from('appleIDXcodeToken');
 // How long a store that isn't opened keeps its note: the library throws away an older one unread.
@@ -100,4 +104,4 @@ async function leave(write, name, build, takesToken, signIn, udid, ios, now) {
   return '';
 }
 
-module.exports = { LIBRARY, LOAD_PATH, TOKEN_MARKER, LIFETIME, BUILDS, SERVICES, library, notePath, limitsActiveApps, note, Choice, leave };
+module.exports = { LIBRARY, LOAD_PATH, libraryPath, TOKEN_MARKER, LIFETIME, BUILDS, SERVICES, library, notePath, limitsActiveApps, note, Choice, leave };

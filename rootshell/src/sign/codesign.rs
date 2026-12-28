@@ -790,7 +790,7 @@ pub mod tests {
     /// page hashes of the final bytes, and a CMS OpenSSL verifies.
     #[test]
     fn a_library_is_loaded_weakly() {
-        const PATH: &str = "@executable_path/Frameworks/SignInCourier.dylib";
+        const PATH: &str = "@loader_path/Frameworks/SignInCourier.dylib";
         let exe = macho(0x8000);
         let d = weak_load(&exe, PATH).unwrap();
         assert_eq!(d.len(), exe.len());

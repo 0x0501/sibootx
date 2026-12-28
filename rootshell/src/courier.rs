@@ -26,7 +26,13 @@ use crate::catalog::{version_numbers, Build};
 use crate::handoff::SignIn;
 
 pub const LIBRARY: &str = "SignInCourier.dylib";
-pub const LOAD_PATH: &str = "@executable_path/Frameworks/SignInCourier.dylib";
+/// From the store's own binary: LiveContainer has dyld take SideStore's for the app's executable before it opens it, so
+/// `@executable_path` isn't the app's folder there.
+pub const LOAD_PATH: &str = "@loader_path/Frameworks/SignInCourier.dylib";
+/// Where `LOAD_PATH` looks for it, for the store whose binary is in `store_dir`.
+pub fn library_path(store_dir: &str) -> String {
+    format!("{store_dir}/Frameworks/{LIBRARY}")
+}
 /// The library, as iLoader X builds it.
 pub const BINARY: &[u8] = include_bytes!("../assets/SignInCourier.bin");
 /// In every SideStore build that signs in with a token: the Keychain name it
@@ -196,6 +202,13 @@ pub mod tests {
 
     fn part<'a>(d: &'a Dictionary, k: &str) -> &'a Dictionary {
         d[k].as_dictionary().unwrap()
+    }
+
+    #[test]
+    fn the_library_is_where_the_store_looks() {
+        for dir in ["Payload/SideStore.app", "Payload/LiveContainer.app/Frameworks/SideStoreApp.framework"] {
+            assert_eq!(LOAD_PATH.replace("@loader_path", dir), library_path(dir));
+        }
     }
 
     #[test]

@@ -23,7 +23,9 @@ from .device import services
 from .log import line as log
 
 LIBRARY = "SignInCourier.dylib"
-LOAD_PATH = "@executable_path/Frameworks/" + LIBRARY
+# From the store's own binary: LiveContainer has dyld take SideStore's for the app's executable before it opens it, so
+# @executable_path isn't the app's folder there.
+LOAD_PATH = "@loader_path/Frameworks/" + LIBRARY
 # In every SideStore build that signs in with a token: the Keychain name it keeps it under.
 TOKEN_MARKER = b"appleIDXcodeToken"
 # How long a store that isn't opened keeps its note: the library throws away an older one unread.
@@ -38,6 +40,11 @@ SERVICES = {catalog.SIDESTORE: ["com.SideStore.SideStore"],
 
 def library():
     return pkgutil.get_data(__package__, "assets/SignInCourier.bin")
+
+
+def library_path(store_dir):
+    """Where LOAD_PATH looks for it, for the store whose binary is in `store_dir`."""
+    return "%s/Frameworks/%s" % (store_dir, LIBRARY)
 
 
 def note_path(build):
