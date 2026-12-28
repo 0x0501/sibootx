@@ -243,6 +243,7 @@ pub fn forget_current() {
             let _ = std::fs::remove_file(e.path());
         }
     }
+    crate::apple::accounts::forget_all();
     state::remove_tree(&state::path("app-icons"));
     crate::enterprise::forget();
 }

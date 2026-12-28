@@ -25,7 +25,7 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -55,6 +55,7 @@ const ART: &[(&str, &[u8])] = &[
     ("DevicesLogo", include_bytes!("../assets/art/DevicesLogo.png")),
     ("ProfilesLogo", include_bytes!("../assets/art/ProfilesLogo.png")),
     ("PortalLogo", include_bytes!("../assets/art/PortalLogo.png")),
+    ("LocationLogo", include_bytes!("../assets/art/LocationLogo.png")),
 ];
 /// A request's head must come this soon (Safari opens connections ahead of
 /// need and may never use them).
@@ -64,12 +65,17 @@ const BODY_WAIT: Duration = Duration::from_secs(60);
 /// siboot X quits after this long without the page in use or a task.
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
+#[derive(Clone)]
 struct Served {
     port: u16,
     key: String,
 }
 
-static SERVED: OnceLock<Served> = OnceLock::new();
+static SERVED: Mutex<Option<Served>> = Mutex::new(None);
+fn served() -> Option<Served> {
+    SERVED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 static LAST_USE: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// What a share has sent, and whether all of it went.
@@ -105,7 +111,7 @@ impl Share {
     }
 
     pub fn url(&self) -> String {
-        let port = SERVED.get().map_or(0, |s| s.port);
+        let port = served().map_or(0, |s| s.port);
         format!("http://127.0.0.1:{port}/share/{}/{}", self.id, crate::app::percent_encode(&self.name))
     }
 
@@ -170,13 +176,14 @@ fn used() {
 /// Serves the page on `listener` under `key`, each connection in a task of
 /// its own, until siboot X quits.
 pub async fn serve(app: App, listener: TcpListener, key: String) {
-    let _ = SERVED.set(Served { port: listener.port(), key });
+    *SERVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Served { port: listener.port(), key });
     used();
     let idle = app.clone();
     rt::spawn(async move {
         loop {
             rt::time::sleep(Duration::from_secs(5)).await;
-            if idle.busy() {
+            // An iPhone held somewhere would be let go of.
+            if idle.busy() || idle.location.holding() {
                 used();
                 continue;
             }
@@ -184,6 +191,7 @@ pub async fn serve(app: App, listener: TcpListener, key: String) {
             if since >= IDLE {
                 logf!("idle for {} minutes: quitting", IDLE.as_secs() / 60);
                 crate::rootshell::osc::say("siboot X quit after 10 idle minutes.");
+                idle.location.shut().await;
                 crate::state::end(0);
             }
         }
@@ -220,7 +228,7 @@ async fn read_some(stream: &mut TcpStream, buf: &mut [u8], wait: Duration) -> st
 }
 
 async fn handle(mut stream: TcpStream, app: App) -> std::io::Result<()> {
-    let Some(served) = SERVED.get() else { return Ok(()) };
+    let Some(served) = served() else { return Ok(()) };
     let mut buf = Vec::new();
     let mut chunk = vec![0u8; 16 * 1024];
     let end = loop {
@@ -288,9 +296,16 @@ async fn handle(mut stream: TcpStream, app: App) -> std::io::Result<()> {
         used();
         return json_reply(&mut stream, &reply).await;
     }
-    // An action's body: a picture for an icon, a certificate, a switch file
-    // (32 MB at most, base64) are the big ones.
-    let most = if route == "/api/switch" { 48 << 20 } else { 4 << 20 };
+    // A tweak picked on the Customize page, or a route on the Location page.
+    if method == "POST" && (route == "/api/tweak" || route == "/api/route") {
+        used();
+        let reply = picked(&mut stream, &app, route == "/api/tweak", query, &buf[end..], length).await;
+        used();
+        return json_reply(&mut stream, &reply).await;
+    }
+    // An action's body: an icon at every size it has, a certificate, a switch
+    // file (32 MB at most, base64) are the big ones.
+    let most = if route == "/api/switch" { 48 << 20 } else { 8 << 20 };
     if length > most {
         return respond(&mut stream, "413 Too Large", "text/plain", b"", "no-store").await;
     }
@@ -310,6 +325,18 @@ async fn handle(mut stream: TcpStream, app: App) -> std::io::Result<()> {
             match ART.iter().find(|(n, _)| *n == name) {
                 Some((_, png)) => respond(&mut stream, "200 OK", "image/png", png, "private, max-age=86400").await,
                 None => respond(&mut stream, "404 Not Found", "text/plain", b"", "no-store").await,
+            }
+        }
+        ("GET", r) if r.starts_with("/map/") => {
+            let tile: Vec<Option<u32>> = r["/map/".len()..].strip_suffix(".png").unwrap_or("").split('/')
+                .map(|n| n.parse().ok().filter(|_| n.len() < 7 && n.bytes().all(|c| c.is_ascii_digit()))).collect();
+            let got = match tile[..] {
+                [Some(z), Some(x), Some(y)] => crate::maps::tile(z, x, y).await,
+                _ => Err(String::new()),
+            };
+            match got {
+                Ok((png, good)) => respond(&mut stream, "200 OK", "image/png", &png, &format!("private, max-age={good}")).await,
+                Err(_) => respond(&mut stream, "404 Not Found", "text/plain", b"", "no-store").await,
             }
         }
         ("GET", "/certificate") => {
@@ -436,6 +463,22 @@ fn reply(result: Result<(), String>) -> Value {
         Ok(()) => json!({"ok": true}),
         Err(e) => json!({"ok": false, "message": e}),
     }
+}
+
+/// What a page shows, or why it can't.
+fn shown(result: Result<Value, String>) -> Value {
+    match result {
+        Ok(mut v) => {
+            v["ok"] = json!(true);
+            v
+        }
+        Err(e) => json!({"ok": false, "message": e}),
+    }
+}
+
+/// The app a page of Customize is for: "custom", or one of iLoader X's builds.
+fn custom_key(r: &Value) -> Build {
+    Build::from_key(&s(r, "app")).unwrap_or(Build::Custom)
 }
 
 /// What a tap on the page asks for. Long work runs as a task, and the
@@ -625,10 +668,24 @@ async fn action(app: &App, r: &Value) -> Value {
                 app.source_download(&key, index).await
             }))
         }
-        "sign_out" => {
-            app.sign_out().await;
-            json!({"ok": true})
+        "sign_out" => reply(app.sign_out(&s(r, "email")).await),
+        "account_add" => reply(app.spawn_task("settings", "Add an Apple ID", |app| async move { app.add_account().await })),
+        "account_use" => reply(app.use_account(&s(r, "email")).await),
+        // Tools › Location (location.rs), for the page and the commands.
+        "location" => app.location.act(app, r).await,
+        // An app's Customize page (app/customizer.rs).
+        "customize" => shown(app.customizer.open(app, custom_key(r))),
+        "customize_get" => {
+            let build = custom_key(r);
+            reply(app.spawn_task("customize", &format!("Downloading {}", build.short()),
+                                 move |app| async move { app.customizer.fetch(&app, build).await }))
         }
+        "customize_set" => shown(app.customizer.set(app, custom_key(r), &r["choices"])),
+        "customize_icon" => shown(app.customizer.set_icon(app, custom_key(r), &r["pictures"])),
+        "customize_entitlements" => shown(app.customizer.set_entitlements(app, custom_key(r), &s(r, "name"), &s(r, "data"))),
+        "customize_reset" => shown(app.customizer.reset(app, custom_key(r))),
+        "crashes" => reply(app.spawn_task("crashes", "Looking for crash logs", |app| async move { app.find_crashes().await })),
+        "crash_log" => shown(app.crash_log(&s(r, "name"))),
         "forget_team" => {
             app.forget_team();
             json!({"ok": true})
@@ -757,7 +814,13 @@ async fn action(app: &App, r: &Value) -> Value {
         "settings" => {
             use crate::device::direct;
             let before = direct::enabled();
-            crate::state::save_settings(r.get("settings").unwrap_or(&Value::Null));
+            let mut patch = r.get("settings").cloned().unwrap_or(Value::Null);
+            if let Some(ip) = patch.as_object_mut().and_then(|p| p.remove("device_ip")) {
+                if let Err(e) = app.set_loopback_ip(ip.as_str().unwrap_or("")) {
+                    return json!({"ok": false, "message": e});
+                }
+            }
+            crate::state::save_settings(&patch);
             if direct::enabled() != before {
                 logf!("direct: turned {}", if before { "off" } else { "on" });
                 direct::go_ahead();
@@ -784,7 +847,8 @@ async fn action(app: &App, r: &Value) -> Value {
         // iSH's /dev/clipboard is the iPhone's pasteboard.
         "copy" => json!({"ok": copy(&s(r, "text"))}),
         "report" => match crate::doctor::report_issue(s(r, "kind") == "bug", &s(r, "title"), &s(r, "text"),
-                                                       r["logs"] == json!(true)).await {
+                                                       r["logs"] == json!(true),
+                                                       &if r["crashes"] == json!(true) { app.crash_logs() } else { vec![] }).await {
             Ok((url, whole, cut)) => {
                 // iSH has no way to open GitHub itself: the page's link does, on a tap.
                 let copied = cut && copy(&whole);
@@ -799,6 +863,8 @@ async fn action(app: &App, r: &Value) -> Value {
             let on = a == "devmode_on";
             reply(app.spawn_task("settings", "Developer Mode", move |app| async move { app.developer_mode(on).await }))
         }
+        // A command's (commands.rs), answered with what it found.
+        "check" if r["now"] == json!(true) => json!({"ok": true, "on": app.loopback_on().await}),
         "check" => {
             app.check_network();
             json!({"ok": true})
@@ -806,8 +872,10 @@ async fn action(app: &App, r: &Value) -> Value {
         "update" => reply(app.spawn_task("about", "Checking for updates", |app| async move { app.update_siboot().await })),
         "quit" => {
             logf!("quit from the page");
-            rt::spawn(async {
+            let app = app.clone();
+            rt::spawn(async move {
                 rt::time::sleep(Duration::from_millis(300)).await;
+                app.location.shut().await;
                 crate::state::end(0);
             });
             json!({"ok": true})
@@ -816,36 +884,74 @@ async fn action(app: &App, r: &Value) -> Value {
     }
 }
 
-/// An IPA picked from Files: written to downloads/Custom.ipa a few MB at a
-/// time (never all in memory), then read for what it is.
+/// An IPA picked from Files, read for what it is.
 async fn upload(stream: &mut TcpStream, app: &App, first: &[u8], length: usize) -> Value {
-    use std::io::Write;
-    const PIECE: usize = 4 << 20;
     let fail = |m: &str| json!({"ok": false, "message": m});
-    if length == 0 || length == usize::MAX {
-        return fail("The file is empty.");
-    }
     if app.busy() {
         return fail("siboot X is busy. Try again when it’s done.");
     }
-    let dir = crate::catalog::downloads_dir();
-    let _ = crate::rootshell::files::make_dirs(&dir);
-    let part = dir.join("Custom.part");
-    let Ok(mut file) = std::fs::File::create(&part) else { return fail("Couldn't save the file.") };
-    let mut piece = vec![0u8; PIECE];
-    let mut filled = first.len().min(length);
+    let part = crate::catalog::downloads_dir().join(crate::app::CUSTOM_PART);
+    if let Err(e) = received(stream, &part, first, length).await {
+        return fail(e);
+    }
+    if !crate::catalog::is_zip(&part) {
+        let _ = std::fs::remove_file(&part);
+        return fail("That file isn't an IPA.");
+    }
+    match app.set_custom(&part) {
+        Ok(custom) => json!({"ok": true, "custom": custom}),
+        Err(e) => fail(&e),
+    }
+}
+
+/// A small file picked for a tool's page, kept only while it's read: a tweak
+/// for the app the query names, or a route.
+async fn picked(stream: &mut TcpStream, app: &App, tweak: bool, query: &str, first: &[u8], length: usize) -> Value {
+    let field = |k: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(n, _)| *n == k)
+        .map(|(_, v)| String::from_utf8_lossy(&percent_decode(&v.replace('+', " "))).into_owned()).unwrap_or_default();
+    let part = crate::state::path(if tweak { "tweak.part" } else { "route.part" });
+    if let Err(e) = received(stream, &part, first, length).await {
+        return json!({"ok": false, "message": e});
+    }
+    let name = field("name");
+    let result = if tweak {
+        app.customizer.add_tweak(app, custom_key(&json!({"app": field("app")})), &name, &part)
+    } else {
+        let name = name.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("route");
+        std::fs::read(&part).map_err(|e| e.to_string()).and_then(|data| app.location.load(&data, name))
+    };
+    let _ = std::fs::remove_file(&part);
+    if let Err(e) = &result {
+        logf!("{}: not read: {e}", if tweak { "customize: a tweak" } else { "location: a route" });
+    }
+    shown(result)
+}
+
+/// Writes the file sent to `part` a few MB at a time (never all in memory);
+/// why it couldn't, with nothing left of it.
+async fn received(stream: &mut TcpStream, part: &std::path::Path, first: &[u8], length: usize) -> Result<(), &'static str> {
+    use std::io::Write;
+    const PIECE: usize = 4 << 20;
+    if length == 0 || length == usize::MAX {
+        return Err("The file is empty.");
+    }
+    let _ = part.parent().map(crate::rootshell::files::make_dirs);
+    let mut file = std::fs::File::create(part).map_err(|_| "Couldn't save the file.")?;
+    let mut piece = vec![0u8; PIECE.min(length)];
+    // The head came with at most a chunk of it.
+    let mut filled = first.len().min(piece.len());
     piece[..filled].copy_from_slice(&first[..filled]);
-    let mut received = filled;
+    let mut got = filled;
     let mut saved = true;
-    while received < length {
-        let want = (PIECE - filled).min(length - received);
+    while got < length {
+        let want = (piece.len() - filled).min(length - got);
         let n = read_some(stream, &mut piece[filled..filled + want], BODY_WAIT).await.unwrap_or(0);
         if n == 0 {
             break;
         }
         filled += n;
-        received += n;
-        if filled == PIECE {
+        got += n;
+        if filled == piece.len() {
             saved = rt::block_in_place(|| file.write_all(&piece)).is_ok();
             filled = 0;
             if !saved {
@@ -857,31 +963,74 @@ async fn upload(stream: &mut TcpStream, app: &App, first: &[u8], length: usize) 
         saved = rt::block_in_place(|| file.write_all(&piece[..filled])).is_ok();
     }
     drop(file);
-    if !saved || received < length {
-        let _ = std::fs::remove_file(&part);
-        return fail(if saved { "Sending stopped before the end." } else { "Couldn't save the file (is the iPhone full?)." });
+    if !saved || got < length {
+        let _ = std::fs::remove_file(part);
+        return Err(if saved { "Sending stopped before the end." } else { "Couldn't save the file (is the iPhone full?)." });
     }
-    if !crate::catalog::is_zip(&part) {
-        let _ = std::fs::remove_file(&part);
-        return fail("That file isn't an IPA.");
-    }
-    let dest = dir.join("Custom.ipa");
-    if let Err(e) = crate::rootshell::files::replace(&part, &dest) {
-        return fail(&e.to_string());
-    }
-    match app.set_custom(&dest) {
-        Ok(custom) => json!({"ok": true, "custom": custom}),
-        Err(e) => {
-            let _ = std::fs::remove_file(&dest);
-            fail(&e)
-        }
-    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use base64::Engine;
+
+    /// The page's own requests, over its real address.
+    #[test]
+    #[cfg_attr(not(feature = "ish"), ignore = "rootshell's sockets wait for each other on this one thread")]
+    fn files_picked_and_what_a_tap_asks() {
+        let _home = crate::state::test_home();
+        crate::state::remove_tree(&crate::state::path("customize"));
+        rt::block_on(async {
+            let listener = TcpListener::bind(crate::free_port(None)).unwrap();
+            let url = format!("http://127.0.0.1:{}/k", listener.port());
+            let app = App::new();
+            let server = rt::spawn(serve(app.clone(), listener, "k".into()));
+            let client = crate::http::Client::builder().timeout(Duration::from_secs(20)).fresh_connections().build();
+            let act = |r: Value| {
+                let ask = client.post(format!("{url}/api/action")).json(&r);
+                async move { ask.send().await.unwrap().json::<Value>().await.unwrap() }
+            };
+            let send = |to: &str, data: Vec<u8>| {
+                let ask = client.post(format!("{url}/api/{to}")).body(data);
+                async move { ask.send().await.unwrap().json::<Value>().await.unwrap() }
+            };
+            // An IPA over more than one piece, then a tweak for it.
+            let noise: Vec<u8> = (0..2_500_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+            let files = crate::tweaks::tests::app_files(&[], &[("noise", noise)]);
+            let ipa = std::fs::read(crate::tweaks::tests::ipa_at("web.ipa", &files)).unwrap();
+            assert!(ipa.len() > 8 << 20);
+            let got = send("upload", ipa).await;
+            assert_eq!((&got["ok"], &got["custom"]["bundle_id"]), (&json!(true), &json!("com.a")), "{got}");
+            let library = crate::sign::macho::tests::plain(&[crate::sign::macho::tests::SYSTEM]);
+            let got = send("tweak?app=custom&name=My%20tweak.dylib", library).await;
+            assert_eq!((&got["ok"], &got["tweaks"][0]["name"]), (&json!(true), &json!("My tweak.dylib")), "{got}");
+            assert_eq!(send("tweak?app=custom&name=x", vec![]).await["message"], "The file is empty.");
+            assert_eq!(send("tweak?app=custom&name=x", b"no tweak".to_vec()).await["ok"], false);
+            assert_eq!(send("upload", b"no zip".to_vec()).await["message"], "That file isn't an IPA.");
+            assert!(["tweak.part", "route.part"].iter().all(|n| !crate::state::path(n).exists()));
+            let gpx = r#"<gpx><trk><trkseg><trkpt lat="45" lon="9"/><trkpt lat="45.001" lon="9"/></trkseg></trk></gpx>"#;
+            assert_eq!(send("route?name=Way.gpx", gpx.into()).await["ok"], true);
+            assert_eq!(app.location.shown()["route"]["name"], "Way");
+            let got = act(json!({"action": "customize", "app": "custom"})).await;
+            assert_eq!((&got["ok"], &got["contents"]["name"]), (&json!(true), &json!("Ay")));
+            assert_eq!(act(json!({"action": "customize_set", "app": "custom", "choices": {"name": "Bee"}})).await["choices"]["name"], "Bee");
+            assert_eq!(act(json!({"action": "customize_reset", "app": "custom"})).await["ok"], true);
+            assert_eq!(act(json!({"action": "settings", "settings": {"device_ip": "x"}})).await["ok"], false);
+            assert_eq!(act(json!({"action": "settings", "settings": {"device_ip": "", "sounds": false}})).await["ok"], true);
+            assert_eq!(app.snapshot()["settings"]["sounds"], false);
+            assert_eq!(act(json!({"action": "settings", "settings": {"sounds": true}})).await["ok"], true);
+            for wrong in [json!({"action": "crash_log", "name": "../x"}), json!({"action": "account_use", "email": "x@example.com"}),
+                          json!({"action": "location", "do": "nothing"})] {
+                assert_eq!(act(wrong.clone()).await["ok"], false, "{wrong}");
+            }
+            for tile in ["map/1/2.png", "map/+1/0/0.png", "map/99/0/0.png", "map/x/0/0.png", "map/1/2/3/4.png"] {
+                assert_eq!(client.get(format!("{url}/{tile}")).send().await.unwrap().status().as_u16(), 404, "{tile}");
+            }
+            server.abort();
+            app.reset().await;
+        });
+    }
 
     #[test]
     fn sidestores_answer_is_read() {

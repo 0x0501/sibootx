@@ -116,7 +116,7 @@ test("the iPhone's", async () => {
   patch(App, 'writePairing', async () => 'Written.');
   patch(App, 'checkLoopback', async function () { this.i.device.vpn = true; });
   patch(App, 'importPairing', (data, name) => [null, `${name}: ${Buffer.from(data, 'base64')}`]);
-  patch(App, 'exportPairing', () => ({ name: 'rp.plist', data: Buffer.from('p').toString('base64') }));
+  patch(appMod.App, 'pairingFile', () => ({ name: 'rp.plist', data: Buffer.from('p').toString('base64') }));
   fs.writeFileSync(state.path('in.plist'), 'x');
   for (const running of [false, true]) {
     if (running) await serve();

@@ -242,7 +242,7 @@ async function pairing(words, there) {
     if (!isA(folder, 'isDirectory')) throw new Refused(`There's no folder ${folder}.`);
     let file;
     try {
-      file = new appMod.App().exportPairing();
+      file = appMod.App.pairingFile();
       fs.writeFileSync(path.join(folder, file.name), Buffer.from(file.data, 'base64'));
     } catch (e) { throw new Refused("Can't save the pairing file: " + appMod.words(e)); }
     log('pairing: saved by a command');

@@ -1951,7 +1951,12 @@ class Housekeeping(unittest.TestCase):
         install.save([install.Installed(bundle_id="a.b.T", name="A")])
         state.save_settings({"theme": "light"})
         a = app_mod.App()
+        a.location.save_place("Home", [45.0, 9.0])
+        for folder in ("customize/x", "map"):
+            os.makedirs(state.path(folder), exist_ok=True)
         a.reset()
+        self.assertEqual((a.location.shown()["places"], app_mod.App().location.places), ([], []))
+        self.assertFalse(any(os.path.exists(state.path(n)) for n in ("places.json", "customize", "map")))
         self.assertEqual(install.installed(), [])
         self.assertEqual(state.settings()["theme"], "system")
         self.assertEqual(os.listdir(catalog.downloads_dir()) if os.path.isdir(catalog.downloads_dir()) else [], [])

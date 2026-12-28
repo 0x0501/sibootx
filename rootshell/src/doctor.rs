@@ -6,6 +6,7 @@
 use std::fmt::Write;
 use std::time::Duration;
 
+use crate::crashes::Report;
 #[cfg(feature = "ish")]
 use crate::device::direct;
 use crate::{apple, device::{services, session}, install, pairing::flow, rt, state};
@@ -198,7 +199,7 @@ fn private_words() -> Vec<String> {
 /// and what no log line shows (log.rs `scrub`).
 pub fn redact(text: &str, words: &[String]) -> String {
     let wordy = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let mut text = crate::log::scrub(text);
+    let mut text = text.to_string();
     for w in words {
         let mut out = String::with_capacity(text.len());
         let mut rest = text.as_str();
@@ -217,18 +218,24 @@ pub fn redact(text: &str, words: &[String]) -> String {
         out.push_str(rest);
         text = out;
     }
-    text
+    crate::log::scrub(&text)
 }
 
 /// A GitHub issue to open (`bug`: Report a problem, else Request or
 /// suggestion): (its address, the whole report, whether the address holds
 /// less: the log's oldest lines, or all of it when the text alone is too
 /// long, are then left for the clipboard).
-pub fn issue(bug: bool, title: &str, text: &str, log: Option<&str>, words: &[String]) -> (String, String, bool) {
+pub fn issue(bug: bool, title: &str, text: &str, log: Option<&str>, crashes: &[Report], words: &[String])
+             -> (String, String, bool) {
     let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let title = if squeeze(title).is_empty() { squeeze(text).chars().take(80).collect() } else { squeeze(title) };
     let title = format!("{}{}", if bug { "[Bug] " } else { "[Feature Request] " }, redact(&title, words));
-    let head = format!("{}\n\n{}", redact(text.trim(), words), environment());
+    let mut head = format!("{}\n\n{}", redact(text.trim(), words), environment());
+    // Each in a few lines (crashes::brief).
+    for c in crashes.iter().filter(|_| bug) {
+        head.push_str(&format!("\n\n<details><summary>{} crash, {}</summary>\n\n```\n{}\n```\n</details>", c.app, c.when(),
+                               redact(&c.brief, words)));
+    }
     let log: Vec<String> = match log {
         Some(l) if bug => redact(l, words).lines().map(str::to_string).collect(),
         _ => Vec::new(),
@@ -254,12 +261,13 @@ pub fn issue(bug: bool, title: &str, text: &str, log: Option<&str>, words: &[Str
 }
 
 /// `issue` with this run's private words and log.
-pub async fn report_issue(bug: bool, title: &str, text: &str, logs: bool) -> Result<(String, String, bool), String> {
+pub async fn report_issue(bug: bool, title: &str, text: &str, logs: bool, crashes: &[Report])
+                          -> Result<(String, String, bool), String> {
     if title.trim().is_empty() && text.trim().is_empty() {
         return Err(if bug { "Write what happened first." } else { "Write your request first." }.into());
     }
     let log = if bug && logs { Some(report(false).await) } else { None };
-    Ok(issue(bug, title, text, log.as_deref(), &private_words()))
+    Ok(issue(bug, title, text, log.as_deref(), crashes, &private_words()))
 }
 
 #[cfg(test)]
@@ -276,12 +284,16 @@ mod issue_tests {
         for n in 0..2000 {
             log.push_str(&format!("line {n} by me@example.com\n"));
         }
-        let (url, whole, cut) = issue(true, "", "It broke  badly", Some(&log), &words);
+        let (url, whole, cut) = issue(true, "", "It broke  badly", Some(&log), &[], &words);
         assert!(url.starts_with("https://github.com/iamgasgass/sibootX/issues/new?title=%5BBug%5D%20It%20broke%20badly"));
         assert!(url.len() <= URL_LIMIT && cut);
         assert!(url.contains("line%201999") && !url.contains("line%200%20"));
         assert!(!whole.contains("me@example.com") && whole.contains("line 0 by [hidden]"));
-        let (url, _, cut) = issue(false, "More", "Please", Some(&log), &words);
+        let crash = Report { app: "SideStore".into(), brief: "Exception by me@example.com".into(), ..Default::default() };
+        let (_, whole, _) = issue(true, "", "It broke", None, std::slice::from_ref(&crash), &words);
+        assert!(whole.contains("<summary>SideStore crash, ") && whole.contains("Exception by [hidden]\n```\n</details>"));
+        assert!(!issue(false, "More", "Please", None, &[crash], &words).1.contains("crash"));
+        let (url, _, cut) = issue(false, "More", "Please", Some(&log), &[], &words);
         assert!(url.contains("Feature%20Request") && url.ends_with("labels=enhancement") && !url.contains("line") && !cut);
     }
 }

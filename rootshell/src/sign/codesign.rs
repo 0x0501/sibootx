@@ -157,15 +157,21 @@ impl<'a> Thin<'a> {
                         last = last.max(seg.fileoff);
                     }
                     let nsects = le32(data, off + 64) as usize;
+                    let mut first = |o: u32| if o != 0 {
+                        first_section = Some(first_section.map_or(o, |f: u32| f.min(o)));
+                    };
                     for i in 0..nsects {
                         let s = off + 72 + i * 80;
                         if s + 80 > off + size {
                             break;
                         }
-                        let o = le32(data, s + 48);
-                        if o != 0 {
-                            first_section = Some(first_section.map_or(o, |f: u32| f.min(o)));
+                        // Zero-filled ones take no room in the file.
+                        if !matches!(le32(data, s + 64) & 0xFF, 0x1 | 0xC | 0x12) {
+                            first(le32(data, s + 48));
                         }
+                    }
+                    if nsects == 0 && seg.filesize > 0 {
+                        first(u32::try_from(seg.fileoff).unwrap_or(0));
                     }
                     if name.starts_with(b"__TEXT\0") {
                         text = Some(seg);
@@ -270,6 +276,13 @@ pub fn weak_load(data: &[u8], path: &str) -> Result<Vec<u8>, String> {
     }
     d[at + 24..at + 24 + path.len()].copy_from_slice(path.as_bytes());
     Ok(d)
+}
+
+/// (where its load commands end, where its first section's bytes start) of a
+/// thin Mach-O.
+pub fn commands_room(data: &[u8]) -> Result<(usize, Option<usize>), String> {
+    let m = Thin::parse(data)?;
+    Ok((32 + m.sizeofcmds as usize, m.first_section.map(|f| f as usize)))
 }
 
 pub fn macho_uuid(data: &[u8]) -> Option<String> {

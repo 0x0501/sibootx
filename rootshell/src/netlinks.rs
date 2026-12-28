@@ -129,7 +129,7 @@ fn tunnel_or_local(a: IpAddr) -> bool {
         IpAddr::V4(v) => {
             let o = v.octets();
             v.is_unspecified() || v.is_loopback() || v.is_link_local() || (o[0] == 10 && o[1] == 7)
-                || (o[0] == 172 && o[1] == 19)
+                || (o[0] == 172 && o[1] == 19) || o[..3] == loopback_v4().octets()[..3]
         }
         IpAddr::V6(v) => {
             let s = v.segments();
@@ -515,7 +515,7 @@ fn one_way_out() -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(test, allow(dead_code))]
 fn one_way_out() -> bool {
-    match (route_source("1.1.1.1:53".parse().unwrap()), route_source("10.7.0.1:62078".parse().unwrap())) {
+    match (route_source("1.1.1.1:53".parse().unwrap()), route_source((loopback_v4(), 62078).into())) {
         (Some(out), Some(back)) => out == back,
         _ => false,
     }
@@ -671,6 +671,16 @@ mod tests {
     }
 }
 
+/// Whether `ip` is an address of this iPhone: only those can be bound.
+pub fn is_own(ip: &str) -> bool {
+    ip.parse::<Ipv4Addr>().is_ok_and(|a| UdpSocket::bind((a, 0)).is_ok())
+}
+
+/// Where the loopback finds this iPhone (session::loopback_ip).
+pub fn loopback_v4() -> Ipv4Addr {
+    crate::device::session::loopback_ip().parse().unwrap_or(Ipv4Addr::new(10, 7, 0, 1))
+}
+
 /// Which app's tunnel carries 10.7.0.1, by this iPhone's address in it, as
 /// a-Shell's `loopback_kind` reads it: WireGuard's is 10.7.0.10
 /// (Loopback.conf), LocalDevVPN's 10.7.0.0; "Loopback" for any other (Clash
@@ -681,12 +691,14 @@ pub fn loopback_kind() -> &'static str {
         return k;
     }
     let Ok(u) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return "Loopback" };
-    if u.connect((Ipv4Addr::new(10, 7, 0, 1), 62078)).is_err() {
+    if u.connect((loopback_v4(), 62078)).is_err() {
         return "Loopback";
     }
     match u.local_addr().map(|a| a.ip()) {
         Ok(IpAddr::V4(v)) if v.octets() == [10, 7, 0, 10] => WIREGUARD,
         Ok(IpAddr::V4(v)) if v.octets() == [10, 7, 0, 0] => LOCALDEVVPN,
+        // Settings' Device IP is for a LocalDevVPN whose addresses were changed.
+        Ok(IpAddr::V4(_)) if loopback_v4() != Ipv4Addr::new(10, 7, 0, 1) => LOCALDEVVPN,
         _ => "Loopback",
     }
 }

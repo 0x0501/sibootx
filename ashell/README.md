@@ -302,6 +302,10 @@ only: **not run on an iPhone yet**.
   a route along streets through several stops, or plays a file's, at the pace you pick. It needs Developer Mode, and lasts
   while siboot X runs. The map, the search and the routes come from [public servers](THIRD_PARTY_NOTICES.md#the-map-in-tools--location), which
   see what's asked of them.
+- **Sounds** (Settings › Sound effects, on to begin with): iLoader X's, for taps and when something is done or needs you.
+  Silent Mode mutes them.
+- **Crash logs** (Settings › Crash logs): those iOS keeps of the apps siboot X installs, read over the tunnel, to look at,
+  save, or add to a problem you report. Names and addresses are left out of what's sent.
 - **Several Apple IDs** (Settings › Apple IDs): each with its own sign-in, team, signing key and anisette identities.
   Installs and the tools use the one with the check mark; a refresh, an update and Sign again use the one that signed the
   app.
@@ -313,7 +317,8 @@ only: **not run on an iPhone yet**.
 - **Settings › Backup connection › Device IP**, for a LocalDevVPN whose addresses were changed.
 
 siboot's Side by Side isn't here: **Tools › Devices** installs on another iPhone on the same Wi-Fi already, and remembers
-it. Customize, Location, several Apple IDs, resumed downloads and the new commands are in the a-Shell version alone.
+it. The [iSH version](../ish/README.md#whats-new-in-1110) (1.11.0) and the
+[Node.js Lab version](../nodelab/README.md#customize-location-several-apple-ids-crash-logs-2120-nodelab1) (2.12.0) have all of this too.
 
 ## What's new in 2.11.1
 

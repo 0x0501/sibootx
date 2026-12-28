@@ -128,7 +128,7 @@ class Commands(Case):
         self.patch(app_mod.App, "check_loopback", lambda a: a.i["device"].update(vpn=True))
         self.patch(app_mod.App, "import_pairing", lambda a, data, name="", for_direct=False: (
             None, "%s: %s" % (name, base64.b64decode(data).decode())))
-        self.patch(app_mod.App, "export_pairing", lambda a: {"name": "rp.plist", "data": base64.b64encode(b"p").decode()})
+        self.patch(app_mod.App, "pairing_file", staticmethod(lambda: {"name": "rp.plist", "data": base64.b64encode(b"p").decode()}))
         with open(state.path("in.plist"), "w") as f:
             f.write("x")
         for running in (False, True):

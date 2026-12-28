@@ -11,6 +11,7 @@ pub const AFC: &[&str] = &["com.apple.afc.shim.remote"];
 pub const INSTALL: &[&str] = &["com.apple.mobile.installation_proxy.shim.remote"];
 pub const HOUSE_ARREST: &[&str] = &["com.apple.mobile.house_arrest.shim.remote"];
 pub const MISAGENT: &[&str] = &["com.apple.misagent.shim.remote"];
+pub const CRASHES: &[&str] = &["com.apple.crashreportcopymobile.shim.remote"];
 pub const AMFI: &[&str] = &["com.apple.amfi.lockdown.shim.remote"];
 pub const HEARTBEAT: &[&str] = &["com.apple.mobile.heartbeat.shim.remote"];
 
@@ -323,6 +324,23 @@ impl Afc {
         let _ = self.fclose(handle).await;
         Ok(out)
     }
+}
+
+/// The crash reports iOS keeps for Analytics Data that `pick` chooses from
+/// their paths, `most` bytes of each. Nothing is removed from the iPhone.
+pub async fn crash_reports(session: &Session, pick: impl FnOnce(Vec<String>) -> Vec<String>, most: usize)
+                           -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut afc = Afc::from_service(ServiceConn::open(session, CRASHES).await?);
+    let mut paths = afc.read_dir("/").await?;
+    // Nothing retired yet, maybe.
+    paths.extend(afc.read_dir("/Retired").await.unwrap_or_default().into_iter().map(|n| format!("Retired/{n}")));
+    let mut out = Vec::new();
+    for path in pick(paths) {
+        let mut data = afc.read_file(&format!("/{path}"), most).await?;
+        data.truncate(most);
+        out.push((path, data));
+    }
+    Ok(out)
 }
 
 // --- installation_proxy ----------------------------------------------------

@@ -212,18 +212,20 @@ pub struct Peek {
     pub name: String,
     pub id: String,
     pub version: String,
+    /// The first iOS the app says it runs on ("" when it doesn't).
+    pub minimum_os: String,
 }
 
 /// An IPA file for reading its zip directory: buffered, since the directory
 /// is read a few bytes at a time and each read is a call to rootshell (a big
 /// app has thousands of entries).
-fn open(path: &std::path::Path) -> Result<BufReader<std::fs::File>, String> {
+pub fn open(path: &std::path::Path) -> Result<BufReader<std::fs::File>, String> {
     Ok(BufReader::with_capacity(crate::rootshell::MOST_RECEIVED, std::fs::File::open(path).map_err(|e| e.to_string())?))
 }
 
 /// An entry's name. Some archivers leave out the flag that says a name is
 /// UTF-8: read as UTF-8 when it is.
-fn entry_name<R: Read>(f: &zip::read::ZipFile<R>) -> String {
+pub fn entry_name<R: Read>(f: &zip::read::ZipFile<R>) -> String {
     std::str::from_utf8(f.name_raw()).unwrap_or_else(|_| f.name()).to_string()
 }
 
@@ -299,7 +301,7 @@ pub fn peek(path: &std::path::Path) -> Result<Peek, String> {
     }
     let name = [text("CFBundleDisplayName"), text("CFBundleName"), text("CFBundleExecutable")]
         .into_iter().find(|s| !s.is_empty()).unwrap_or_default();
-    Ok(Peek { name, id, version: text("CFBundleShortVersionString") })
+    Ok(Peek { name, id, version: text("CFBundleShortVersionString"), minimum_os: text("MinimumOSVersion") })
 }
 
 /// The kinds of JIT request in the code of the app an IPA holds
@@ -652,7 +654,39 @@ impl Ipa {
         Ok(done)
     }
 
-    fn put(&mut self, path: &str, data: Vec<u8>, mode: u32) {
+    /// A file's bytes, whichever it is: one that was only hashed is read from
+    /// the archive again.
+    pub fn read_file(&self, path: &str) -> Result<Vec<u8>, String> {
+        let e = self.files.get(path).ok_or_else(|| format!("{path} isn't in the app"))?;
+        let Some(raw) = e.raw.filter(|_| e.data.is_empty()) else { return Ok(e.data.clone()) };
+        let (mut zip, mut data) = (self.source.clone(), Vec::new());
+        zip.by_index(raw).map_err(|e| e.to_string())?.read_to_end(&mut data).map_err(|e| e.to_string())?;
+        Ok(data)
+    }
+
+    /// Leaves out the file at `path`, or a folder with all in it; whether
+    /// there was one.
+    pub fn remove(&mut self, path: &str) -> bool {
+        let (before, inside) = (self.files.len(), format!("{path}/"));
+        self.files.retain(|p, _| p != path && !p.starts_with(&inside));
+        let gone = self.files.len() < before;
+        if gone {
+            self.order.retain(|p| p != path && !p.starts_with(&inside));
+        }
+        gone
+    }
+
+    /// Changes the load commands of the Mach-O at `path`.
+    pub fn change_binary(&mut self, path: &str, changes: &super::macho::Changes) -> Result<(), String> {
+        let e = self.files.get(path).ok_or_else(|| format!("{path} isn't in the app"))?;
+        let (data, mode) = (super::macho::changed_file(&e.data, path.rsplit('/').next().unwrap_or(path), changes)?, e.mode);
+        if data != e.data {
+            self.put(path, data, mode);
+        }
+        Ok(())
+    }
+
+    pub fn put(&mut self, path: &str, data: Vec<u8>, mode: u32) {
         self.set(path, Entry::new(data, mode, false, None));
     }
 
@@ -668,7 +702,7 @@ impl Ipa {
         self.files.get(path).map(|e| e.mode).unwrap_or(0o755)
     }
 
-    fn write_info(&mut self, dir: &str, info: &Dictionary) -> Result<(), String> {
+    pub fn write_info(&mut self, dir: &str, info: &Dictionary) -> Result<(), String> {
         let path = format!("{dir}/Info.plist");
         let binary = self.files.get(&path).map(|e| e.data.starts_with(b"bplist00")).unwrap_or(false);
         let mut out = Vec::new();
@@ -1131,17 +1165,19 @@ fn encode_strings(text: &str, encoding: StringsEncoding) -> Vec<u8> {
 
 const BLANK: [char; 6] = [' ', '\t', '\r', '\n', '\x0c', '\x0b'];
 const KEY: &str = "CFBundleDisplayName";
+/// Every key an app is named by.
+pub const NAME_KEYS: [&str; 2] = [KEY, "CFBundleName"];
 
 fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// The end of a `CFBundleDisplayName = value;` starting at `at`, as the
+/// The end of a `KEY = value;` starting at `at`, as the
 /// a-Shell and Node.js Lab builds' expression matches one: the key quoted,
 /// or bare between non-word characters; the value quoted (with \-escapes)
 /// or a bare run without ';' or whitespace; blanks between.
-fn display_name_at(t: &[char], at: usize) -> Option<usize> {
-    let key: Vec<char> = KEY.chars().collect();
+fn name_at_key(t: &[char], at: usize, key: &str) -> Option<usize> {
+    let key: Vec<char> = key.chars().collect();
     let starts = |i: usize, s: &[char]| t.len() >= i + s.len() && t[i..i + s.len()] == *s;
     let mut i = if t.get(at) == Some(&'"') && starts(at + 1, &key) && t.get(at + 1 + key.len()) == Some(&'"') {
         at + key.len() + 2
@@ -1182,13 +1218,23 @@ fn display_name_at(t: &[char], at: usize) -> Option<usize> {
 /// UTF-8 or UTF-16), with its CFBundleDisplayName set to `name`; None when
 /// it names no display name (nothing to change) or can't be read.
 pub fn renamed_strings(data: &[u8], name: &str) -> Option<Vec<u8>> {
+    renamed_keys(data, name, &[KEY])
+}
+
+/// The same with each of `keys` that's there.
+pub fn renamed_keys(data: &[u8], name: &str, keys: &[&str]) -> Option<Vec<u8>> {
     let lead = data.iter().take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)).count();
     let head = &data[lead..];
     let binary = data.starts_with(b"bplist00");
     if binary || head.starts_with(b"<?xml") || head.starts_with(b"<!DOCTYPE") || head.starts_with(b"<plist") {
         let mut d = plist::from_bytes::<Value>(data).ok()?.into_dictionary()?;
-        d.get(KEY)?;
-        d.insert(KEY.into(), Value::String(name.to_string()));
+        let there: Vec<&&str> = keys.iter().filter(|k| d.contains_key(k)).collect();
+        if there.is_empty() {
+            return None;
+        }
+        for key in there {
+            d.insert(key.to_string(), Value::String(name.to_string()));
+        }
         let mut out = Vec::new();
         let value = Value::Dictionary(d);
         if binary { plist::to_writer_binary(&mut out, &value).ok()? } else { plist::to_writer_xml(&mut out, &value).ok()? }
@@ -1199,9 +1245,9 @@ pub fn renamed_strings(data: &[u8], name: &str) -> Option<Vec<u8>> {
     let quoted = format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
     let (mut out, mut i, mut n) = (String::new(), 0, 0);
     while i < t.len() {
-        match display_name_at(&t, i) {
-            Some(end) => {
-                out.push_str(&format!("\"{KEY}\" = {quoted};"));
+        match keys.iter().find_map(|k| name_at_key(&t, i, k).map(|end| (k, end))) {
+            Some((key, end)) => {
+                out.push_str(&format!("\"{key}\" = {quoted};"));
                 i = end;
                 n += 1;
             }

@@ -17,8 +17,12 @@
 mod app;
 mod apple;
 mod catalog;
+mod commands;
 mod courier;
+mod crashes;
+mod customize;
 mod der;
+mod deb;
 mod device;
 mod devices;
 mod doctor;
@@ -30,12 +34,16 @@ mod install;
 mod ios;
 mod lcapps;
 mod log;
+mod location;
+mod maps;
 mod mdns;
 mod net;
 mod netlinks;
 mod pairing;
+mod planner;
 mod png;
 mod rootshell;
+mod routes;
 mod rt;
 mod sign;
 mod siphash;
@@ -43,6 +51,9 @@ mod sources;
 mod srp;
 mod state;
 mod switch;
+#[cfg(test)]
+mod testweb;
+mod tweaks;
 mod update;
 mod web;
 
@@ -86,6 +97,29 @@ sibootx install IPA [--lc]
                  LiveContainer
 sibootx expiry [--json]
                  when apps expire
+sibootx location [PLACE | reset]
+                 where it is, or
+                 set it: a saved
+                 place, 45, 9 or
+                 a search
+sibootx places [add NAME PLACE |
+                remove NAME]
+                 the saved places
+sibootx route FILE [SPEED]
+                 move as in a file
+                 (walk, cycle,
+                 drive, recorded)
+sibootx route [from PLACE]
+        to PLACE [SPEED]
+sibootx route stop
+sibootx pairing save [FOLDER]
+sibootx pairing import FILE
+sibootx pairing apps
+                 put it into your
+                 apps
+sibootx devmode  show Developer
+                 Mode in Settings
+sibootx loopback on or off
 sibootx update   update siboot X
 sibootx log      print the log
 sibootx --version";
@@ -102,6 +136,8 @@ enum Command {
     /// openjit lc APP [script]`, an app inside LiveContainer (its identifier
     /// as Tools › JIT › In LiveContainer shows it).
     OpenJit { app: String, script: Option<String>, lc: bool },
+    /// The others (commands.rs), with their words.
+    Other(Vec<String>),
     /// `sibootx install IPA [--lc]`: an IPA, by its link or a file, signed
     /// and installed as the Install tab's Custom, or handed to LiveContainer.
     InstallIpa { target: String, lc: bool },
@@ -140,6 +176,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             .ok_or_else(|| "install takes an IPA's https link or a file, and --lc to put it in LiveContainer".into()),
         ["expiry"] => Ok(Command::Expiry { json: false }),
         ["expiry", "--json"] => Ok(Command::Expiry { json: true }),
+        [first, ..] if commands::KNOWN.contains(first) => Ok(Command::Other(args.to_vec())),
         ["-V" | "--version"] => Ok(Command::Version),
         ["-h" | "--help" | "help"] => Ok(Command::Help),
         ["verify", file, sha] => Ok(Command::Verify { file: file.to_string(), sha256: sha.to_ascii_lowercase() }),
@@ -271,6 +308,13 @@ fn main() -> ExitCode {
             code
         }),
         Ok(Command::InstallIpa { target, lc }) => rt::block_on(install_ipa(target, lc)),
+        Ok(Command::Other(words)) => rt::block_on(async move {
+            let there = match Running::load() {
+                Some(r) if answers(&r).await => Some(r),
+                _ => None,
+            };
+            commands::run(&words, there).await
+        }),
         Ok(Command::Update) => rt::block_on(async {
             match update::run(&|line| say(&line)).await {
                 Ok(msg) => {
@@ -326,6 +370,28 @@ impl Running {
         let text = std::fs::read_to_string(state::path("running")).ok()?;
         let mut parts = text.split_whitespace();
         Some(Running { port: parts.next()?.parse().ok()?, key: parts.next()?.to_string() })
+    }
+
+    /// Where this siboot X will answer: as the last one did, while the port
+    /// is free.
+    fn next() -> Running {
+        let saved = Running::load();
+        Running {
+            port: free_port(saved.as_ref().map(|r| r.port)),
+            key: saved.map(|r| r.key).filter(|k| k.len() == 32).unwrap_or_else(|| hex::encode(rand::random::<[u8; 16]>())),
+        }
+    }
+
+    /// What it answers at `path`, or None.
+    async fn get(&self, path: &str) -> Option<serde_json::Value> {
+        let client = http::Client::builder().timeout(Duration::from_secs(8)).fresh_connections().build();
+        client.get(format!("{}{path}", self.url())).send().await.ok()?.json().await.ok()
+    }
+
+    /// Its answer to what the page would send.
+    async fn action(&self, request: &serde_json::Value) -> Option<serde_json::Value> {
+        let client = http::Client::builder().timeout(Duration::from_secs(20)).fresh_connections().build();
+        client.post(format!("{}api/action", self.url())).json(request).send().await.ok()?.json().await.ok()
     }
 
     fn save(&self) {
@@ -762,10 +828,7 @@ async fn open() -> i32 {
     say(&style(DIM, "by iamgasgass"));
     say("");
     first_start();
-    let running = Running {
-        port: free_port(saved.as_ref().map(|r| r.port)),
-        key: saved.map(|r| r.key).filter(|k| k.len() == 32).unwrap_or_else(|| hex::encode(rand::random::<[u8; 16]>())),
-    };
+    let running = Running::next();
     let listener = match net::TcpListener::bind(running.port) {
         Ok(l) => l,
         Err(e) => {

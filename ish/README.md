@@ -43,6 +43,24 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.11.0
+
+As siboot X 2.12.0 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2120)), written again in Rust, with the
+same words on the page. Tested on Linux only: **not run on an iPhone yet**.
+
+- **Customize** (Install tab, a build › Customize): an app's name, icon, version, tweaks and what it declares, changed
+  before it's signed and kept for its refreshes. A tweak that hooks with Substrate gets
+  [ElleKit](../rootshell/THIRD_PARTY_NOTICES.md#ellekit).
+- **Tools › Location**: this iPhone's location on a map, saved places, and routes along streets or from a file. It lasts
+  while siboot X runs, which doesn't quit by itself meanwhile. The map, the search and the routes come from
+  [public servers](../rootshell/THIRD_PARTY_NOTICES.md#the-map-in-tools--location), which see what's asked of them.
+- **Several Apple IDs** (Settings › Apple IDs), each refreshing the apps it signed.
+- **Crash logs** (Settings): those of the apps siboot X installs, read over the tunnel, to look at, save or send with a
+  report.
+- **Sounds** (Settings › Sound effects, on to begin with): played by the page.
+- **Downloads that go on where they stopped**, the new [commands](#running-it), a log without UDIDs, Apple IDs or
+  names, and **Settings › Backup connection › Device IP**.
+
 ## What's new in 1.10.2
 
 Tested on Linux only: **not run on an iPhone yet**.
@@ -850,6 +868,11 @@ command in `/usr/local/bin`.
 | `sibootx openjit lc APP` | Opens an app inside LiveContainer with JIT at once (APP: its identifier, as Tools › JIT › In LiveContainer shows it); a script name after it picks the script. |
 | `sibootx install IPA` | Signs and installs an IPA, by its https link or a file, as the Install tab's Custom with the install options kept; through the running siboot X when there is one, else without the page ([more](#whats-new-in-190)). |
 | `sibootx install IPA --lc` | Hands the IPA to LiveContainer instead (a link or a file). LiveContainer opens from siboot X's page, so siboot X must be running: open it, then run this again. |
+| `sibootx location PLACE` | Sets this iPhone's location: a saved place's name, an address, or coordinates; `location` alone says where it's set, `location reset` gives its own back. With no siboot X running, the command holds it until Ctrl-C. |
+| `sibootx places` | The saved places; `places add NAME PLACE`, `places remove NAME`. |
+| `sibootx route from PLACE to PLACE` | Moves along streets, `walk`, `cycle` or `drive` after it; `route FILE [SPEED]` goes along a GPX, KML, GeoJSON or CSV file, `route stop` stops. |
+| `sibootx pairing save [FOLDER]` | Saves the pairing file; `pairing import FILE` takes one, `pairing apps` puts it into the apps that use it. |
+| `sibootx devmode`, `sibootx loopback` | Shows Developer Mode in Settings; says whether Loopback is on. |
 | `sibootx update` | Puts the published build in place of this one (also About › Check for updates). |
 | `sibootx expiry` | Prints when the apps siboot X installed expire, soonest first; `--json` for a Shortcut. |
 | `sibootx log` | Prints siboot X's log. |
@@ -943,6 +966,8 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
+- **siboot X 1.11.0 for iSH** (28 December 2026): on Linux, every test, and the new pages in Chromium, served by the i586
+  binary. The map's servers couldn't be reached from there: the tests stand in for them. **Not yet run on an iPhone.**
 - **siboot X 1.10.2 for iSH** (27 December 2026): on Linux, every test. **Not yet run on an iPhone.**
 - **siboot X 1.10.1 for iSH** (26 December 2026): on Linux, then confirmed working on an iPhone by its owner, as said
   [above](#whats-new-in-1101).

@@ -3091,9 +3091,16 @@ class App:
         return "Written to %s. Reopen it to use it." % ", ".join(written)
 
     def export_pairing(self):
+        with self.lock:
+            udid = self.i["device"]["udid"]
+        return self.pairing_file(udid)
+
+    @staticmethod
+    def pairing_file(udid=""):
         """The pairing file as apps get it: siboot X's own RemotePairing
         record, or the file imported, under its own name (as a .plist, which
-        Files opens and siboot X saves)."""
+        Files opens and siboot X saves). It touches nothing: a command asks
+        for it while siboot X runs."""
         record = flow.load_record()
         if record is None:
             raise Failure(not_paired())
@@ -3101,10 +3108,8 @@ class App:
         if record.imported:
             stem = os.path.splitext(os.path.basename(record.imported))[0] or "pairing_file"
             name = stem + ".plist"
-        with self.lock:
-            udid = self.i["device"]["udid"]
         return {"name": name, "type": "application/x-plist",
-                "data": base64.b64encode(record.handed_over(udid)).decode()}
+                "data": base64.b64encode(record.handed_over(udid or App._device_at_rest().get("udid", ""))).decode()}
 
     def pair_again(self):
         """Tools › Pairing › Pair again: with Settings, or a pairing file
@@ -3693,10 +3698,11 @@ class App:
         the iPhone."""
         with self.lock:
             self.crash_logs, self.i["crashes"] = [], None
+        self.location.shut()
         with self.apple_lock:
             self.apple_pair = self.typed = None
         self.drop_session()
-        for name in ("account.plist", "team", "pairing.plist", "installed.json", "catalog.json", "sources.json",
+        for name in ("account.plist", "team", "pairing.plist", "places.json", "installed.json", "catalog.json", "sources.json",
                      "settings.json", "signing-key.der", "signing-key.previous.der", "anisette-server",
                      "anisette-choice", "host-uuid", "device-port", "welcomed", "live.json", "task-running",
                      "signed.ipa", "host.plist", lcapps.SAVED):
@@ -3716,7 +3722,9 @@ class App:
         state.remove_tree(catalog.downloads_dir())
         enterprise.forget()
         from . import icons
-        state.remove_tree(icons.custom_dir())
+        for folder in (icons.custom_dir(), state.path("customize"), state.path("map")):
+            state.remove_tree(folder)
+        self.location = location.Location(self)
         try:
             for name in os.listdir(state.home()):
                 if name.startswith("anisette-"):

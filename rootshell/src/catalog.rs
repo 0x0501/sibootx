@@ -591,44 +591,187 @@ pub fn host_of(url: &str) -> String {
     url.split("://").nth(1).and_then(|rest| rest.split(['/', ':', '?']).next()).unwrap_or(url).to_string()
 }
 
-/// `url` into `dest`, written a few MB at a time (each write is a call to
-/// rootshell); its size and SHA-256.
-pub async fn fetch(url: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<(u64, String), String> {
-    let mut response = client(Duration::from_secs(20 * 60)).get(url).send().await
-        .map_err(|e| format!("Couldn't download from {}: {e}", host_of(url)))?;
-    if !response.status().is_success() {
-        return Err(format!("{} answered HTTP {}", host_of(url), response.status()));
-    }
-    let total = response.content_length().unwrap_or(0);
-    let mut file = std::fs::File::create(dest).map_err(|e| format!("Couldn't write the download: {e}"))?;
-    let mut hasher = Sha256::new();
-    let (mut received, mut pending) = (0u64, Vec::with_capacity(4 << 20));
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                hasher.update(&chunk);
-                received += chunk.len() as u64;
-                pending.extend_from_slice(&chunk);
-                if pending.len() >= 4 << 20 {
-                    file.write_all(&pending).map_err(|e| format!("Couldn't write the download: {e}"))?;
-                    pending.clear();
-                }
-                progress(received, total.max(received));
-            }
-            Ok(None) => break,
-            Err(e) => {
-                drop(file);
-                let _ = std::fs::remove_file(dest);
-                return Err(format!("The download broke off: {e}"));
-            }
+/// How far a download is, in MB: how much has arrived when the server
+/// doesn't say how much there is (`total` 0).
+pub fn amount(done: u64, total: u64) -> String {
+    let mb = done / 1_000_000;
+    if total > 0 { format!("{mb} of {} MB", (total / 1_000_000).max(mb)) } else { format!("{mb} MB") }
+}
+
+/// How long a download waits for its server's answer, and then for more of
+/// the file.
+const ANSWER: Duration = Duration::from_secs(60);
+const STALLED: Duration = Duration::from_secs(30);
+/// The pauses before one that broke off is asked for again, while nothing
+/// new comes: before the file has started to arrive, and after. In tests, ms.
+const FIRST_PAUSES: [u64; 2] = [1, 3];
+const PAUSES: [u64; 4] = [2, 4, 8, 15];
+const SECOND: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
+
+/// What has arrived of a download, in `dest`, which goes with it unless the
+/// download ends well (`keep`).
+struct Part {
+    dest: PathBuf,
+    file: std::fs::File,
+    digest: Sha256,
+    size: u64,
+    /// The file's, 0 when the server doesn't say.
+    total: u64,
+    etag: String,
+    changed: String,
+    pending: Vec<u8>,
+    keep: bool,
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.dest);
         }
     }
-    file.write_all(&pending).map_err(|e| format!("Couldn't write the download: {e}"))?;
-    if total > 0 && received != total {
-        let _ = std::fs::remove_file(dest);
-        return Err(format!("The download stopped at {received} of {total} bytes."));
+}
+
+impl Part {
+    fn new(dest: &Path) -> std::io::Result<Part> {
+        Ok(Part { dest: dest.into(), file: std::fs::File::create(dest)?, digest: Sha256::new(), size: 0, total: 0,
+                  etag: String::new(), changed: String::new(), pending: Vec::with_capacity(4 << 20), keep: false })
     }
-    Ok((received, hex::encode(hasher.finalize())))
+
+    fn start_over(&mut self) -> std::io::Result<()> {
+        self.file.set_len(0)?;
+        std::io::Seek::rewind(&mut self.file)?;
+        self.pending.clear();
+        (self.digest, self.size, self.total) = (Sha256::new(), 0, 0);
+        Ok(())
+    }
+
+    fn add(&mut self, piece: &[u8]) -> std::io::Result<()> {
+        self.digest.update(piece);
+        self.size += piece.len() as u64;
+        self.pending.extend_from_slice(piece);
+        if self.pending.len() >= 4 << 20 { self.flush() } else { Ok(()) }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.write_all(&self.pending)?;
+        self.pending.clear();
+        Ok(())
+    }
+
+    /// The headers that ask for what's missing, of the same file.
+    fn request(&self) -> Vec<(&'static str, String)> {
+        // Its bytes as they are, so the rest can be asked for.
+        let mut h = vec![("Accept-Encoding", "identity".to_string())];
+        if self.size > 0 {
+            h.push(("Range", format!("bytes={}-", self.size)));
+            // A weak ETag can't be used here.
+            let same = if self.etag.is_empty() || self.etag.starts_with("W/") { &self.changed } else { &self.etag };
+            if !same.is_empty() {
+                h.push(("If-Range", same.clone()));
+            }
+        }
+        h
+    }
+
+    /// Whether an answer's body goes on from here, or starts the file.
+    fn takes(&mut self, r: &http::Response) -> std::io::Result<bool> {
+        let said = |name: &str| r.headers().get(name).unwrap_or("").to_string();
+        let etag = said("ETag");
+        if r.status().as_u16() == 200 {
+            self.start_over()?;
+            (self.total, self.etag, self.changed) = (r.content_length().unwrap_or(0), etag, said("Last-Modified"));
+            return Ok(true);
+        }
+        // "bytes <first>-<last>/<size>". GitHub's storage takes no notice of If-Range: the ETag tells another file.
+        let range = said("Content-Range");
+        let first = range.strip_prefix("bytes ").and_then(|t| t.split('-').next()).and_then(|n| n.parse::<u64>().ok());
+        Ok(first == Some(self.size) && (self.etag.is_empty() || etag.is_empty() || etag == self.etag))
+    }
+}
+
+/// `url` into `dest`, written a few MB at a time (each write is a call to
+/// rootshell); its size and SHA-256. `progress` gets the bytes done and the
+/// total, 0 when the server doesn't say it. A download that drops or stalls
+/// goes on from where it stopped, as iLoader X's does (ResumingDownload): the
+/// rest is asked of the storage link `url` redirects to, and of `url` again
+/// once that has expired. What ends it early, a cancel included, leaves no
+/// part of a file behind.
+pub async fn fetch(url: &str, dest: &Path, progress: &dyn Fn(u64, u64)) -> Result<(u64, String), String> {
+    let write = |e: std::io::Error| format!("Couldn't write the download: {e}");
+    let mut part = Part::new(dest).map_err(write)?;
+    fetch_part(url, &mut part, progress).await?;
+    part.flush().map_err(write)?;
+    part.keep = true;
+    Ok((part.size, hex::encode(part.digest.clone().finalize())))
+}
+
+async fn fetch_part(url: &str, part: &mut Part, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+    let write = |e: std::io::Error| format!("Couldn't write the download: {e}");
+    let client = client(ANSWER);
+    let (mut begun, mut tries, mut storage) = (false, 0usize, None::<String>);
+    loop {
+        let (before, link) = (part.size, storage.clone().unwrap_or_else(|| url.to_string()));
+        let mut ask = client.get(&link).timeout(if begun { STALLED } else { ANSWER });
+        for (k, v) in part.request() {
+            ask = ask.header(k, v);
+        }
+        let broke = |e: http::Error, begun: bool| {
+            // Waiting longer where nothing answers, or for a certificate that isn't trusted, only takes longer.
+            let over = e.kind == http::ErrorKind::Url || (e.is_timeout() && !begun) || e.to_string().to_lowercase().contains("certificate");
+            let why = if begun { format!("The download broke off: {e}") } else { format!("Couldn't download from {}: {e}", host_of(&link)) };
+            if over { Err(why) } else { Ok(why) }
+        };
+        let why = match ask.send().await {
+            Err(e) => broke(e, begun)?,
+            Ok(mut r) => match r.status().as_u16() {
+                416 if part.total > 0 && part.size == part.total => return Ok(()),
+                200 | 206 => if part.takes(&r).map_err(write)? {
+                    begun = true;
+                    storage = Some(r.url().to_string());
+                    r.patience(STALLED);
+                    progress(part.size, part.total);
+                    let ended = loop {
+                        match r.chunk().await {
+                            Ok(Some(piece)) => {
+                                part.add(&piece).map_err(write)?;
+                                progress(part.size, part.total);
+                            }
+                            Ok(None) => break None,
+                            Err(e) => break Some(e),
+                        }
+                    };
+                    match ended {
+                        Some(e) => broke(e, begun)?,
+                        None if part.size >= part.total => return Ok(()),
+                        None => format!("The download stopped at {} of {} bytes.", part.size, part.total),
+                    }
+                } else {
+                    part.start_over().map_err(write)?;
+                    storage = None;
+                    format!("{} sent another part, or another file, than the one asked for.", host_of(&link))
+                },
+                status => {
+                    let (refusal, later) = (format!("{} answered HTTP {}", host_of(&link), r.status()), r.headers().get("Retry-After").is_some());
+                    if storage.is_some() && !later {
+                        storage = None;     // expired, most likely: `url` leads to a new one, or gives the answer
+                        continue;
+                    }
+                    if later || !(500..600).contains(&status) {
+                        return Err(refusal);
+                    }
+                    refusal
+                }
+            },
+        };
+        tries = if part.size > before { 0 } else { tries + 1 };
+        let pauses: &[u64] = if begun { &PAUSES } else { &FIRST_PAUSES };
+        if tries > pauses.len() {
+            return Err(why);
+        }
+        let pause = if tries > 0 { pauses[tries - 1] } else { 1 };
+        logf!("catalog: {why} Asking for {} in {pause} s", if part.size > 0 { "the rest" } else { "it again" });
+        crate::rt::time::sleep(SECOND * pause as u32).await;
+    }
 }
 
 fn hash_file(path: &Path) -> Result<String, String> {
@@ -678,6 +821,190 @@ pub fn is_zip(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testweb::{read_request, Asked, Web};
+    use std::sync::{Arc, Mutex};
+
+    /// How a file is sent: whole, without saying its size, cut halfway, and
+    /// in the parts asked for, a third of it at most each time.
+    #[derive(Clone, Copy, PartialEq)]
+    enum How { Sized, Unsized, Cut, Ranges }
+
+    /// "/start" leads to "/storage" when `redirect`. `refuse`: (path, status
+    /// line and headers) for the next asks.
+    struct Files {
+        data: Vec<u8>,
+        tag: &'static str,
+        how: How,
+        redirect: bool,
+        refuse: Vec<(&'static str, &'static str)>,
+        asked: Vec<String>,
+        ranges: Vec<usize>,
+        /// Another file is there once this many were asked.
+        swap: Option<(usize, Vec<u8>)>,
+        /// The storage link expires once this many were asked.
+        expires: usize,
+    }
+
+    fn bytes(seed: u32) -> Vec<u8> {
+        (0..400_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761) ^ seed).to_le_bytes()).collect()
+    }
+
+    fn server(how: How, redirect: bool) -> (Web, Arc<Mutex<Files>>) {
+        let files = Arc::new(Mutex::new(Files { data: bytes(1), tag: "\"one\"", how, redirect, refuse: vec![], asked: vec![], ranges: vec![],
+                                                swap: None, expires: usize::MAX }));
+        let its = files.clone();
+        let web = Web::raw(move |mut c| {
+            let Some(a) = read_request(&mut c) else { return };
+            let Asked { path, .. } = &a;
+            let (head, body) = {
+                let mut f = its.lock().unwrap();
+                f.asked.push(path.clone());
+                if f.asked.len() == f.expires {
+                    f.refuse.push(("/storage", "403 Expired"));
+                }
+                let so_far = f.asked.len();
+                if let Some((_, new)) = f.swap.take_if(|(n, _)| *n == so_far) {
+                    (f.data, f.tag) = (new, "\"new\"");
+                }
+                if let Some(i) = f.refuse.iter().position(|(p, _)| p == path) {
+                    (format!("HTTP/1.1 {}\r\nContent-Length: 0", f.refuse.remove(i).1), vec![])
+                } else if path == "/start" && f.redirect {
+                    ("HTTP/1.1 302 Found\r\nLocation: /storage\r\nContent-Length: 0".into(), vec![])
+                } else {
+                    let n = f.data.len();
+                    match f.how {
+                        How::Sized => (format!("HTTP/1.1 200 OK\r\nContent-Length: {n}"), f.data.clone()),
+                        How::Unsized => ("HTTP/1.1 200 OK".into(), f.data.clone()),
+                        How::Cut => (format!("HTTP/1.1 200 OK\r\nContent-Length: {n}"), f.data[..n / 2].to_vec()),
+                        How::Ranges => {
+                            let asked = a.header("range").strip_prefix("bytes=").and_then(|r| r.trim_end_matches('-').parse::<usize>().ok());
+                            let at = asked.unwrap_or(0);
+                            f.ranges.push(at);
+                            let first = if asked.is_some() { format!("206 Part\r\nContent-Range: bytes {at}-{}/{n}", n - 1) } else { "200 OK".into() };
+                            (format!("HTTP/1.1 {first}\r\nETag: {}\r\nContent-Length: {}", f.tag, n - at), f.data[at..n.min(at + n / 3 + 1)].to_vec())
+                        }
+                    }
+                }
+            };
+            let _ = c.write_all(format!("{head}\r\nConnection: close\r\n\r\n").as_bytes()).and_then(|_| c.write_all(&body));
+        });
+        (web, files)
+    }
+
+    /// (size and SHA-256, or why not; the file; what was shown).
+    fn got(web: &Web) -> (Result<(u64, String), String>, Option<Vec<u8>>, Vec<(u64, u64)>) {
+        let dir = state::scratch("fetch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (dest, seen) = (dir.join("x.part"), std::cell::RefCell::new(vec![]));
+        let out = crate::rt::block_on(fetch(&format!("{}start", web.url), &dest, &|d, t| seen.borrow_mut().push((d, t))));
+        let file = std::fs::read(&dest).ok();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), usize::from(file.is_some()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (out, file, seen.into_inner())
+    }
+
+    fn sha(data: &[u8]) -> String {
+        hex::encode(Sha256::digest(data))
+    }
+
+    #[test]
+    fn how_far_in_words() {
+        assert_eq!(amount(3_000_000, 48_000_000), "3 of 48 MB");
+        assert_eq!(amount(3_000_000, 0), "3 MB");
+        assert_eq!(amount(49_000_000, 48_000_000), "49 of 49 MB", "a server that said too little");
+    }
+
+    #[test]
+    fn a_size_the_server_says_or_not() {
+        for how in [How::Sized, How::Unsized] {
+            let (web, _) = server(how, false);
+            let (out, file, seen) = got(&web);
+            let data = bytes(1);
+            let (n, total) = (data.len() as u64, if how == How::Sized { data.len() as u64 } else { 0 });
+            assert_eq!(out.unwrap(), (n, sha(&data)));
+            assert!(file.unwrap() == data);
+            assert_eq!((seen[0], *seen.last().unwrap()), ((0, total), (n, total)));
+        }
+    }
+
+    #[test]
+    fn a_download_goes_on_from_where_it_stopped() {
+        let (web, files) = server(How::Ranges, true);
+        let (out, file, seen) = got(&web);
+        let (data, f) = (bytes(1), files.lock().unwrap());
+        let third = data.len() / 3 + 1;
+        assert_eq!(out.unwrap(), (data.len() as u64, sha(&data)));
+        assert!(file.unwrap() == data);
+        assert_eq!(f.ranges, [0, third, 2 * third]);
+        assert_eq!(f.asked, ["/start", "/storage", "/storage", "/storage"]);
+        assert!(seen.is_sorted(), "what's shown never goes back");
+    }
+
+    #[test]
+    fn an_expired_storage_link_is_asked_for_again() {
+        let (web, files) = server(How::Ranges, true);
+        files.lock().unwrap().expires = 3;
+        assert!(got(&web).1.unwrap() == bytes(1));
+        assert_eq!(files.lock().unwrap().asked, ["/start", "/storage", "/storage", "/start", "/storage", "/storage"]);
+    }
+
+    #[test]
+    fn another_file_there_since_starts_over() {
+        let (web, files) = server(How::Ranges, true);
+        files.lock().unwrap().swap = Some((3, bytes(2)));
+        let (out, file, _) = got(&web);
+        assert!(file.unwrap() == bytes(2) && out.unwrap().1 == sha(&bytes(2)));
+        assert_eq!(files.lock().unwrap().ranges[2], 0);
+    }
+
+    #[test]
+    fn which_refusals_are_asked_again() {
+        let (web, files) = server(How::Sized, false);
+        files.lock().unwrap().refuse = vec![("/start", "503 Busy"), ("/start", "502 Busy")];
+        assert!(got(&web).0.is_ok());
+        assert_eq!(files.lock().unwrap().asked.len(), 3);
+        for (refusal, times) in [("404 No", 1), ("503 Busy\r\nRetry-After: 60", 1), ("500 Broken", 3)] {
+            {
+                let mut f = files.lock().unwrap();
+                f.asked.clear();
+                f.refuse = vec![("/start", refusal); 9];
+            }
+            let (out, file, _) = got(&web);
+            assert!(out.unwrap_err().contains(&format!("answered HTTP {}", &refusal[..3])));
+            assert_eq!((files.lock().unwrap().asked.len(), file), (times, None), "{refusal}");
+        }
+    }
+
+    /// This server only knows how to start over, which never gets any further.
+    #[test]
+    fn a_download_cut_short_leaves_nothing() {
+        let (web, files) = server(How::Cut, false);
+        let (out, file, _) = got(&web);
+        assert!(out.unwrap_err().starts_with("The download"));
+        assert_eq!((file, files.lock().unwrap().asked.len()), (None, 2 + PAUSES.len()));
+    }
+
+    #[test]
+    fn a_cancel_leaves_nothing() {
+        let web = Web::raw(|mut c| {
+            read_request(&mut c);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\nPK\x03\x04 and no more");
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        let dir = state::scratch("cancel");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (url, dest) = (web.url.clone(), dir.join("x.part"));
+        crate::rt::block_on(async {
+            let part = dest.clone();
+            let task = crate::rt::spawn(async move { fetch(&url, &part, &|_, _| {}).await });
+            crate::rt::time::sleep(Duration::from_millis(200)).await;
+            assert!(dest.exists());
+            task.abort();
+            crate::rt::time::sleep(Duration::from_millis(20)).await;
+        });
+        assert!(!dest.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A custom IPA, once installed, moves to a name of its own, with what it
     /// is beside it, so the next custom one can't take its place.

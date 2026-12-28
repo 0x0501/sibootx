@@ -258,7 +258,7 @@ def pairing(words, there):
         if not os.path.isdir(folder):
             raise Refused("There's no folder %s." % folder)
         try:
-            file = app_mod.App().export_pairing()
+            file = app_mod.App.pairing_file()
             path = os.path.join(folder, file["name"])
             with open(path, "wb") as f:
                 f.write(base64.b64decode(file["data"]))

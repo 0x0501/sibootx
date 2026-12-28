@@ -2815,7 +2815,10 @@ class App {
 
   /** The pairing file as apps get it: siboot X's own RemotePairing record, or the file imported, under its own
    *  name (as a .plist, which Files opens and siboot X saves). */
-  exportPairing() {
+  exportPairing() { return App.pairingFile(this.i.device.udid); }
+
+  /** It touches nothing: a command asks for it while siboot X runs. */
+  static pairingFile(udid = '') {
     const record = flow.loadRecord();
     if (record === null) throw new Failure(notPaired());
     let name = 'rp_pairing_file.plist';
@@ -2824,7 +2827,7 @@ class App {
       const dot = base.lastIndexOf('.');
       name = ((dot > 0 ? base.slice(0, dot) : base) || 'pairing_file') + '.plist';
     }
-    return { name, type: 'application/x-plist', data: Buffer.from(record.handedOver(this.i.device.udid)).toString('base64') };
+    return { name, type: 'application/x-plist', data: Buffer.from(record.handedOver(udid || App.deviceAtRest().udid || '')).toString('base64') };
   }
 
   /** Tools › Pairing › Pair again: with Settings, or a pairing file picked in its popup, which needs no network
@@ -3337,8 +3340,8 @@ class App {
     await this.location.shut();
     await this.appleLock.run(async () => { this.applePair = this.typed = null; });
     await this.dropSession();
-    for (const name of ['account.plist', 'team', 'pairing.plist', 'installed.json', 'catalog.json', 'sources.json',
-      'settings.json', 'signing-key.der', 'signing-key.previous.der', 'anisette-server', 'anisette-choice', 'host-uuid',
+    for (const name of ['account.plist', 'team', 'pairing.plist', 'places.json', 'installed.json', 'catalog.json',
+      'sources.json', 'settings.json', 'signing-key.der', 'signing-key.previous.der', 'anisette-server', 'anisette-choice', 'host-uuid',
       'device-port', 'welcomed', 'live.json', 'task-running', 'signed.ipa', 'host.plist', lcapps.SAVED]) remove(state.path(name));
     flow.forget();      // a file imported for it too, and Direct Connection's
     // Other iPhones too (Tools › Devices): their pairings, lists and the selection.
@@ -3347,7 +3350,8 @@ class App {
     accounts.forgetAll();
     state.removeTree(catalog.downloadsDir());
     enterprise.forget();
-    state.removeTree(require('./icons').customDir());
+    for (const folder of [require('./icons').customDir(), state.path('customize'), state.path('map')]) state.removeTree(folder);
+    this.location = new location.Location(this);
     try {
       for (const name of fs.readdirSync(state.home())) if (name.startsWith('anisette-')) remove(state.path(name));
     } catch (e) { /* none */ }

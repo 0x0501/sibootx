@@ -191,6 +191,17 @@ fn cpd_as(headers: &Headers, xcode: bool) -> Dictionary {
     d
 }
 
+#[cfg(test)]
+impl GrandSlam {
+    /// One that asks nobody.
+    pub fn for_tests() -> GrandSlam {
+        let adv = ClientInfo { client_info: "<MacBookPro18,3> <Mac OS X;26.6;25F84> <x>".into(), user_agent: "akd".into(), ..Default::default() };
+        let anisette = Anisette::new("https://a.example", &adv, Claim::Advertised).unwrap();
+        GrandSlam { http: http_client(), info: anisette.info.clone(), anisette: tokio::sync::Mutex::new(anisette),
+                    bag: Dictionary::new(), recent: Default::default(), renewed: Default::default(), renewing: Default::default() }
+    }
+}
+
 impl GrandSlam {
     pub fn base_headers(&self, json: bool) -> crate::http::HeaderMap {
         let mut h = crate::http::HeaderMap::new();
@@ -332,7 +343,7 @@ impl GrandSlam {
 }
 
 /// What a signed-in account keeps (no password).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Account {
     pub email: String,
     pub adsid: String,
@@ -1145,10 +1156,7 @@ mod tests {
     #[test]
     fn a_renewed_or_ended_sign_in() {
         let _home = crate::state::test_home();
-        let adv = ClientInfo { client_info: "<MacBookPro18,3> <Mac OS X;26.6;25F84> <x>".into(), user_agent: "akd".into(), ..Default::default() };
-        let anisette = Anisette::new("https://a.example", &adv, Claim::Advertised).unwrap();
-        let gs = GrandSlam { http: http_client(), info: anisette.info.clone(), anisette: tokio::sync::Mutex::new(anisette),
-            bag: Dictionary::new(), recent: Default::default(), renewed: Default::default(), renewing: Default::default() };
+        let gs = GrandSlam::for_tests();
         let old = Account { email: "a@b.c".into(), adsid: "1".into(), idms_token: "idms".into(), session_key: vec![1], c: vec![2],
             first_name: String::new(), last_name: String::new(), xcode_token: "old".into(), xcode_expiry_ms: u64::MAX };
         assert_eq!(gs.current(&old).xcode_token, "old");

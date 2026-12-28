@@ -27,6 +27,12 @@ use crate::pairing::record::PairingRecord;
 use crate::{logf, rt, state};
 
 pub const LOOPBACK: &str = "10.7.0.1";
+
+/// Where the loopback finds this iPhone: 10.7.0.1, or Settings' Device IP for
+/// a LocalDevVPN whose addresses were changed.
+pub fn loopback_ip() -> String {
+    Some(state::setting_text("device_ip")).filter(|ip| !ip.is_empty()).unwrap_or_else(|| LOOPBACK.into())
+}
 pub const PAIRING_PORT: u16 = 49152;
 
 /// What keeps a tunnel open, kept while the session is and shared by one
@@ -112,7 +118,7 @@ pub fn lockdown_endpoint() -> (String, u16) {
         .and_then(|(h, p)| Some((h.to_string(), p.parse::<u16>().ok()?))) {
         return (h, p);
     }
-    (LOOPBACK.to_string(), lockdown::PORT)
+    (loopback_ip(), lockdown::PORT)
 }
 
 /// The host UUID every RemoteXPC handshake presents (fixed per install).
@@ -168,8 +174,8 @@ pub const MOBILE_DATA_WIREGUARD: &str = "This iPhone is on mobile data, not Wi-F
 /// A refusal in the search on mobile data alone: Airplane Mode, not another
 /// port, is what it takes.
 fn refused_on_mobile_data(port: u16) -> String {
-    format!("This iPhone is on mobile data, and iOS keeps its pairing port closed then, so {LOOPBACK}:{port} refused the \
-             connection. Turn on Airplane Mode, keep Loopback on, then try again.")
+    format!("This iPhone is on mobile data, and iOS keeps its pairing port closed then, so {}:{port} refused the \
+             connection. Turn on Airplane Mode, keep Loopback on, then try again.", loopback_ip())
 }
 /// The pairing port refused where siboot X can't tell Wi-Fi from mobile data.
 pub const REFUSED_MAYBE_MOBILE: &str = "The iPhone's pairing port refused the connection, as iOS does on mobile data \
@@ -251,7 +257,7 @@ pub async fn vpn_up(tries: u32, log: bool) -> bool {
     if let Some(up) = *FAKE_VPN.lock().unwrap_or_else(|e| e.into_inner()) {
         return up;
     }
-    let host = override_endpoint().map_or_else(|| LOOPBACK.to_string(), |(h, _)| h);
+    let host = override_endpoint().map_or_else(|| loopback_ip(), |(h, _)| h);
     for at in 0..tries {
         if at > 0 {
             rt::time::sleep(Duration::from_millis(300)).await;
@@ -497,7 +503,7 @@ fn known_ports() -> Vec<u16> {
 /// The first of the `known` ports to answer now.
 async fn known_opened(known: &[u16]) -> Option<u16> {
     for &port in known {
-        match knock(LOOPBACK, port, Duration::from_secs(1)).await {
+        match knock(&loopback_ip(), port, Duration::from_secs(1)).await {
             Knock::Answered => return Some(port),
             Knock::Closed => {}
             Knock::Silent => return None,
@@ -526,8 +532,8 @@ pub static FAKE_PORT: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(Non
 /// for, then all.
 #[cfg(feature = "ish")]
 fn refused_in_airplane_mode(port: u16) -> String {
-    format!("In Airplane Mode the iPhone still refused the connection on its pairing port (10.7.0.1:{port}) and on every \
-             other one. Keep Loopback on and try again, or join Wi-Fi.")
+    format!("In Airplane Mode the iPhone still refused the connection on its pairing port ({}:{port}) and on every \
+             other one. Keep Loopback on and try again, or join Wi-Fi.", loopback_ip())
 }
 
 /// `endpoint_progress`; `airplane`: Mobile Data Mode just had Airplane Mode
@@ -549,7 +555,7 @@ pub async fn endpoint_dial(progress: &dyn Fn(u32), stop_at_refusal: bool, airpla
     loop {
         rounds += 1;
         for &port in &first {
-            match knock(LOOPBACK, port, Duration::from_secs(5)).await {
+            match knock(&loopback_ip(), port, Duration::from_secs(5)).await {
                 Knock::Answered => {
                     if port == PAIRING_PORT && saved.is_some() {
                         let _ = std::fs::remove_file(state::path("device-port"));
@@ -560,7 +566,7 @@ pub async fn endpoint_dial(progress: &dyn Fn(u32), stop_at_refusal: bool, airpla
                     if rounds > 1 {
                         logf!("device: {port} answers in Airplane Mode after {:.1} s", started.elapsed().as_secs_f64());
                     }
-                    return Ok((LOOPBACK.to_string(), port));
+                    return Ok((loopback_ip(), port));
                 }
                 // Silence is no route at all (siboot X): knocking on 16 000 more
                 // ports would only wait longer.
@@ -604,10 +610,10 @@ pub async fn endpoint_dial(progress: &dyn Fn(u32), stop_at_refusal: bool, airpla
     let listed = bonjour_ports();
     let listed: Vec<u16> = listed.into_iter().filter(|p| !tried.contains(p)).collect();
     for port in listed {
-        if knock(LOOPBACK, port, Duration::from_secs(5)).await == Knock::Answered {
+        if knock(&loopback_ip(), port, Duration::from_secs(5)).await == Knock::Answered {
             logf!("device: the pairing service answers on {port} (mDNS)");
             save_port(port, "");
-            return Ok((LOOPBACK.to_string(), port));
+            return Ok((loopback_ip(), port));
         }
         tried.push(port);
     }
@@ -617,7 +623,7 @@ pub async fn endpoint_dial(progress: &dyn Fn(u32), stop_at_refusal: bool, airpla
     #[cfg(feature = "ish")]
     {
         use super::sweep::Found;
-        let host: std::net::Ipv4Addr = LOOPBACK.parse().unwrap_or(std::net::Ipv4Addr::new(10, 7, 0, 1));
+        let host: std::net::Ipv4Addr = loopback_ip().parse().unwrap_or(std::net::Ipv4Addr::new(10, 7, 0, 1));
         let search = super::sweep::start(host.octets(), ports);
         let mut shown = None;
         let mut looked = std::time::Instant::now();
@@ -656,7 +662,7 @@ pub async fn endpoint_dial(progress: &dyn Fn(u32), stop_at_refusal: bool, airpla
                 if port != PAIRING_PORT {
                     save_port(port, "");
                 }
-                Ok((LOOPBACK.to_string(), port))
+                Ok((loopback_ip(), port))
             }
             Found::Nothing if known.is_some() => Err(OpenError::NoVpn(refused_in_airplane_mode(tried[0]))),
             Found::NoRoute => Err(OpenError::NoVpn(NO_ROUTE.into())),
@@ -671,12 +677,12 @@ pub async fn endpoint_dial(progress: &dyn Fn(u32), stop_at_refusal: bool, airpla
             if started.elapsed() > Duration::from_secs(90) {
                 break;
             }
-            let probes = chunk.iter().map(|&p| async move { (p, knock(LOOPBACK, p, Duration::from_millis(300)).await) });
+            let probes = chunk.iter().map(|&p| async move { (p, knock(&loopback_ip(), p, Duration::from_millis(300)).await) });
             let results = futures_util::future::join_all(probes).await;
             if let Some((port, _)) = results.iter().find(|(_, k)| *k == Knock::Answered) {
                 logf!("device: the pairing service answers on {port}");
                 save_port(*port, "");
-                return Ok((LOOPBACK.to_string(), *port));
+                return Ok((loopback_ip(), *port));
             }
             if results.iter().all(|(_, k)| *k == Knock::Silent) {
                 return Err(OpenError::NoVpn(NO_ROUTE.into()));

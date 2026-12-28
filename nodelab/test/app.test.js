@@ -862,7 +862,11 @@ describe('Housekeeping', () => {
     install.save([new install.Installed({ bundle_id: 'a.b.T', name: 'A' })]);
     state.saveSettings({ theme: 'light' });
     const a = new App();
+    a.location.keepPlaces([{ id: 1, name: 'Home', at: [45, 9] }]);
+    for (const folder of ['customize', 'map']) fs.mkdirSync(state.path(folder), { recursive: true });
     await a.reset();
+    assert.deepStrictEqual([a.location.shown().places, new App().location.places], [[], []]);
+    for (const name of ['places.json', 'customize', 'map']) assert.ok(!fs.existsSync(state.path(name)), name);
     assert.deepStrictEqual(install.installed(), []);
     assert.strictEqual(state.settings().theme, 'system');
     assert.deepStrictEqual(fs.existsSync(catalog.downloadsDir()) ? fs.readdirSync(catalog.downloadsDir()) : [], []);

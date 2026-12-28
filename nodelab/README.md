@@ -153,7 +153,7 @@ Tested on Linux only: **not run on an iPhone yet**.
   Picture in Picture open meanwhile: when iOS stops Node.js Lab, the iPhone goes back to its own location.
 - **Several Apple IDs** (Settings › Apple IDs), each refreshing the apps it signed.
 - **Crash logs** (Settings): those of the apps siboot X installs, read over the tunnel, to look at, save or send with a report.
-- **Sounds** (Settings, off to begin with): played by the page.
+- **Sounds** (Settings › Sound effects, on to begin with): played by the page, but while the Picture in Picture is open.
 - **Downloads that go on where they stopped**, the new commands above, a log without UDIDs, Apple IDs or names, and
   **Settings › Backup connection › Device IP**.
 

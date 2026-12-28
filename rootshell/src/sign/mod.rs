@@ -3,4 +3,5 @@
 
 pub mod bundle;
 pub mod codesign;
+pub mod macho;
 pub mod p12;
