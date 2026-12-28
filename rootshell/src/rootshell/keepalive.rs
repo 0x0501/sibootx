@@ -32,7 +32,7 @@ const DEVICE: &str = "/dev/location";
 const QUIET_STEADY: Duration = Duration::from_secs(5);
 /// The same when they came now and then (indoors, Precise Location off). iOS
 /// takes an app without them out of the background within some 10 seconds:
-/// asked again before that (1.12.1; 15 seconds were too many).
+/// asked again before that (15 seconds were too many).
 const QUIET: Duration = Duration::from_secs(6);
 /// The most between two tries that brought nothing.
 const QUIET_MOST: Duration = Duration::from_secs(60);

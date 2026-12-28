@@ -152,7 +152,7 @@ cut to siboot X's own apps, and read when the tab opens once the iPhone is paire
 | **Sideloaded apps** | Every sideloaded app with when it expires, siboot X's or not. **Refresh** (siboot X's apps) works as on My apps; **Delete** removes an app. |
 | **Sources** | iLoader X's source (`https://iamgasgass.github.io/iLoaderX/iloaderx.json`) and the ones added (SideStore's, AltStore's and LiveContainer's are a tap away): their apps, with descriptions, screenshots and versions. **Get** downloads one, checks its SHA-256, and puts it on the Install tab. Updates to apps siboot X installed are counted on the tile. |
 
-**Side by Side** (since 1.12.0 for iSH) sets up someone else's iPhone step by step, as iLoader X's does.
+**Side by Side** (since 1.10.2 for iSH) sets up someone else's iPhone step by step, as iLoader X's does.
 
 ### Settings and About
 

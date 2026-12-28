@@ -282,113 +282,79 @@ uses, and LiveContainer2/3 copies from it).
   is never sent back to the page, and the log never holds an email, a password,
   a code or the page's key.
 
-## What's new in 2.13.0
+## What's new in 2.11.2
 
-- **Side by Side** (Tools): sets up someone else's iPhone from yours, step by step, as iLoader X's does. It pairs with
-  their iPhone on the same Wi-Fi, signs with their Apple ID or yours, installs iLoader X, SideStore, LiveContainer +
-  SideStore, AltStore or an `.ipa`, hands over the pairing file, and says what's left to do on their iPhone. Tools ›
-  Devices stays, for the iPhones siboot X keeps.
-- **Universal files with the 64-bit header** (`fat64`) in an app are signed; before, they stopped the
-  install. Their 32-bit slices are left out, as no iOS since 11 runs them, and a file with `armv7` code only is kept as it
-  is instead of stopping the install.
-- **LiveContainer2 and LiveContainer3 share apps with LiveContainer.** Made under Install options, they were signed into
-  an app group of their own and without LiveContainer's keychain groups, so its shared apps didn't show in them. One made
-  before this version needs installing again from Install options: it keeps its data.
+What siboot 2.6.0 has that siboot X hadn't, a sign-in Apple takes the first time, installs over Direct Connection that no
+longer stop on iOS 28, and signing fixes. The [iSH version](../ish/README.md#whats-new-in-1102) (1.10.2) and the
+[Node.js Lab version](../nodelab/README.md#whats-new-in-2112-nodelab1) (2.11.2) have the same. What has run on an iPhone
+and what hasn't is [below](#whats-been-tested).
 
-The iSH version (1.12.0) and the Node.js Lab version (2.13.0) have the same. In iSH, siboot X also
-[says when iOS can stop it](../ish/README.md#whats-new-in-1120) while you're in Safari, and what to turn on.
-
-## What's new in 2.12.4
-
-**Install options no longer repeat what Customize has.** Each choice is in one place now: what's changed in the app
-itself is in **Customize**, kept for that app; how it's signed and registered is in **Install options**.
-
-- **Only in Customize:** the icon, the name, the identifier (Install options' App ID › Type one), the minimum iOS and
-  the app's files in Files.
-- **Still in Install options:** Remove extensions (all at once; Customize takes them out one by one), Use main profile,
-  Increased Memory Limit, Every device, an App ID of your team to reuse, and LiveContainer's copies.
-- **Customize does what the others did better:** any minimum iOS can be typed (16.4, not only five of them), and the
-  app's extensions are lowered with it; a picture with transparency goes on white, not black.
-- **My Apps** shows the icon picked in Customize, and **App's own icon** takes it off again.
-
-An app installed with one of the options that went keeps it: every refresh and **Sign again** still apply it. The iSH
-version (1.11.4) and the Node.js Lab version (2.12.4) have the same.
-
-## What's new in 2.12.3
-
-**Installs over Direct Connection on iOS 28, once more.** 2.12.2 noticed the silent tunnel and went on over a new one, but
-the first still stopped after 2 to 5 MB and the second was very slow. Both times it stopped with the same bytes missing,
-at the end of a megabyte: what counts is how siboot X packs the data, not how much it sends.
-
-- **One packet in each TLS record,** as idevice (iLoader X, SideInstaller) sends them. siboot X joined up to 256 KB of
-  packets, and TLS cut them every 16 KB, in the middle of a packet.
-- **A lost packet goes again after 0.2 seconds,** not 0.4.
-- **The log shows how an upload goes** every 10 seconds, and, when the tunnel stops, which side did: the bytes iOS hasn't
-  taken, and those siboot X hasn't read.
-
-It was it: on an iPhone with iOS 28, 28 MB were then sent in 0.4 seconds, with nothing stopped. The iSH version (1.11.3) and the Node.js Lab version (2.12.3) have it too.
-
-## What's new in 2.12.2
-
-**Installs over Direct Connection that stopped, again.** 2.12.1 didn't cure them, and its log showed why: on iOS 28 the
-whole tunnel falls silent within a second of a megabyte sent at once. It stays open, but nothing comes back any more,
-whatever is sent again. siboot X's own TCP isn't it: against a kernel's TCP, through the same TLS, 60 MB arrive intact.
-
-- **At most 64 KB are on their way at once,** instead of up to a megabyte. That still gives about 10 MB/s.
-- **A silent tunnel is noticed after 10 seconds,** not 60, and a new one is opened, up to 8 times. In 2.12.1 siboot X
-  first waited another minute to close the file through the silent one.
-- **The upload goes on from what the iPhone has,** as iSH does since before, instead of from the start.
-- **Each new tunnel sends less at once, in the smallest packets:** 32 KB, then 16 KB, in packets of 1,280 bytes.
-- **The message says what happened:** the connection stopped; iOS didn't refuse the app.
-- **The log says which side is silent:** when the tunnel's last packet came, and whether a write to it still waits.
-
-Why iOS 28 does it isn't known, so whether 64 KB is little enough is for an iPhone to say. The
-[iSH version](../ish/README.md#whats-new-in-1112) (1.11.2) and the
-[Node.js Lab version](../nodelab/README.md#installs-that-stood-still-2123-nodelab1) (2.12.2) have the same.
-
-## What's new in 2.12.1
-
-**Uploads get lost packets there again at once** (RFC 5681 and 6582), instead of one every 0.4 seconds, an iPhone that
-takes nothing for a moment is asked again, and a connection that goes during the upload is made again. This was meant for
-the installs that stopped on iOS 28; they had another cause ([2.12.2](#whats-new-in-2122)).
-
-## What's new in 2.12.0
-
-What siboot 2.6.0 has that siboot X hadn't, iloader's fix for the sign-in, and BariStore 1.7.2's fixes. Tested on Linux
-only: **not run on an iPhone yet**.
+### Sign-in, installs and signing
 
 - **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
   as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
   21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
   Xcode, before the password is sent. Sign-ins that work go on as they are.
+- **Installs over Direct Connection on iOS 28**, which stopped with "the device did not answer in time": the whole tunnel
+  fell silent after a few megabytes.
+  - Each packet goes in a TLS record of its own, as idevice (iLoader X, SideInstaller) sends them. siboot X joined up to
+    256 KB of packets, and TLS cut them every 16 KB, in the middle of a packet. On an iPhone with iOS 28, 28 MB were then
+    sent in 0.4 seconds.
+  - At most 64 KB are on their way at once, not up to a megabyte, and a lost packet goes again at once, or after 0.2
+    seconds.
+  - A silent tunnel is noticed after 10 seconds, not 60. The upload goes on over a new one, up to 8 times, from what the
+    iPhone has, more carefully each time.
+  - The message says that the connection stopped, not that iOS refused the app, and the log how the upload went.
+- **Universal files with the 64-bit header** (`fat64`) in an app are signed; before, they stopped the install. Their
+  32-bit slices are left out, as no iOS since 11 runs them, and a file with `armv7` code only is kept as it is.
 - **From [BariStore](https://github.com/barismd/BariStore) 1.7.2**: a library whose signature is damaged is signed, not
   left out; a refresh signs an app again when another tool installed it since; an anisette server that doesn't answer in
   time is asked once more.
+- **LiveContainer2 and LiveContainer3 share apps with LiveContainer.** Made under Install options, they were signed into
+  an app group of their own and without LiveContainer's keychain groups, so its shared apps didn't show in them. One made
+  before this version needs installing again from Install options: it keeps its data.
+- **Downloads go on from where they stopped** when the connection drops, and Cancel ends one at once. A file that isn't an
+  app no longer takes the last imported IPA's place.
+
+### New in the app
+
 - **Customize** (Install tab, a build › Customize): another name, icon or version, tweaks (.deb, .dylib, a framework or a
   bundle), and switches for what an app declares, before it's signed. The choices are kept with the installed app, so a
   refresh, an update and Sign again use them. A tweak that hooks with Substrate gets
   [ElleKit](THIRD_PARTY_NOTICES.md#ellekit).
+- **Side by Side** (Tools): sets up someone else's iPhone from yours, step by step, as iLoader X's does. It pairs with
+  their iPhone on the same Wi-Fi, signs with their Apple ID or yours, installs iLoader X, SideStore, LiveContainer +
+  SideStore, AltStore or an `.ipa`, hands over the pairing file, and says what's left to do on their iPhone. Tools ›
+  Devices stays, for the iPhones siboot X keeps.
 - **Location** (Tools › Location): sets this iPhone's location on a map, by a search or by coordinates; saves places; plans
   a route along streets through several stops, or plays a file's, at the pace you pick. It needs Developer Mode, and lasts
   while siboot X runs. The map, the search and the routes come from [public servers](THIRD_PARTY_NOTICES.md#the-map-in-tools--location), which
   see what's asked of them.
-- **Sounds** (Settings › Sound effects, on to begin with): iLoader X's, for taps and when something is done or needs you.
-  Silent Mode mutes them.
-- **Crash logs** (Settings › Crash logs): those iOS keeps of the apps siboot X installs, read over the tunnel, to look at,
-  save, or add to a problem you report. Names and addresses are left out of what's sent.
 - **Several Apple IDs** (Settings › Apple IDs): each with its own sign-in, team, signing key and anisette identities.
   Installs and the tools use the one with the check mark; a refresh, an update and Sign again use the one that signed the
   app.
-- **Downloads go on from where they stopped** when the connection drops, and Cancel ends one at once. A file that isn't an
-  app no longer takes the last imported IPA's place.
+- **Crash logs** (Settings › Crash logs): those iOS keeps of the apps siboot X installs, read over the tunnel, to look at,
+  save, or add to a problem you report. Names and addresses are left out of what's sent.
+- **Sounds** (Settings › Sound effects, on to begin with): iLoader X's, for taps and when something is done or needs you.
+  Silent Mode mutes them.
 - **Commands** for Shortcuts and the terminal: `location`, `places`, `route`, `pairing`, `devmode` and `loopback`
   ([all of them](#running-it)).
 - **The log leaves out** UDIDs, Apple IDs and the names in teams and certificates.
 - **Settings › Backup connection › Device IP**, for a LocalDevVPN whose addresses were changed.
 
-siboot's Side by Side came with [2.13.0](#whats-new-in-2130): until then **Tools › Devices** installs on another iPhone on the same Wi-Fi already, and remembers
-it. The [iSH version](../ish/README.md#whats-new-in-1110) (1.11.0) and the
-[Node.js Lab version](../nodelab/README.md#customize-location-several-apple-ids-crash-logs-2120-nodelab1) (2.12.0) have all of this too.
+### Install options and Customize
+
+Each choice is in one place: what's changed in the app itself is in **Customize**, kept for that app; how it's signed and
+registered is in **Install options**.
+
+- **In Customize:** the icon, the name, the identifier (until 2.11.1 Install options' App ID › Type one), the minimum iOS
+  and the app's files in Files. Any minimum iOS can be typed (16.4, not only five of them), and the app's extensions are
+  lowered with it; a picture with transparency goes on white, not black.
+- **In Install options:** Remove extensions (all at once; Customize takes them out one by one), Use main profile,
+  Increased Memory Limit, Every device, an App ID of your team to reuse, and LiveContainer's copies.
+- **My Apps** shows the icon picked in Customize, and **App's own icon** takes it off again.
+
+An app installed with one of the options that moved keeps it: every refresh and **Sign again** still apply it.
 
 ## What's new in 2.11.1
 
@@ -721,7 +687,7 @@ tab, My Apps and Tools work on, and a chip at the top of every tab says which on
   An app installed on another iPhone opens there, so **Open** is left out for it; on this one, Open,
   LiveContainer and the page's Host check are as they were.
 
-**More install options** (in Install › Install options; since [2.12.4](#whats-new-in-2124) all but Every device are in
+**More install options** (in Install › Install options; since [2.11.2](#install-options-and-customize) all but Every device are in
 Customize),
 applied to the app's Info.plist before it's signed, by siboot X's signing and an enterprise certificate's
 alike:
@@ -1159,19 +1125,12 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
 
 ## What's been tested
 
-- **siboot X 2.13.0** (28 December 2026): on Linux, every test, Side by Side in Chromium against a stand-in, and
-  LiveContainer2 made from LiveContainer's own IPAs. **Not yet run on an iPhone.**
-- **siboot X 2.12.4** (28 December 2026): on Linux, every test, and the two pages in Chromium. **Not yet run on an
-  iPhone.**
-- **siboot X 2.12.3** (28 December 2026): on an iPhone with iOS 28, iLoader X installed over Direct Connection: 28 MB
-  sent in 0.4 seconds.
-- **siboot X 2.12.2** (28 December 2026): on an iPhone with iOS 28 the upload stopped after 2 to 5 MB and went on over a
-  new tunnel, too slowly to be waited for.
-- **siboot X 2.12.1** (28 December 2026): on an iPhone with iOS 28 installs over Direct Connection still stopped.
-- **siboot X 2.12.0** (27 December 2026): on Linux, every test, and the new pages in Chromium with a stand-in for the
-  iPhone and for the map's servers, which couldn't be reached from there. The new sign-in up to the password, against
-  Apple, with made-up accounts. On an iPhone with iOS 28 it
-  starts, signs in and signs; installing over Direct Connection stopped ([2.12.2](#whats-new-in-2122)).
+- **siboot X 2.11.2** (28 December 2026): on an iPhone with iOS 28, builds made on the way to this version start, sign in
+  and sign, and iLoader X went over Direct Connection, 28 MB in 0.4 seconds; the first of them still stopped there. On
+  Linux: every test; the new pages in Chromium, Side by Side among them, with stand-ins for the iPhone and for the map's
+  servers, which couldn't be reached from there; LiveContainer2 made from LiveContainer's own IPAs; the new sign-in up to
+  the password, against Apple, with made-up accounts. **Not yet run on an iPhone:** Side by Side, Customize, Location,
+  crash logs, several Apple IDs and LiveContainer's copies.
 - **siboot X 2.11.1** (26 December 2026): on Linux, every test, and the page in Chromium. With this iPhone's own
   anisette, a sign-in against Apple with a made-up address: Apple took the 37th identity and went on to the account, in
   two minutes. Then confirmed working on an iPhone by its owner ([more](#how-it-was-tested)).

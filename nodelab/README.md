@@ -1,6 +1,6 @@
 # siboot X for Node.js Lab
 
-siboot X 2.13.0 (`2.13.0-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
+siboot X 2.11.2 (`2.11.2-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
 free on the App Store: siboot X for a-Shell ([`../ashell`](../ashell#readme)) written again in
 JavaScript for Node.js Lab's Node 18, module for module, with the same page (iLoader X's tabs) in
 Node.js Lab's browser. Nothing from npm: one file, `sibootx.js`, and Node's own modules.
@@ -17,7 +17,7 @@ and siboot 2.3.0's Loopback through WireGuard (siboot X is the WireGuard server 
 [how](../ashell/README.md#loopback-wireguard)), or Loopback in Clash Mi
 ([how](../ashell/README.md#loopback-clash-mi)) or Clash Meta
 ([how](../ashell/README.md#loopback-clash-meta)), Mobile Data Mode included, other iPhones on the same Wi-Fi in Tools › Devices,
-the Info.plist install options, Tools › Profiles, Import pairing file (as in iSH) and
+install options, Customize, Side by Side, Location, Tools › Profiles, Import pairing file (as in iSH) and
 `node sibootx.js install IPA [--lc]`
 ([how](../ashell/README.md#whats-new-in-2100)), and siboot 2.4.0's Import pairing file for
 iOS 17 to 26: a RemotePairing or lockdown file made on a computer, the lockdown route through lockdownd's
@@ -142,36 +142,31 @@ As in a-Shell: siboot X's page is served on the iPhone's loopback (127.0.0.1) un
 only with the way to the page, and only for 10 minutes after siboot X starts (or `app.js` is run
 again) and until the page is opened. Port 80 answers only with the way to siboot X's port.
 
-## Side by Side and LiveContainer's copies (2.13.0-nodelab.1)
+## What's new in 2.11.2-nodelab.1
 
-As siboot X 2.13.0 for a-Shell ([all of it](../ashell/README.md#whats-new-in-2130)): **Side by Side** sets up someone
-else's iPhone step by step, 64-bit universal files are signed, and LiveContainer2 and LiveContainer3 share apps with
-LiveContainer. Not yet run on an iPhone.
+As siboot X 2.11.2 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2112)), written again in JavaScript.
+Tested on Linux only: **not run on an iPhone in Node.js Lab yet**.
 
-## Install options and Customize (2.12.4-nodelab.1)
-
-As siboot X 2.12.4 for a-Shell ([what moved](../ashell/README.md#whats-new-in-2124)): Install options no longer repeat what
-Customize has. The icon, the name, the identifier, the minimum iOS and the app's files in Files are only in Customize.
-
-## Installs that stood still (2.12.3-nodelab.1)
-
-As siboot X 2.12.3 for a-Shell ([why and how](../ashell/README.md#whats-new-in-2123)): an upload over Direct Connection
-sends one packet in each TLS record and has at most 64 KB on its way. A tunnel that falls silent is given up after 10
-seconds, and the upload goes on over a new one from what the iPhone has, more carefully each time.
-Confirmed on an iPhone in the a-Shell version; not yet run on one in Node.js Lab.
-
-## Customize, Location, several Apple IDs, crash logs (2.12.0-nodelab.1)
-
-As siboot X 2.12.0 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2120)), written again in JavaScript.
-Tested on Linux only: **not run on an iPhone yet**.
-
+- **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
+  as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
+  21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
+  Xcode, before the password is sent. Sign-ins that work go on as they are.
+- **Installs over Direct Connection on iOS 28** no longer stop: one packet in each TLS record, at most 64 KB on its way,
+  and a tunnel that falls silent is given up after 10 seconds, the upload going on over a new one from what the iPhone
+  has. Confirmed on an iPhone in the a-Shell version.
 - **Customize** (Install tab, a build › Customize): an app's name, icon, version, tweaks and what it declares, changed
-  before it's signed and kept for its refreshes.
+  before it's signed and kept for its refreshes. The icon, the name, the identifier, the minimum iOS and the app's files
+  in Files are only there now, no longer in Install options ([what moved](../ashell/README.md#install-options-and-customize)).
+- **Tools › Side by Side** sets up someone else's iPhone step by step.
 - **Tools › Location**: this iPhone's location on a map, saved places, and routes along streets or from a file. Keep the
   Picture in Picture open meanwhile: when iOS stops Node.js Lab, the iPhone goes back to its own location.
 - **Several Apple IDs** (Settings › Apple IDs), each refreshing the apps it signed.
 - **Crash logs** (Settings): those of the apps siboot X installs, read over the tunnel, to look at, save or send with a report.
 - **Sounds** (Settings › Sound effects, on to begin with): played by the page, but while the Picture in Picture is open.
+- **Signing**: 64-bit universal files (`fat64`) are signed, LiveContainer2 and LiveContainer3 share apps with LiveContainer,
+  and [BariStore](https://github.com/barismd/BariStore) 1.7.2's fixes: a library whose signature is damaged is signed, not
+  left out; a refresh signs an app again when another tool installed it since; an anisette server that doesn't answer in
+  time is asked once more.
 - **Downloads that go on where they stopped**, the new commands above, a log without UDIDs, Apple IDs or names, and
   **Settings › Backup connection › Device IP**.
 
@@ -179,16 +174,6 @@ A .deb's data comes in gzip, bzip2, xz, lzma or zstd. Node 18 opens gzip alone, 
 ([`src/bz2.js`](src/bz2.js), [`src/lzma.js`](src/lzma.js), [`src/zstd.js`](src/zstd.js)): a large one takes a few seconds.
 Tweaks that need it get [ElleKit](../ashell/THIRD_PARTY_NOTICES.md#ellekit); the map, the search and the routes come from
 [public servers](../ashell/THIRD_PARTY_NOTICES.md#the-map-in-tools--location).
-
-### Sign-in and signing fixes
-
-- **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
-  as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
-  21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
-  Xcode, before the password is sent. Sign-ins that work go on as they are.
-- **From [BariStore](https://github.com/barismd/BariStore) 1.7.2**: a library whose signature is damaged is signed, not
-  left out; a refresh signs an app again when another tool installed it since; an anisette server that doesn't answer in
-  time is asked once more.
 
 ## Developer portal, stores signed in, anisette on this iPhone (2.11.1-nodelab.1)
 

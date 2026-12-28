@@ -185,7 +185,7 @@ fn used() {
 ///
 /// In a task itself, never awaited where it's called: while a task works
 /// something out, `rt::check_in` lets the other tasks go on, but not the
-/// future `block_on` was given. Up to 1.13.0 that was this one, and the page
+/// future `block_on` was given. Up to 1.10.1 that was this one, and the page
 /// got no answer for as long as an app was being signed.
 pub fn serve(app: App, listener: TcpListener, key: String) -> rt::JoinHandle<()> {
     rt::spawn(accept(app, listener, key))

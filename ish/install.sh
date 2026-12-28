@@ -20,7 +20,7 @@ set -eu
 REPO=iamgasgass/sibootX
 BRANCH=main
 # The version bin/sibootx-i586 is (My Apps › Updates compares its own with it).
-VERSION=1.13.1
+VERSION=1.10.2
 SOURCES="https://raw.githubusercontent.com/$REPO/$BRANCH/ish
 https://raw.githubusercontent.com/$REPO/xtools/ish
 https://fastly.jsdelivr.net/gh/$REPO@$BRANCH/ish
@@ -29,7 +29,7 @@ https://cdn.jsdelivr.net/gh/$REPO@$BRANCH/ish"
 SOURCES="${SIBOOTX_BASE:-$SOURCES}"
 # Of bin/sibootx-i586, updated with it: a download that doesn't match (an
 # error page, a cut-off transfer, a stale mirror) is never run.
-SHA256=72a52d05bc1174e30c3870b20472187136e2f41a54b3e7a9ce8683b9c24b6a4a
+SHA256=d4bb4a0e454cc1cc85f80ed75db9573f77ffdd76b186ba7b31069e2dadcf68a3
 SIZE=10727612
 
 DIR="$HOME/.sibootx/bin"

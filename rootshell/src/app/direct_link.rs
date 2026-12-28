@@ -169,7 +169,7 @@ impl App {
     }
 
     /// `e`, where Loopback isn't on and Direct Connection is set up: what
-    /// brings that back comes first, Loopback is only the backup (1.12.1).
+    /// brings that back comes first, Loopback is only the backup.
     pub(super) fn name_other_network(&self, e: OpenError) -> OpenError {
         match (&e, self.direct_silent()) {
             (OpenError::NoVpn(why), Some(silent)) if why == session::NO_VPN && silent == direct::NO_ADDRESS =>

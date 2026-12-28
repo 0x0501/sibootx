@@ -160,7 +160,7 @@ All permissive. From `cargo tree -e normal --target wasm32-wasip1 --prefix none
 | MIT OR Apache-2.0, AND Unicode-3.0 (`unicode-ident`, at build time) | 1 |
 | Apache-2.0 WITH LLVM-exception alternatives (`wasi`) | 1 |
 
-Since 1.11.0 also `regex-lite` (MIT OR Apache-2.0), `quick-xml`, `ruzstd` and `lzma-rs` (MIT) and `bzip2-rs` (MIT OR
+Since 1.10.2 also `regex-lite` (MIT OR Apache-2.0), `quick-xml`, `ruzstd` and `lzma-rs` (MIT) and `bzip2-rs` (MIT OR
 Apache-2.0), for Tools › Location and Customize.
 
 Each crate's licence text is in its source package on crates.io. TLS is
