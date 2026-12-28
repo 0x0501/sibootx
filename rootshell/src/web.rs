@@ -373,8 +373,11 @@ async fn handle(mut stream: TcpStream, app: App) -> std::io::Result<()> {
             stream.write_all(head.as_bytes()).await
         }
         ("GET", "/api/state") => {
-            let have = query.split('&').find_map(|p| p.strip_prefix("catalog=")).and_then(|v| v.parse().ok());
-            json_reply(&mut stream, &app.snapshot_having(have)).await
+            json_reply(&mut stream, &app.snapshot_with(query != "light")).await
+        }
+        ("GET", "/api/catalog") => {
+            let body = rt::off_thread(move || app.sources_catalog()).await;
+            respond(&mut stream, "200 OK", "application/json", &body, "no-store").await
         }
         ("GET", "/api/icon") => {
             // A picture the user chose as an app's icon: by its name (app-icons/), or by the app installed with it

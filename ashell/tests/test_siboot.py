@@ -1068,6 +1068,22 @@ class Page(unittest.TestCase):
         ping = json.loads(self.request("GET", "/%s/api/ping" % self.key)[2])
         self.assertTrue(ping["sibootx"] is True and ping["boot"] == app_mod.boot_id())
 
+    def test_the_pages_state_leaves_the_sources_apps_out(self):
+        # A source of 11,000 apps made each answer ten megabytes, every second.
+        ask = lambda route: json.loads(self.request("GET", "/%s/api/%s" % (self.key, route))[2])
+        light, whole, asked = ask("state?light"), ask("state"), ask("catalog")
+        self.assertIsNone(light["catalog"])
+        self.assertEqual((asked["rev"], asked["catalog"]), (light["catalog_rev"], whole["catalog"]))
+        self.assertEqual(set(light), set(whole))
+        app = app_mod.App()
+        first = app.snapshot(whole=False)["catalog_rev"]
+        self.assertEqual(app.snapshot()["catalog_rev"], first)
+        app.i["catalog"] = [{"key": "k%d" % n, "bundle_id": "b%d" % n, "name": "", "versions": []} for n in range(9)]
+        self.assertEqual(app.sources_catalog(), {"rev": first + 1, "catalog": app.i["catalog"]})
+        entry = mock.Mock(original_id="b3", store_key="k5")
+        self.assertEqual([a["key"] for a in app_mod.about(app.i["catalog"], [entry, mock.Mock(original_id="b8", store_key="")])],
+                         ["k3", "k5", "k8"])
+
     def test_the_state_never_carries_a_password(self):
         s = json.loads(self.request("GET", "/%s/api/state" % self.key)[2])
         for k in ("device", "account", "choice", "builds", "run", "installed", "downloads", "anisette_servers"):

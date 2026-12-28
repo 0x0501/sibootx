@@ -972,6 +972,7 @@ let S = null;          // siboot X's state, as api/state last sent it
 let lost = 0;          // polls in a row siboot X didn't answer
 let quit = false;      // quit from this page
 const ui = {
+  appSearch: '', appsShown: 60,        // Tools › Sources: what's typed in its search, and how many apps it shows
   route: 'install', settings: false, picker: false, advanced: false,
   link: '', sourceUrl: '', anisetteUrl: '', custom: null, tweak: null, open: {},
   // Tools › Location: what's typed in its search, what that found, and which way its map shows
@@ -998,14 +999,36 @@ let lastOpen = 0;     // the last open siboot X asked for
 let acting = 0;        // actions on their way to siboot X
 let actions = 0;       // actions sent so far
 
+/** The sources' apps, which api/state leaves out: a source can list thousands (11,000 in SideInstaller's #280), and the
+ *  state is asked for every second. Fetched when their number changed. */
+const cat = {rev: 0, list: [], asking: false};
+async function loadCatalog() {
+  if (cat.asking) return;
+  cat.asking = true;
+  try {
+    // Stopped by iOS, siboot X takes the connection and never answers.
+    const r = await fetch('api/catalog', {cache: 'no-store', signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(90000) : undefined});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    cat.list = j.catalog; cat.rev = j.rev;
+    if (S) S.catalog = cat.list;
+  } catch (e) { /* asked again with the next state */ }
+  cat.asking = false;
+  if (S) render();
+}
+/** Whether the sources' apps are still on their way. */
+const catComing = () => !!S && S.catalog_rev !== cat.rev;
+
 async function poll() {
   clearTimeout(pollTimer);
   if (quit) return render();
   const since = actions, calm = acting === 0;
   try {
-    const r = await fetch('api/state', {cache: 'no-store'});
+    const r = await fetch('api/state?light', {cache: 'no-store'});
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const next = await r.json();
+    next.catalog = cat.list;
+    if (next.catalog_rev !== cat.rev) loadCatalog();
     lost = 0;
     // A siboot X started again (after an update): its page may be another, so it's loaded anew.
     if (S && next.boot !== S.boot) { location.reload(); return; }
@@ -1518,7 +1541,7 @@ function render() {
   } else if (r === 'myapps') {
     fill('top', targetSig(), topBar);
     fill('header', J(myApps()), myAppsHeader);
-    fill('body', J([S.task, S.run.running, S.device.paired, S.apps, S.installed, S.catalog.length, S.updates, S.tracks, S.self_update, ui.appOpen, ui.myTab, S.app_ids, S.app_ids_info, S.account.email, busy()]), myAppsBody);
+    fill('body', J([S.task, S.run.running, S.device.paired, S.apps, S.installed, cat.rev, S.updates, S.tracks, S.self_update, ui.appOpen, ui.myTab, S.app_ids, S.app_ids_info, S.account.email, busy()]), myAppsBody);
   } else if (r === 'tools') {
     fill('top', targetSig(), topBar);
     fill('title', 'title', () => h('h1', {class: 'page-title'}, 'Tools'));
@@ -1531,8 +1554,8 @@ function render() {
   } else if (r.startsWith('tools/sources/')) {
     const key = r.slice('tools/sources/'.length);
     fill('top', 'back' + targetSig(), () => topBar('Sources', 'tools/sources'));
-    fill('header', J([key, S.catalog.some(a => a.key === key)]), () => sourceAppHeader(key));
-    fill('body', J([key, S.catalog, S.installed, S.task, S.device.ios, S.this_ios, busy()]), () => sourceAppBody(key));
+    fill('header', J([key, cat.rev]), () => sourceAppHeader(key));
+    fill('body', J([key, cat.rev, catComing(), S.installed, S.task, S.device.ios, S.this_ios, busy()]), () => sourceAppBody(key));
   } else if (r === 'tools/location') {
     const l = S.location, p = ui.place;
     fill('top', 'back' + targetSig(), () => topBar('Tools', 'tools'));
@@ -1547,7 +1570,7 @@ function render() {
     fill('top', 'back' + targetSig(), () => topBar('Tools', 'tools'));
     fill('header', tool.id, () => brand(tool.art, tool.title));
     fill('body', J([S.task, S.run.running, S.device, S.account, S[dataOf(tool.id)], S.installed, S.sources,
-                    S.suggested, S.catalog, S.updates, S.refreshing, ui.appId, ui.portalTab, [...ui.caps], S.discovered, ui.devTab,
+                    tool.id === 'sources' && [cat.rev, catComing(), ui.appSearch, ui.appsShown], S.suggested, S.updates, S.refreshing, ui.appId, ui.portalTab, [...ui.caps], S.discovered, ui.devTab,
                     (S.devices || {}).target, S.self_pair, S.lockdown_works, S.this_ios, S.direct, S.settings, ui.importing,
                     tool.id === 'sidebyside' && [ui.sbs, ui.sbsClearing, S.devices, S.accounts, S.builds, S.choice, S.custom, S.customized, S.run, ui.upload, ui.runPopup]]),
          TOOL_BODIES[tool.id]);
@@ -1563,7 +1586,7 @@ function render() {
 }
 
 const dataOf = id => ({apps: 'apps', certs: 'certs', pairing: 'targets', jit: 'jit_apps', entitlements: 'app_ids', portal: 'portal',
-                       sources: 'catalog', devices: 'devices', profiles: 'profiles'})[id];
+                       devices: 'devices', profiles: 'profiles'})[id];
 
 /** A tool's list is read when its page opens, once, when that needs no question. */
 function autoload(r) {
@@ -3399,7 +3422,20 @@ function clientBody() {
   ];
 }
 
+/** Tools › Sources: how many apps it shows at first, and how many more with each tap. */
+const APPS_FIRST = 60, APPS_MORE = 120;
+/** The sources' apps with every word of `text` in what's said of them. */
+function appsFound(text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  return !words.length ? S.catalog : S.catalog.filter(a => {
+    const said = [a.name, a.developer, a.subtitle, a.bundle_id].join(' ').toLowerCase();
+    return words.every(w => said.includes(w));
+  });
+}
+
 function sourcesBody() {
+  // The field is gone with a small catalog: what was typed in it is too.
+  const found = appsFound(S.catalog.length > APPS_FIRST ? ui.appSearch : '');
   const addSource = () => {
     const url = ui.sourceUrl.trim();
     if (!url) return toast('Paste a link first.', true);
@@ -3415,8 +3451,14 @@ function sourcesBody() {
     taskBox('apps'),
     updatesCard(),
     card(sectionTitle('list', 'Apps', S.refreshing && spinner()),
-      S.catalog.length ? h('div', {class: 'rows'}, S.catalog.map(appRow))
-                       : meta(S.refreshing ? 'Loading sources…' : 'No apps yet.')),
+      // Not every row at once: a source can list thousands, which froze the page (SideInstaller's #280).
+      S.catalog.length > APPS_FIRST && textInput('apps', {type: 'search', placeholder: 'Search ' + S.catalog.length + ' apps', value: ui.appSearch,
+        'aria-label': 'Search apps', enterkeyhint: 'search', oninput: e => { ui.appSearch = e.target.value; ui.appsShown = APPS_FIRST; render(); },
+        onkeydown: e => { if (e.key === 'Enter') e.target.blur(); }}),
+      found.length ? h('div', {class: 'rows'}, found.slice(0, ui.appsShown).map(appRow))
+                   : meta(S.catalog.length ? 'No app found.' : S.refreshing || catComing() ? 'Loading sources…' : 'No apps yet.'),
+      found.length > ui.appsShown && h('div', {class: 'btns'}, secondary('Show more (' + (found.length - ui.appsShown) + ')',
+        () => { ui.appsShown += APPS_MORE; render(); }))),
     card(sectionTitle('link', 'Sources'),
       h('div', {class: 'rows'}, S.sources.map(src => h('div', {class: 'row', 'data-k': src.url},
         h('div', {class: 'grow text'}, h('div', {class: 'strong'}, src.name), h('div', {class: 'meta break'}, src.url),
@@ -3457,7 +3499,7 @@ function runsHere(need) {
 
 function sourceAppBody(key) {
   const a = S.catalog.find(x => x.key === key);
-  if (!a) return card(meta('This app isn’t in your sources any more.'));
+  if (!a) return card(meta(catComing() ? 'Loading sources…' : 'This app isn’t in your sources any more.'));
   const installed = S.installed.find(e => e.original_id === a.bundle_id);
   const shots = (a.screenshots || []).filter(u => typeof u === 'string' && u.startsWith('https://'));
   return [

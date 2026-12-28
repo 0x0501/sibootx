@@ -290,6 +290,8 @@ struct Inner {
     /// Whether the connected iPhone has TXM (JIT memory made by the debugger).
     jit_txm: bool,
     catalog: Vec<sources::App>,
+    /// `about` what's installed, of the catalog it was made from.
+    near: Option<(NearOf, Vec<sources::App>)>,
     sources: Vec<sources::Source>,
     refreshing: bool,
     /// The Install tab's Install options for the next install, over the
@@ -323,8 +325,21 @@ pub fn anisette_client() -> Json {
 /// called while it waits.
 const BUSY: &str = "siboot X is busy. Try again when it’s done.";
 
-/// Changes with every new catalog (`App::snapshot_having`).
+/// Counts the catalogs (`catalog_rev`).
 static CATALOG_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Changes with every new catalog, and with every start: the page keeps the
+/// one it has while siboot X starts again.
+fn catalog_rev() -> u64 {
+    static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let start = START.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64).unwrap_or(0));
+    start + CATALOG_REV.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What `Inner::near` was made from: where the catalog is, how long and
+/// which, and the apps looked for in it.
+type NearOf = (usize, usize, u64, Vec<String>);
 
 #[derive(Clone)]
 pub struct App {
@@ -478,16 +493,28 @@ impl App {
     // ------------------------------------------------------------ the page
 
     pub fn snapshot(&self) -> Json {
-        self.snapshot_having(None)
+        self.snapshot_with(true)
     }
 
-    /// The state for the page, without the catalog when the page has it
-    /// already (`have`: the `catalog_rev` it got last). The catalog is most
-    /// of the state, and the page asks every 0.6 s while a task runs: in iSH,
-    /// writing it out each time took from the upload.
-    pub fn snapshot_having(&self, have: Option<u64>) -> Json {
-        let rev = CATALOG_REV.load(std::sync::atomic::Ordering::Relaxed);
+    /// The sources' apps, for the page: asked for when `catalog_rev` changed.
+    /// Written out as it is: a source can list thousands.
+    pub fn sources_catalog(&self) -> Vec<u8> {
+        #[derive(serde::Serialize)]
+        struct Catalog<'a> {
+            rev: u64,
+            catalog: &'a [sources::App],
+        }
         let i = lock(&self.inner);
+        serde_json::to_vec(&Catalog { rev: catalog_rev(), catalog: &i.catalog }).unwrap_or_default()
+    }
+
+    /// The state, with the sources' apps when `whole`. The page's own comes
+    /// without: they're most of the state, and the page asks every 0.6 s
+    /// while a task runs; in iSH, writing them out each time took from the
+    /// upload.
+    pub fn snapshot_with(&self, whole: bool) -> Json {
+        let rev = catalog_rev();
+        let mut i = lock(&self.inner);
         let choice = i.choice.clone().unwrap_or(Choice { build: Build::ILoaderX, channel: Channel::Stable, version: None });
         let builds: Vec<Json> = Build::ALL.iter().map(|b| json!({
             "key": b.key(), "name": b.name(), "short": b.short(),
@@ -498,9 +525,15 @@ impl App {
             "name": k.build.name(), "channel": k.channel, "version": k.version, "size": k.size,
         })).collect();
         let installed = install::installed();
-        let updates = sources_updates(&i.catalog, &installed, &ios_of(&i.device));
+        let near_of = (i.catalog.as_ptr() as usize, i.catalog.len(), rev, wanted(&installed));
+        if i.near.as_ref().is_none_or(|(of, _)| *of != near_of) {
+            let near = about(&i.catalog, &near_of.3);
+            i.near = Some((near_of, near));
+        }
+        let near = i.near.as_ref().map(|(_, near)| near.as_slice()).unwrap_or_default();
+        let updates = sources_updates(near, &installed, &ios_of(&i.device));
         let tracks: serde_json::Map<String, Json> = installed.iter()
-            .map(|e| (e.bundle_id.clone(), json!(tracks(&i.catalog, e)))).collect();
+            .map(|e| (e.bundle_id.clone(), json!(tracks(near, e)))).collect();
         let customized = self.customizer.changed(i.custom.as_ref());
         // `own_icon`: the picture is Customize's, asked for by the app (api/icon?app=).
         let installed: Vec<Json> = installed.iter().map(|e| {
@@ -542,7 +575,7 @@ impl App {
             "jit_txm": i.jit_txm,
             "sources": i.sources,
             "suggested": sources::suggested(&i.sources),
-            "catalog": if have == Some(rev) { Json::Null } else { json!(i.catalog) },
+            "catalog": if whole { json!(i.catalog) } else { Json::Null },
             "catalog_rev": rev,
             "refreshing": i.refreshing,
             "updates": updates,
@@ -4344,6 +4377,18 @@ fn tracks(catalog: &[sources::App], e: &Installed) -> Vec<String> {
     out
 }
 
+/// The bundle IDs and keys `offer` and `tracks` look for in the catalog.
+fn wanted(installed: &[Installed]) -> Vec<String> {
+    installed.iter().flat_map(|e| [&e.original_id, &e.store_key]).filter(|id| !id.is_empty()).cloned().collect()
+}
+
+/// The apps of the catalog that are `wanted`: a big source lists thousands,
+/// and the page asks every second.
+fn about(catalog: &[sources::App], wanted: &[String]) -> Vec<sources::App> {
+    let wanted: std::collections::HashSet<&str> = wanted.iter().map(String::as_str).collect();
+    catalog.iter().filter(|a| wanted.contains(a.bundle_id.as_str()) || wanted.contains(a.key.as_str())).cloned().collect()
+}
+
 /// Apps siboot X installed whose source offers another version (on the
 /// app's track). iLoader X's builds update from the Install tab.
 fn sources_updates(catalog: &[sources::App], installed: &[Installed], ios: &str) -> Vec<Json> {
@@ -4924,16 +4969,21 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_is_sent_once_per_change() {
+    fn the_state_the_page_asks_for_has_no_catalog() {
         // Not while another test makes an App (each new one counts a new catalog).
         let _home = crate::state::test_home();
         let app = App::new();
         lock(&app.inner).catalog = vec![listed("com.delta", &[("a", "", "1.6")])];
-        let first = app.snapshot_having(None);
-        let rev = first["catalog_rev"].as_u64().unwrap();
-        assert_eq!(first["catalog"].as_array().map(Vec::len), Some(1));
-        assert!(app.snapshot_having(Some(rev))["catalog"].is_null());
-        assert_eq!(app.snapshot_having(Some(rev - 1))["catalog"].as_array().map(Vec::len), Some(1));
+        assert_eq!(app.snapshot()["catalog"].as_array().map(Vec::len), Some(1));
+        let light = app.snapshot_with(false);
+        assert!(light["catalog"].is_null());
+        // It's asked for by itself, whenever its number changed.
+        let whole: Json = serde_json::from_slice(&app.sources_catalog()).unwrap();
+        // (Other tests count catalogs too, meanwhile.)
+        assert!(whole["rev"].as_u64() >= light["catalog_rev"].as_u64());
+        assert_eq!(whole["catalog"], app.snapshot()["catalog"]);
+        CATALOG_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert_ne!(app.snapshot_with(false)["catalog_rev"], light["catalog_rev"]);
     }
 
     /// BariStore's My Apps › Updates: the same source and track the app came

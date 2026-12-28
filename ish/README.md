@@ -107,7 +107,13 @@ only used to stay awake: nothing is kept or sent. iOS can still stop iSH now and
 - **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
   as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
   21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
-  Xcode, before the password is sent. Sign-ins that work go on as they are.
+  Xcode, before the password is sent. Sign-ins that work go on as they are. Everyone's identities say that same number:
+  the day Apple refuses it, the next ones are made without it, after two refused in a sign-in or at once when Apple
+  won't make one with it (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1 and SideInstaller). What Apple says
+  while an identity is made is now in the message.
+- **Very large sources**: a source with thousands of apps (11,000 in SideInstaller's #280) froze the page. It now shows 60
+  apps at first, with **Show more** and a search, and asks for the list only when it changed, no longer every second (ten
+  megabytes each time with that source; now a few kilobytes).
 - **Installs over Direct Connection on iOS 28** no longer stop: one packet in each TLS record, at most 64 KB on its way,
   and a tunnel that falls silent is given up after 10 seconds, the upload going on over a new one from what the iPhone has.
 - **Customize** (Install tab, a build › Customize): an app's name, icon, version, tweaks and what it declares, changed
@@ -1040,6 +1046,8 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
   every test; the page asked every 0.6 seconds while iSH's own code signs iLoader X; in the same code, for x86 and for
   ARM64 as on an iPhone, the tests of the new calculations; the new pages in Chromium, served by the i586 binary, with
   stand-ins for the map's servers.
+  The Sources page with 11,000 made-up apps in Chromium; making identities without the serial number, on a made-up Apple
+  that refuses it (the real one takes it). Neither has run on an iPhone yet.
 - **siboot X 1.10.1 for iSH** (26 December 2026): on Linux, then confirmed working on an iPhone by its owner, as said
   [above](#whats-new-in-1101).
 - **siboot X 1.10.0 for iSH** (25 December 2026): confirmed working on an iPhone, Direct Connection included. On

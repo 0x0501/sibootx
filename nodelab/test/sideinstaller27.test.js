@@ -29,7 +29,7 @@ function mismatch(t, refused, chosen = '') {
   const identities = [];
   patch(t, anisette, 'advertised', async () => ({ client_info: '<MacBookPro18,3> <Mac OS X;26.6;25F84> <x>', user_agent: 'akd' }));
   patch(t, gsa, 'GrandSlam', { open: async server => ({ server, lock: new Lock(), info: { client_info: 'x' }, n: 0,
-    anisette: { forget() { identities.push('forgot'); } } }) });
+    anisette: { refuse() { identities.push('forgot'); } } }) });
   patch(t, gsa, 'loginOn', async gs => {
     identities.push(gs.server);
     if (identities.filter(x => x !== 'forgot').length <= refused) gsa.check({ Status: { ec: -29004, em: 'possible environment mismatch' } });

@@ -200,6 +200,9 @@ CURRENT_MAC_USER_AGENT = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
 # So it's sent there alone, and an identity from before that Apple took is kept. It has to look like a Mac's: 0, what
 # SideStore's configuration files say, is refused like none.
 SERIAL = "C02000000000"
+# Everybody's identities say that same number, so Apple may refuse it one day: after this many refused in a sign-in,
+# the next ones are made without a number (SideInstaller 2.7.4). A number set by hand is always said.
+SERIAL_TRIES = 2
 MAC_SERIAL = re.compile("[A-Z0-9]{10,12}")
 # Stock client infos of anisette-v3-server/omnisette: every public server
 # that still hands them out runs Apple's Android library.
@@ -346,7 +349,29 @@ class Headers:
         return d
 
 
+class TurnedDown(RuntimeError):
+    """Apple wouldn't provision a new identity. It isn't the anisette server's fault."""
+
+
+def _asked(gs, url, request, extra):
+    """Apple's answer to one of the two requests that provision an identity. Its Status says no as well: read as an
+    answer, only a missing field would be reported."""
+    try:
+        reply = gs.plist_post(url, {"Header": {}, "Request": request}, extra)
+    except RuntimeError as e:
+        if re.match("HTTP (?!429)[0-9]+ from Apple", str(e)):
+            raise TurnedDown(str(e)) from e
+        raise
+    status = reply.get("Status")
+    if isinstance(status, dict) and status.get("ec") not in (None, 0, "0"):
+        raise TurnedDown("Apple turned down a new anisette identity (%s %s)" % (status["ec"], status.get("em") or ""))
+    return reply
+
+
 class Anisette:
+    serial_refusals = 0       # identities made here with SERIAL that Apple refused
+    said_serial = False       # whether this one was made here with SERIAL
+
     def __init__(self, server, info):
         self.server = server      # made the identity, names its file, provisions
         self.via = server         # the server that answered last, kept with the identity
@@ -388,16 +413,37 @@ class Anisette:
     def local_user(self):
         return hashlib.sha256(self.keychain_id).hexdigest()
 
-    def serial(self):
-        return SERIAL
+    def own_serial(self):
+        """The serial number set by hand, if any."""
+        return None
 
-    def _provisioning_headers(self):
+    def serial(self):
+        """The serial number the next identity is made with; None for none."""
+        return self.own_serial() or (SERIAL if self.serial_refusals < SERIAL_TRIES else None)
+
+    def _provisioning_headers(self, serial):
         """Which Mac asks Apple for an identity."""
-        return {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id(),
-                "X-Apple-I-SRL-NO": self.serial()}
+        headers = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()}
+        if serial:
+            headers["X-Apple-I-SRL-NO"] = serial
+        return headers
+
+    def _renew(self):
+        self.keychain_id, self.adi_pb, self.said_serial = os.urandom(16), None, False
+
+    def refuse(self):
+        """Apple refused this identity at a sign-in (-29004): another in its place."""
+        if self.said_serial:
+            self._serial_refused()
+        self.forget()
+
+    def _serial_refused(self):
+        self.serial_refusals += 1
+        if self.serial_refusals == SERIAL_TRIES:
+            log("anisette: Apple refused %d identities made with a serial number; the next are made without" % SERIAL_TRIES)
 
     def forget(self):
-        self.keychain_id, self.adi_pb = os.urandom(16), None
+        self._renew()
         try:
             os.remove(self.state_path())
         except OSError:
@@ -497,7 +543,24 @@ class Anisette:
                 raise RuntimeError("%s: %s" % (server, e)) from e
         raise RuntimeError("%s: no answer" % server)
 
-    def _provision(self, gs):
+    def _provision(self, gs, *daemon):
+        """Has Apple provision a new identity. One it won't set up with siboot X's serial number is made without, at
+        once."""
+        serial = self.serial()
+        said = serial is not None and self.own_serial() is None
+        try:
+            made = self._make(serial, gs, *daemon)
+        except TurnedDown as e:
+            if not said:
+                raise
+            log("anisette: %s: making it without a serial number" % e)
+            self._serial_refused()
+            self._renew()
+            said, made = False, self._make(None, gs, *daemon)
+        self.said_serial = said
+        return made
+
+    def _make(self, serial, gs):
         start, finish = gs.url("midStartProvisioning"), gs.url("midFinishProvisioning")
         # https -> wss; a custom server on the local network may be http -> ws.
         ws_url = "ws" + self.server[len("http"):] + "/v3/provisioning_session"
@@ -505,7 +568,7 @@ class Anisette:
             ws = http.websocket(ws_url, timeout=30)
         except http.HttpError as e:
             raise RuntimeError("anisette provisioning socket: %s" % e) from e
-        extra = self._provisioning_headers()
+        extra = self._provisioning_headers(serial)
         try:
             while True:
                 try:
@@ -519,10 +582,10 @@ class Anisette:
                 if result == "GiveIdentifier":
                     reply = {"identifier": self.wire()}
                 elif result == "GiveStartProvisioningData":
-                    r = gs.plist_post(start, {"Header": {}, "Request": {}}, extra)
+                    r = _asked(gs, start, {}, extra)
                     reply = {"spim": str(r.get("spim") or "")}
                 elif result == "GiveEndProvisioningData":
-                    r = gs.plist_post(finish, {"Header": {}, "Request": {"cpim": str(m.get("cpim") or "")}}, extra)
+                    r = _asked(gs, finish, {"cpim": str(m.get("cpim") or "")}, extra)
                     reply = {"ptm": str(r.get("ptm") or ""), "tk": str(r.get("tk") or "")}
                 elif result == "ProvisioningSuccess":
                     self.adi_pb = base64.b64decode(m.get("adi_pb") or "")
@@ -579,7 +642,7 @@ class OnDevice(Anisette):
         self.server = self.via = ON_DEVICE
         self.config = clientconfig.current()
         self.info = on_device_info(self.config)
-        self.forget(False)
+        self._renew()
         try:
             with open(self.state_path(), "rb") as f:
                 d = plistlib.load(f)
@@ -600,17 +663,13 @@ class OnDevice(Anisette):
     def local_user(self):
         return self.config.get("customLocalUserID") or super().local_user()
 
-    def serial(self):
+    def own_serial(self):
         own = self.config.get("customSerialNumber") or ""
-        return own if MAC_SERIAL.fullmatch(own) else SERIAL
+        return own if MAC_SERIAL.fullmatch(own) else None
 
-    def forget(self, saved=True):
-        self.keychain_id, self.host, self.adi_pb, self.routing = os.urandom(16), os.urandom(16), None, ""
-        if saved:
-            try:
-                os.remove(self.state_path())
-            except OSError:
-                pass
+    def _renew(self):
+        super()._renew()
+        self.host, self.routing = os.urandom(16), ""
 
     def _save(self):
         try:
@@ -627,7 +686,7 @@ class OnDevice(Anisette):
         try:
             for again in (True, False):
                 if self.adi_pb is None:
-                    machine, password = self._make(daemon, gs)
+                    machine, password = self._provision(gs, daemon)
                     kept = None
                     break
                 try:
@@ -652,17 +711,17 @@ class OnDevice(Anisette):
                        self.config.get("customRoutingInfo") or self.routing or "17106176", self.device_id(),
                        configured_headers(self.config), self.config.get("customLocale") or clientconfig.LOCALE)
 
-    def _make(self, daemon, gs):
-        """Has Apple provision a new identity: the two requests a new Mac
+    def _make(self, serial, gs, daemon):
+        """A new identity: the two requests a new Mac
         makes, with no Apple Account in them. Its first passwords."""
         start, finish = gs.url("midStartProvisioning"), gs.url("midFinishProvisioning")
-        extra = self._provisioning_headers()
+        extra = self._provisioning_headers(serial)
         log("anisette: provisioning this iPhone's identity with Apple")
-        spim = _blob(gs.plist_post(start, {"Header": {}, "Request": {}}, extra), "spim")
+        spim = _blob(_asked(gs, start, {}, extra), "spim")
         with macadi.Adi(daemon, self.host) as adi:
             cpim, session = adi.start_provisioning(spim)
             cpim = base64.b64encode(cpim).decode()
-            reply = gs.plist_post(finish, {"Header": {}, "Request": {"cpim": cpim}}, extra)
+            reply = _asked(gs, finish, {"cpim": cpim}, extra)
             adi.finish_provisioning(session, _blob(reply, "ptm"), _blob(reply, "tk"))
             routing = str(reply.get("X-Apple-I-MD-RINFO") or "")
             if routing.isascii() and routing.isdigit() and len(routing) < 20:

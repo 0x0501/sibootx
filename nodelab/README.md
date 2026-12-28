@@ -150,7 +150,13 @@ Tested on Linux only: **not run on an iPhone in Node.js Lab yet**.
 - **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
   as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
   21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
-  Xcode, before the password is sent. Sign-ins that work go on as they are.
+  Xcode, before the password is sent. Sign-ins that work go on as they are. Everyone's identities say that same number:
+  the day Apple refuses it, the next ones are made without it, after two refused in a sign-in or at once when Apple
+  won't make one with it (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1 and SideInstaller). What Apple says
+  while an identity is made is now in the message.
+- **Very large sources**: a source with thousands of apps (11,000 in SideInstaller's #280) froze the page. It now shows 60
+  apps at first, with **Show more** and a search, and asks for the list only when it changed, no longer every second (ten
+  megabytes each time with that source; now a few kilobytes).
 - **Installs over Direct Connection on iOS 28** no longer stop: one packet in each TLS record, at most 64 KB on its way,
   and a tunnel that falls silent is given up after 10 seconds, the upload going on over a new one from what the iPhone
   has. Confirmed on an iPhone in the a-Shell version.

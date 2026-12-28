@@ -218,3 +218,84 @@ test("an Account.sideconf no password opens is deleted, the user's own export st
   assert.deepStrictEqual([await handoff.leftoverAccount(afc, '/a'), await handoff.leftoverAccount(afc, '/b'), await handoff.leftoverAccount(afc, '/c')], [false, true, false]);
   assert.deepStrictEqual([...files.keys()], ['/b']);
 });
+
+// ---- the serial number a new identity says, and what's done when Apple won't take it (SideInstaller 2.7.4)
+
+/** Apple's side of provisioning: `no` (an error number, or an error's text) for requests that say a serial number. */
+function numbers() {
+  const n = { asked: [], no: null };
+  n.gs = async (engine = null) => {
+    const gs = await gsa.GrandSlam.open(NEW, ADV, anisette.CURRENT_MAC, engine);
+    gs.plistPost = async (url, body, extra) => {
+      const serial = extra['X-Apple-I-SRL-NO'];
+      n.asked.push(serial || '-');
+      if (n.no && serial) {
+        if (typeof n.no === 'string') throw new Error(n.no);
+        return { Status: { ec: n.no, em: 'no' } };
+      }
+      return { Status: { ec: 0 }, spim: 'c3BpbQ==', ptm: 'cHRt', tk: 'dGs=' };
+    };
+    gs.anisette.forget();
+    return gs;
+  };
+  n.offer = async (gs, identities) => {
+    n.asked.length = 0;
+    for (let i = 0; i < identities; i++) { await gs.anisette.headers(server, gs); gs.anisette.refuse(); }
+    return [...n.asked];
+  };
+  return n;
+}
+const OWN = 'C02000000000';
+
+test('a serial number is said until Apple refuses two identities made with it', async () => {
+  const n = numbers();
+  assert.deepStrictEqual(await n.offer(await n.gs(), 4), [OWN, OWN, OWN, OWN, '-', '-', '-', '-']);
+  const gs = await n.gs();
+  assert.deepStrictEqual(await n.offer(gs, 1), [OWN, OWN], 'the next sign-in starts with it again');
+  // One from before says nothing about the number; neither does one the server lost.
+  await gs.anisette.headers(server, gs);
+  const kept = anisette.Anisette.forClaim(NEW, ADV, anisette.CURRENT_MAC);
+  assert.ok(kept.adiPb);
+  kept.refuse();
+  assert.strictEqual(kept.serialRefusals, 0);
+  await kept.headers(server, gs);
+  kept.forget();
+  assert.strictEqual(kept.serialRefusals, 0);
+});
+
+test("an identity Apple won't set up with a serial number is made without", async () => {
+  const n = numbers();
+  for (n.no of [-20101, 'HTTP 503 from Apple: x']) {
+    // It may have been a passing error: the second is tried with it again, the third isn't.
+    assert.deepStrictEqual(await n.offer(await n.gs(), 3), [OWN, '-', '-', OWN, '-', '-', '-', '-']);
+  }
+  for (n.no of ['HTTP 429 from Apple: x', "couldn't connect"]) {
+    n.asked.length = 0;
+    const gs = await n.gs();
+    await assert.rejects(gs.anisette.headers(server, gs), e => e.message === n.no);
+    assert.deepStrictEqual(n.asked, [OWN], n.no);
+  }
+});
+
+test("this iPhone's engine does the same, and a number set by hand is never dropped", async () => {
+  const macadi = require('../src/macadi');
+  patch(macadi, 'withAdi', async (options, f) => f({ startProvisioning: () => ({ cpim: Buffer.from('c'), session: 1 }),
+    finishProvisioning() {}, passwords: () => ({ machine: Buffer.from('m'), otp: Buffer.from('o') }), state: () => Buffer.from('s') }));
+  const n = numbers(), engine = () => new anisette.OnDevice();
+  // The daemon itself isn't run: `make` is handed none.
+  const offer = async (gs, identities) => {
+    n.asked.length = 0;
+    for (let i = 0; i < identities; i++) { await gs.anisette.provision(gs, Buffer.alloc(0)); gs.anisette.refuse(); }
+    return [...n.asked];
+  };
+  assert.deepStrictEqual(await offer(await n.gs(engine()), 3), [OWN, OWN, OWN, OWN, '-', '-']);
+  n.no = -20101;
+  const gs = await n.gs(engine()), host = gs.anisette.host;
+  assert.deepStrictEqual(await offer(gs, 1), [OWN, '-', '-']);
+  assert.ok(!gs.anisette.host.equals(host));
+  const own = await n.gs(engine());
+  own.anisette.config = { customSerialNumber: 'C02ABCDEFGHJ' };
+  await assert.rejects(offer(own, 1), e => e.message === 'Apple turned down a new anisette identity (-20101 no)');
+  n.no = null;
+  assert.deepStrictEqual(await offer(own, 3), Array(6).fill('C02ABCDEFGHJ'));
+});

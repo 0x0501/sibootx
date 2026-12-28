@@ -242,7 +242,9 @@ class Handler(BaseHTTPRequestHandler):
                 app.note_failure("certs", "Use SideStore's certificate", app_mod.BUSY)
             return self._send(200, CERTIFICATE_PAGE % (ashell.app_name(), web.key), "text/html; charset=utf-8")
         if route == "/api/state":
-            return self._json(app.snapshot())
+            return self._json(app.snapshot(whole=query != "light"))
+        if route == "/api/catalog":
+            return self._json(app.sources_catalog())
         if route == "/api/ping":
             return self._json({"sibootx": True, "boot": app_mod.boot_id(), "busy": app.busy()})
         if route == "/api/icon":

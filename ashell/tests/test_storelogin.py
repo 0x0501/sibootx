@@ -117,6 +117,107 @@ class Case(unittest.TestCase):
         return gs
 
 
+class Numbers(Case):
+    """Which serial number a new identity says, and what's done when Apple won't take it (SideInstaller 2.7.4)."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked, self.no = [], None
+
+        def post(gs, url, body, extra=None):
+            serial = extra.get("X-Apple-I-SRL-NO")
+            self.asked.append(serial or "-")
+            if self.no and serial:
+                if isinstance(self.no, str):
+                    raise RuntimeError(self.no)
+                return {"Status": {"ec": self.no, "em": "no"}}
+            return {"Status": {"ec": 0}, "spim": "c3BpbQ==", "ptm": "cHRt", "tk": "dGs="}
+        p = mock.patch.object(gsa.GrandSlam, "plist_post", post)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def signed_in(self):
+        gs = gsa.GrandSlam(NEW, ADV, anisette.CURRENT_MAC)
+        gs.anisette.forget()
+        self.addCleanup(gs.anisette.forget)
+        return gs
+
+    def offer(self, gs, identities):
+        self.asked.clear()
+        for _ in range(identities):
+            gs.headers()
+            gs.anisette.refuse()
+        return self.asked[:]
+
+    def test_none_is_said_once_apple_refuses_two_identities_with_it(self):
+        own = anisette.SERIAL
+        self.assertEqual(self.offer(self.signed_in(), 4), [own] * 4 + ["-"] * 4)
+        self.assertEqual(self.offer(self.signed_in(), 1), [own] * 2, "the next sign-in starts with it again")
+        # One from before says nothing about the number; neither does one the server lost.
+        gs = self.signed_in()
+        gs.headers()
+        kept = gsa.GrandSlam(NEW, ADV, anisette.CURRENT_MAC)
+        self.assertIsNotNone(kept.anisette.adi_pb)
+        kept.anisette.refuse()
+        self.assertEqual(kept.anisette.serial_refusals, 0)
+        kept.headers()
+        kept.anisette.forget()
+        self.assertEqual(kept.anisette.serial_refusals, 0)
+
+    def test_an_identity_apple_wont_set_up_with_it_is_made_without(self):
+        own = anisette.SERIAL
+        for self.no in (-20101, "HTTP 503 from Apple: x"):
+            # It may have been a passing error: the second is tried with it again, the third isn't.
+            self.assertEqual(self.offer(self.signed_in(), 3), [own, "-", "-", own, "-", "-", "-", "-"])
+        for self.no in ("HTTP 429 from Apple: x", "couldn't connect"):
+            self.asked.clear()
+            with self.assertRaisesRegex(RuntimeError, self.no):
+                self.signed_in().headers()
+            self.assertEqual(self.asked, [own], self.no)
+
+    def test_what_apple_says_is_reported_and_not_blamed_on_the_server(self):
+        self.no = -20101
+        gs = self.signed_in()
+        with mock.patch.object(anisette.Anisette, "own_serial", lambda a: "C02ABCDEFGHJ"):    # set by hand: never dropped
+            with self.assertRaisesRegex(anisette.TurnedDown, r"^Apple turned down a new anisette identity \(-20101 no\)$"):
+                gs.headers()
+        self.assertEqual((self.asked, gs.anisette.serial_refusals), (["C02ABCDEFGHJ"], 0))
+
+    def test_this_iphones_engine_does_the_same(self):
+        class Adi:
+            def __init__(self, daemon, host, pb=None):
+                pass
+            __enter__ = lambda self: self
+            __exit__ = lambda self, *a: None
+            start_provisioning = lambda self, spim: (b"cpim", 1)
+            finish_provisioning = lambda self, *a: None
+            passwords = lambda self: (b"machine", b"password")
+            state = lambda self: b"state"
+        own = anisette.SERIAL
+        for name, value in (("Adi", Adi),):
+            p = mock.patch.object(anisette.macadi, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(anisette, "apple_daemon", lambda: b"")
+        p.start()
+        self.addCleanup(p.stop)
+        a, gs = anisette.OnDevice(), gsa.GrandSlam(NEW, ADV, anisette.CURRENT_MAC)
+        gs.anisette = a
+        self.addCleanup(anisette.forget_identities, True)
+        self.assertEqual(self.offer(gs, 3), [own] * 4 + ["-"] * 2)
+        gs.anisette = anisette.OnDevice()
+        self.no = -20101
+        host = gs.anisette.host
+        self.assertEqual(self.offer(gs, 1), [own, "-", "-"])
+        self.assertNotEqual(gs.anisette.host, host)
+        gs.anisette = anisette.OnDevice()
+        gs.anisette.config = {"customSerialNumber": "C02ABCDEFGHJ"}
+        with self.assertRaises(anisette.TurnedDown):
+            gs.headers()
+        self.no = None
+        self.assertEqual(self.offer(gs, 3), ["C02ABCDEFGHJ"] * 6)
+
+
 class StoreSignIn(Case):
     def test_sidestore_can_show_the_identity_it_is_given(self):
         gs, account = self.login()

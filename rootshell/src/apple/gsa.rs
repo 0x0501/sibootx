@@ -193,6 +193,15 @@ fn cpd_as(headers: &Headers, xcode: bool) -> Dictionary {
 
 #[cfg(test)]
 impl GrandSlam {
+    /// One whose provisioning is at `url`.
+    pub fn for_tests_at(url: &str) -> GrandSlam {
+        let mut gs = GrandSlam::for_tests();
+        for key in ["midStartProvisioning", "midFinishProvisioning"] {
+            gs.bag.insert(key.into(), Value::String(url.into()));
+        }
+        gs
+    }
+
     /// One that asks nobody.
     pub fn for_tests() -> GrandSlam {
         let adv = ClientInfo { client_info: "<MacBookPro18,3> <Mac OS X;26.6;25F84> <x>".into(), user_agent: "akd".into(), ..Default::default() };
@@ -969,7 +978,7 @@ pub async fn login_for(email: &str, password: &str, ask: &CodeAsker, status: &dy
                    else { format!("Signing in to Apple (attempt {attempts})") });
             logf!("gsa: trying {host} as {} ({})", claim.name(), gs.info.client_info);
             let signed_in = past_mismatch(host, || login_on(&gs, &email, password, ask),
-                                          || async { gs.anisette.lock().await.forget() }, status).await;
+                                          || async { gs.anisette.lock().await.refuse() }, status).await;
             match signed_in {
                 Ok(account) => {
                     anisette::note_answer(&server, true);

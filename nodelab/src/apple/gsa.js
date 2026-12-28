@@ -673,7 +673,7 @@ async function loginPastMismatch(gs, email, password, ask, hostName, status) {
   for (let n = 1; ; n++) {
     try { return await module.exports.loginOn(gs, email, password, ask); } catch (e) {
       if (!(e instanceof IdentityMismatch)) throw e;
-      await gs.lock.run(async () => gs.anisette.forget());
+      await gs.lock.run(async () => gs.anisette.refuse());
       if (n === most) {
         log(`gsa: ${hostName}: Apple refused ${n} anisette identities (-29004)`);
         throw e;

@@ -294,7 +294,13 @@ and what hasn't is [below](#whats-been-tested).
 - **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
   as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
   21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
-  Xcode, before the password is sent. Sign-ins that work go on as they are.
+  Xcode, before the password is sent. Sign-ins that work go on as they are. Everyone's identities say that same number:
+  the day Apple refuses it, the next ones are made without it, after two refused in a sign-in or at once when Apple
+  won't make one with it (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1 and SideInstaller). What Apple says
+  while an identity is made is now in the message.
+- **Very large sources**: a source with thousands of apps (11,000 in SideInstaller's #280) froze the page. It now shows 60
+  apps at first, with **Show more** and a search, and asks for the list only when it changed, no longer every second (ten
+  megabytes each time with that source; now a few kilobytes).
 - **Installs over Direct Connection on iOS 28**, which stopped with "the device did not answer in time": the whole tunnel
   fell silent after a few megabytes.
   - Each packet goes in a TLS record of its own, as idevice (iLoader X, SideInstaller) sends them. siboot X joined up to
@@ -1156,6 +1162,8 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
   servers, which couldn't be reached from there; LiveContainer2 made from LiveContainer's own IPAs; the new sign-in up to
   the password, against Apple, with made-up accounts. **Not yet run on an iPhone:** Side by Side, Customize, Location,
   crash logs, several Apple IDs and LiveContainer's copies.
+  The Sources page with 11,000 made-up apps in Chromium; making identities without the serial number, on a made-up Apple
+  that refuses it (the real one takes it). Neither has run on an iPhone yet.
 - **siboot X 2.11.1** (26 December 2026): on Linux, every test, and the page in Chromium. With this iPhone's own
   anisette, a sign-in against Apple with a made-up address: Apple took the 37th identity and went on to the account, in
   two minutes. Then confirmed working on an iPhone by its owner ([more](#how-it-was-tested)).

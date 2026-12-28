@@ -640,8 +640,9 @@ class Web {
     }
     if (route === '/api/state') {
       this.welcomeUntil = 0;      // the page found: the address without its key says nothing more this run
-      return json(res, app.snapshot());
+      return json(res, app.snapshot(query !== 'light'));
     }
+    if (route === '/api/catalog') return json(res, app.sourcesCatalog());
     if (route === '/api/ping') return json(res, { sibootx: true, boot: appMod.bootId(), busy: app.busy() });
     if (route === '/api/icon') {
       // A picture the user chose as an app's icon: by its name (app-icons/), or by the app installed with it (Customize's).

@@ -89,7 +89,8 @@ impl Anisette {
         let config = clientconfig::current();
         let info = info(&config);
         let mut a = Anisette { server: ON_DEVICE.into(), via: ON_DEVICE.into(), keychain_id: rand::random(),
-                               host: rand::random(), routing: String::new(), adi_pb: None, info, config, store: None };
+                               host: rand::random(), routing: String::new(), adi_pb: None, info, config, store: None,
+                               serial_refusals: 0, said_serial: false };
         let Ok(Value::Dictionary(d)) = plist::from_file::<_, Value>(a.state_path()) else { return a };
         let data = |k: &str| d.get(k).and_then(Value::as_data);
         let text = |k: &str| d.get(k).and_then(Value::as_string).unwrap_or("");
@@ -159,22 +160,30 @@ impl Anisette {
         })
     }
 
-    /// Has Apple provision a new identity: the two requests a new Mac makes,
-    /// with no Apple Account in them. Its first passwords.
+    /// Has Apple provision a new identity, as `provision` does with a server.
+    /// Its first passwords.
     async fn provision_on_device(&mut self, daemon: &Arc<Vec<u8>>, gs: &GrandSlam) -> Result<Passwords, String> {
+        let serial = self.serial();
+        let said = serial.is_some() && self.own_serial().is_none();
+        match self.make_on_device(daemon, gs, serial.as_deref()).await {
+            Ok(passwords) => {
+                self.said_serial = said;
+                Ok(passwords)
+            }
+            Err(e) => {
+                self.go_without(e, said)?;
+                self.make_on_device(daemon, gs, None).await.map_err(Unmade::text)
+            }
+        }
+    }
+
+    /// A new identity: the two requests a new Mac makes, with no Apple
+    /// Account in them.
+    async fn make_on_device(&mut self, daemon: &Arc<Vec<u8>>, gs: &GrandSlam, serial: Option<&str>) -> Result<Passwords, Unmade> {
         let (start, finish) = (gs.url("midStartProvisioning")?, gs.url("midFinishProvisioning")?);
-        let mut extra = crate::http::HeaderMap::new();
-        extra.insert("X-Apple-I-MD-LU", self.local_user());
-        extra.insert("X-Mme-Device-Id", self.device_id());
-        extra.insert("X-Apple-I-SRL-NO", self.serial());
-        let asking = |request: Dictionary| {
-            let mut body = Dictionary::new();
-            body.insert("Header".into(), Value::Dictionary(Dictionary::new()));
-            body.insert("Request".into(), Value::Dictionary(request));
-            body
-        };
+        let extra = self.provisioning_headers(serial);
         logf!("anisette: provisioning this iPhone's identity with Apple");
-        let reply = gs.plist_post(&start, &asking(Dictionary::new()), Some(extra.clone())).await?;
+        let reply = asked(gs, &start, Dictionary::new(), &extra).await?;
         let spim = blob(&reply, "spim")?;
         let (binary, host) = (daemon.clone(), self.host);
         let (mut adi, cpim, session) = crate::rt::off_thread(move || -> Result<_, Error> {
@@ -184,7 +193,7 @@ impl Anisette {
         }).await.map_err(failed)?;
         let mut request = Dictionary::new();
         request.insert("cpim".into(), Value::String(B64.encode(cpim)));
-        let reply = gs.plist_post(&finish, &asking(request), Some(extra)).await?;
+        let reply = asked(gs, &finish, request, &extra).await?;
         let (ptm, tk) = (blob(&reply, "ptm")?, blob(&reply, "tk")?);
         let routing = reply.get("X-Apple-I-MD-RINFO").and_then(Value::as_string)
             .and_then(|t| t.parse::<u64>().ok());
@@ -343,9 +352,9 @@ mod tests {
         assert!(a.adi_pb.is_none() && a.state_path() != own.state_path());
         assert_eq!((a.device_id().as_str(), a.local_user().as_str()), (device, "0"));
         // -29004: an identity is made with a Mac's serial number, whatever else a file says (SideStore's: 0).
-        assert_eq!(a.serial(), "C02000000000");
+        assert_eq!(a.serial().as_deref(), Some("C02000000000"));
         a.config.insert("customSerialNumber".into(), "C02ABCDEFGHJ".into());
-        assert_eq!(a.serial(), "C02ABCDEFGHJ");
+        assert_eq!(a.serial().as_deref(), Some("C02ABCDEFGHJ"));
         a.config.insert("customSerialNumber".into(), "C02X".into());
         let extra = configured_headers(&a.config, std::time::UNIX_EPOCH + Duration::from_millis(1500));
         assert_eq!(extra.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>(), [

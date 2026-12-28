@@ -46,7 +46,7 @@ class Mismatch(Patched):
                 self.anisette, self.info = self, anisette.claim_info(claim, adv)
                 self.identity = 0
 
-            def forget(self):
+            def refuse(self):
                 self.identity += 1
 
         def login_on(gs, email, password, ask):

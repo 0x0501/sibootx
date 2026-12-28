@@ -876,7 +876,7 @@ def _login_past_mismatch(gs, email, password, ask, host, status):
             return login_on(gs, email, password, ask)
         except IdentityMismatch:
             with gs.anisette_lock:
-                gs.anisette.forget()
+                gs.anisette.refuse()
             if n == most:
                 log("gsa: %s: Apple refused %d anisette identities (-29004)" % (host, n))
                 raise

@@ -322,6 +322,13 @@ def tracks(listed, e):
     return out
 
 
+def about(listed, entries):
+    """The apps of the sources that `offer` and `tracks` can pick for the apps installed: a big source lists thousands,
+    and the page asks every second."""
+    wanted = {e.original_id for e in entries} | {e.store_key for e in entries if e.store_key}
+    return [a for a in listed if a["bundle_id"] in wanted or a["key"] in wanted]
+
+
 def sources_updates(listed, entries, ios=""):
     """Apps siboot X installed whose source offers another version (on the
     app's track)."""
@@ -463,7 +470,20 @@ class App:
 
     # ------------------------------------------------------------ the page
 
-    def snapshot(self):
+    def _catalog_rev(self):
+        """Changes with every new catalog, and with every start (with the lock held)."""
+        seen, rev = getattr(self, "_catalog_seen", (None, int(time.time() * 1000)))
+        if self.i["catalog"] is not seen:
+            self._catalog_seen = seen, rev = self.i["catalog"], rev + 1
+        return rev
+
+    def sources_catalog(self):
+        """The sources' apps, for the page: asked for when `catalog_rev` changed (a source can list thousands)."""
+        with self.lock:
+            return {"rev": self._catalog_rev(), "catalog": self.i["catalog"]}
+
+    def snapshot(self, whole=True):
+        """The state. The page's own, asked for every second, comes without the sources' apps (not `whole`)."""
         entries = install.installed()
         downloads = [{"file": os.path.basename(p), "name": k.get("name") or catalog.NAMES[k["build"]],
                       "channel": k.get("channel"),
@@ -471,6 +491,7 @@ class App:
         direct_view = self.direct_view()
         with self.lock:
             i = self.i
+            near = about(i["catalog"], entries)
             choice = i["choice"] or {"build": catalog.ILOADERX, "channel": catalog.STABLE, "version": None}
             builds = [{"key": b, "name": catalog.NAMES[b], "short": catalog.SHORT[b],
                        "channels": catalog.channels(b, i["madeira_stable"] is True)} for b in catalog.ALL]
@@ -489,9 +510,10 @@ class App:
                 "devices": self.devices_view(), "discovered": i["discovered"],
                 "certs": i["certs"], "certs_xcode": i["certs_xcode"], "targets": i["targets"], "app_ids": i["app_ids"], "app_ids_info": i["app_ids_info"], "portal": i["portal"], "jit_apps": i["jit_apps"], "jit_txm": i["jit_txm"],
                 "lc_apps": i["lc_apps"],
-                "sources": i["sources"], "suggested": sources.suggested(i["sources"]), "catalog": i["catalog"],
-                "refreshing": i["refreshing"], "updates": sources_updates(i["catalog"], entries, self.ios()),
-                "tracks": {e.bundle_id: tracks(i["catalog"], e) for e in entries},
+                "sources": i["sources"], "suggested": sources.suggested(i["sources"]), "catalog": i["catalog"] if whole else None,
+                "catalog_rev": self._catalog_rev(),
+                "refreshing": i["refreshing"], "updates": sources_updates(near, entries, self.ios()),
+                "tracks": {e.bundle_id: tracks(near, e) for e in entries},
                 "installed": [dict(e.json(), own_icon=customize.of_installed(e.bundle_id).has_icon()) for e in entries], "downloads": downloads,
                 "settings": state.settings(), "options": self.install_options().json(),
                 "anisette": anisette.chosen() or "",

@@ -130,6 +130,19 @@ describe('Page', () => {
     assert.strictEqual((await request(port, 'GET', '/'))[0], 200, 'found: closed');
   });
 
+  test("the page's state leaves the sources' apps out", async () => {
+    // A source of 11,000 apps made each answer ten megabytes, every second.
+    const get = async route => JSON.parse((await request(port, 'GET', `/${key}/api/${route}`))[2]);
+    const light = await get('state?light'), whole = await get('state'), asked = await get('catalog');
+    assert.strictEqual(light.catalog, null);
+    assert.deepStrictEqual([asked.rev, asked.catalog], [light.catalog_rev, whole.catalog]);
+    assert.deepStrictEqual(Object.keys(light), Object.keys(whole));
+    const app = new appMod.App(), first = app.snapshot(false).catalog_rev;
+    assert.strictEqual(app.snapshot().catalog_rev, first);
+    app.i.catalog = [{ key: 'k', bundle_id: 'b', name: '', versions: [] }];
+    assert.deepStrictEqual(app.sourcesCatalog(), { rev: first + 1, catalog: app.i.catalog });
+  });
+
   test('the state never carries a password', async () => {
     const s = JSON.parse((await request(port, 'GET', `/${key}/api/state`))[2]);
     for (const k of ['device', 'account', 'choice', 'builds', 'run', 'installed', 'downloads', 'anisette_servers', 'open', 'keep_awake']) {

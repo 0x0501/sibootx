@@ -145,6 +145,9 @@ const CURRENT_MAC_USER_AGENT = 'AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/
 // without, whether or not the sign-in's own requests said it. So it's sent there alone, and an identity from before that
 // Apple took is kept. It has to look like a Mac's: 0, what SideStore's configuration files say, is refused like none.
 const SERIAL = 'C02000000000';
+// Everybody's identities say that same number, so Apple may refuse it one day: after this many refused in a sign-in, the
+// next ones are made without a number (SideInstaller 2.7.4). A number set by hand is always said.
+const SERIAL_TRIES = 2;
 const MAC_SERIAL = /^[A-Z0-9]{10,12}$/;
 const STOCK_CLIENTS = ['<MacBookPro13,2> <macOS;13.1;22C65>', '<MacBookPro15,1> <Mac OS X;10.15.2;19C57>'];
 
@@ -303,8 +306,28 @@ function uuidFromBytes(b) {
   return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
 }
 
+/** Apple wouldn't provision a new identity. It isn't the anisette server's fault. */
+class TurnedDown extends Error {}
+
+/** Apple's answer to one of the two requests that provision an identity. Its Status says no as well: read as an answer,
+ *  only a missing field would be reported. */
+async function asked(gs, url, request, extra) {
+  let reply;
+  try { reply = await gs.plistPost(url, { Header: {}, Request: request }, extra); } catch (e) {
+    if (/^HTTP (?!429)\d+ from Apple/.test(e.message)) throw new TurnedDown(e.message);
+    throw e;
+  }
+  const s = reply.Status;
+  if (s && typeof s === 'object' && s.ec !== undefined && Number(s.ec) !== 0) {
+    throw new TurnedDown(`Apple turned down a new anisette identity (${s.ec} ${s.em || ''})`);
+  }
+  return reply;
+}
+
 class Anisette {
   constructor(server, info) {
+    this.serialRefusals = 0;    // identities made here with SERIAL that Apple refused
+    this.saidSerial = false;    // whether this one was made here with SERIAL
     if (server === ON_DEVICE) return;     // OnDevice's
     this.server = server;     // made the identity, names its file, provisions
     this.via = server;        // the server that answered last, kept with the identity
@@ -336,15 +359,35 @@ class Anisette {
   /** The identifier as the server is told it. */
   wire() { return this.keychainId.toString('base64'); }
   localUser() { return crypto.createHash('sha256').update(this.keychainId).digest('hex'); }
-  serial() { return SERIAL; }
+  /** The serial number set by hand; null when there's none. */
+  ownSerial() { return null; }
+  /** The serial number the next identity is made with; null for none. */
+  serial() { return this.ownSerial() || (this.serialRefusals < SERIAL_TRIES ? SERIAL : null); }
 
   /** Which Mac asks Apple for an identity. */
-  provisioningHeaders() {
-    return { 'X-Apple-I-MD-LU': this.localUser(), 'X-Mme-Device-Id': this.deviceId(), 'X-Apple-I-SRL-NO': this.serial() };
+  provisioningHeaders(serial) {
+    const headers = { 'X-Apple-I-MD-LU': this.localUser(), 'X-Mme-Device-Id': this.deviceId() };
+    if (serial) headers['X-Apple-I-SRL-NO'] = serial;
+    return headers;
+  }
+
+  renew() { this.keychainId = crypto.randomBytes(16); this.adiPb = null; this.saidSerial = false; }
+
+  /** Apple refused this identity at a sign-in (-29004): another in its place. */
+  refuse() {
+    if (this.saidSerial) this.serialRefused();
+    this.forget();
+  }
+
+  serialRefused() {
+    this.serialRefusals += 1;
+    if (this.serialRefusals === SERIAL_TRIES) {
+      log(`anisette: Apple refused ${SERIAL_TRIES} identities made with a serial number; the next are made without`);
+    }
   }
 
   forget() {
-    this.keychainId = crypto.randomBytes(16); this.adiPb = null;
+    this.renew();
     try { fs.unlinkSync(this.statePath()); } catch (e) { /* none */ }
   }
 
@@ -437,7 +480,23 @@ class Anisette {
     throw new Error(server + ': no answer');
   }
 
-  async provision(gs) {
+  /** Has Apple provision a new identity. One it won't set up with siboot X's serial number is made without, at once. */
+  async provision(gs, binary = null) {
+    const serial = this.serial();
+    let said = serial !== null && this.ownSerial() === null, made;
+    try { made = await this.make(serial, gs, binary); } catch (e) {
+      if (!said || !(e instanceof TurnedDown)) throw e;
+      log('anisette: ' + e.message + ': making it without a serial number');
+      this.serialRefused();
+      this.renew();
+      said = false;
+      made = await this.make(null, gs, binary);
+    }
+    this.saidSerial = said;
+    return made;
+  }
+
+  async make(serial, gs) {
     const start = gs.url('midStartProvisioning'), finish = gs.url('midFinishProvisioning');
     const wsUrl = 'ws' + this.server.slice('http'.length) + '/v3/provisioning_session';
     let ws;
@@ -445,7 +504,7 @@ class Anisette {
       if (e instanceof http.HttpError) throw new Error('anisette provisioning socket: ' + e.message);
       throw e;
     }
-    const extra = this.provisioningHeaders();
+    const extra = this.provisioningHeaders(serial);
     try {
       for (;;) {
         let text;
@@ -459,10 +518,10 @@ class Anisette {
         let reply;
         if (result === 'GiveIdentifier') reply = { identifier: this.wire() };
         else if (result === 'GiveStartProvisioningData') {
-          const r = await gs.plistPost(start, { Header: {}, Request: {} }, extra);
+          const r = await asked(gs, start, {}, extra);
           reply = { spim: String(r.spim || '') };
         } else if (result === 'GiveEndProvisioningData') {
-          const r = await gs.plistPost(finish, { Header: {}, Request: { cpim: String(m.cpim || '') } }, extra);
+          const r = await asked(gs, finish, { cpim: String(m.cpim || '') }, extra);
           reply = { ptm: String(r.ptm || ''), tk: String(r.tk || '') };
         } else if (result === 'ProvisioningSuccess') {
           this.adiPb = Buffer.from(String(m.adi_pb || ''), 'base64');
@@ -503,14 +562,9 @@ class OnDevice extends Anisette {
 
   deviceId() { return this.config.customDeviceID || super.deviceId(); }
   localUser() { return this.config.customLocalUserID || super.localUser(); }
-  serial() { return MAC_SERIAL.test(this.config.customSerialNumber || '') ? this.config.customSerialNumber : SERIAL; }
+  ownSerial() { return MAC_SERIAL.test(this.config.customSerialNumber || '') ? this.config.customSerialNumber : null; }
 
-  renew() { this.keychainId = crypto.randomBytes(16); this.host = crypto.randomBytes(16); this.adiPb = null; this.routing = ''; }
-
-  forget() {
-    this.renew();
-    try { fs.unlinkSync(this.statePath()); } catch (e) { /* none */ }
-  }
+  renew() { super.renew(); this.host = crypto.randomBytes(16); this.routing = ''; }
 
   save() {
     try {
@@ -544,16 +598,15 @@ class OnDevice extends Anisette {
       this.config.customLocale || clientconfig.LOCALE);
   }
 
-  /** Has Apple provision a new identity: the two requests a new Mac makes, with no Apple Account in
-   *  them. Its first passwords. */
-  async provision(gs, binary) {
+  /** A new identity: the two requests a new Mac makes, with no Apple Account in them. Its first passwords. */
+  async make(serial, gs, binary) {
     const start = gs.url('midStartProvisioning'), finish = gs.url('midFinishProvisioning');
-    const extra = this.provisioningHeaders();
+    const extra = this.provisioningHeaders(serial);
     log("anisette: provisioning this iPhone's identity with Apple");
-    const spim = blob(await gs.plistPost(start, { Header: {}, Request: {} }, extra), 'spim');
+    const spim = blob(await asked(gs, start, {}, extra), 'spim');
     const made = await macadi.withAdi({ binary, host: this.host }, async adi => {
       const { cpim, session } = adi.startProvisioning(spim);
-      const reply = await gs.plistPost(finish, { Header: {}, Request: { cpim: cpim.toString('base64') } }, extra);
+      const reply = await asked(gs, finish, { cpim: cpim.toString('base64') }, extra);
       adi.finishProvisioning(session, blob(reply, 'ptm'), blob(reply, 'tk'));
       const routing = String(reply['X-Apple-I-MD-RINFO'] || '');
       if (/^\d{1,19}$/.test(routing)) { adi.setRouting(routing); this.routing = routing; }

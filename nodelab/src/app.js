@@ -308,6 +308,13 @@ function compareNumbers(a, b) {
 }
 
 /** Apps siboot X installed whose source offers another version (on the app's track). */
+/** The apps of the sources that `offer` and `tracks` can pick for the apps installed: a big source lists thousands, and
+ *  the page asks every second. */
+function about(listed, entries) {
+  const wanted = new Set(entries.flatMap(e => (e.store_key ? [e.original_id, e.store_key] : [e.original_id])));
+  return listed.filter(a => wanted.has(a.bundle_id) || wanted.has(a.key));
+}
+
 function sourcesUpdates(listed, entries, ios = '') {
   const out = [];
   for (const e of entries) {
@@ -449,7 +456,18 @@ class App {
 
   // ------------------------------------------------------------ the page
 
-  snapshot() {
+  /** Changes with every new catalog, and with every start. */
+  catalogRev() {
+    if (!this.catalogSeen) this.catalogSeen = { list: null, rev: Date.now() };
+    if (this.catalogSeen.list !== this.i.catalog) this.catalogSeen = { list: this.i.catalog, rev: this.catalogSeen.rev + 1 };
+    return this.catalogSeen.rev;
+  }
+
+  /** The sources' apps, for the page: asked for when `catalog_rev` changed (a source can list thousands). */
+  sourcesCatalog() { return { rev: this.catalogRev(), catalog: this.i.catalog }; }
+
+  /** The state. The page's own, asked for every second, comes without the sources' apps (not `whole`). */
+  snapshot(whole = true) {
     const entries = install.installed();
     const downloads = catalog.allKept().map(([p, k]) => ({ file: path.basename(p), name: k.name || catalog.NAMES[k.build],
       channel: k.channel, version: k.version, size: k.size }));
@@ -462,15 +480,16 @@ class App {
       const [key, listed] = i.versions;
       versions = Array.isArray(listed) ? { key, list: listed.map(r => r.json()) } : { key, error: listed };
     }
-    const trackOf = {};
-    for (const e of entries) trackOf[e.bundle_id] = tracks(i.catalog, e);
+    const trackOf = {}, near = about(i.catalog, entries);
+    for (const e of entries) trackOf[e.bundle_id] = tracks(near, e);
     return {
       version: VERSION, app_name: host.appName(), boot: bootId(), device: { ...i.device }, account: { ...i.account }, accounts: i.accounts,
       choice: { ...choice, version: choice.version ? choice.version.json() : null },
       builds, custom: i.custom, customized: this.customizer.changed(), location: this.location.shown(), crashes: i.crashes, sounds: false, run: i.run, task: i.task, question: i.question, pairing: i.pairing, open: i.open,
       versions, apps: i.apps, profiles: i.profiles, devices: this.devicesView(), discovered: i.discovered, certs: i.certs, certs_xcode: i.certs_xcode, targets: i.targets, app_ids: i.app_ids, app_ids_info: i.app_ids_info, portal: i.portal,
       jit_apps: i.jit_apps, jit_txm: i.jit_txm, lc_apps: i.lc_apps, sources: i.sources, suggested: sources.suggested(i.sources),
-      catalog: i.catalog, refreshing: i.refreshing, updates: sourcesUpdates(i.catalog, entries, this.ios()), tracks: trackOf,
+      catalog: whole ? i.catalog : null, catalog_rev: this.catalogRev(), refreshing: i.refreshing,
+      updates: sourcesUpdates(near, entries, this.ios()), tracks: trackOf,
       installed: entries.map(e => ({ ...e.json(), own_icon: customize.ofInstalled(e.bundle_id).hasIcon() })), downloads, settings: state.settings(), options: this.installOptions().json(),
       anisette: anisette.chosen() || '', anisette_servers: anisette.LIST.map(([name, url]) => ({ name, url, library: anisette.library(url) })),
       anisette_client: App.anisetteClient(), anisette_added: anisette.added(),
