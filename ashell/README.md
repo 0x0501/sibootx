@@ -1126,7 +1126,8 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
 ## What's been tested
 
 - **siboot X 2.11.2** (28 December 2026): on an iPhone with iOS 28, builds made on the way to this version start, sign in
-  and sign, and iLoader X went over Direct Connection, 28 MB in 0.4 seconds; the first of them still stopped there. On
+  and sign, and iLoader X went over Direct Connection, 28 MB in 0.4 seconds; the first of them still stopped there.
+  LiveContainer + SideStore was installed, but not given the pairing file: fixed since, and not run on an iPhone again. On
   Linux: every test; the new pages in Chromium, Side by Side among them, with stand-ins for the iPhone and for the map's
   servers, which couldn't be reached from there; LiveContainer2 made from LiveContainer's own IPAs; the new sign-in up to
   the password, against Apple, with made-up accounts. **Not yet run on an iPhone:** Side by Side, Customize, Location,

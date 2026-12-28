@@ -15,6 +15,7 @@ import json
 import os
 import plistlib
 import socket
+import struct
 import sys
 import threading
 import time
@@ -563,20 +564,34 @@ class Install(unittest.TestCase):
 
 # ---------------------------------------------------------------- handoff
 
-class Afc:
-    """An app's container in memory, as house_arrest vends it."""
+class Afc(services.Afc):
+    """An app's container in memory, as house_arrest vends it. What's written
+    goes through siboot X's own write_file: a stand-in for it hid, in 2.12.2
+    to 2.13.0, that it no longer took what the hand-over gave it."""
 
     def __init__(self, files):
-        self.files = files
+        self.files, self.open = files, None
+
+    def _op(self, op, head, payload=b""):
+        if op == services.OP_OPEN:
+            mode, path = struct.unpack_from("<Q", head)[0], head[8:-1].decode()
+            assert self.open is None and mode == services.WRITE_TRUNCATE
+            self.open, self.files[path] = path, b""
+            return struct.pack("<Q", 7)
+        assert self.open is not None and struct.unpack_from("<Q", head)[0] == 7
+        if op == services.OP_WRITE:
+            self.files[self.open] += payload
+        elif op == services.OP_CLOSE:
+            self.open = None
+        else:
+            raise AssertionError("operation 0x%X" % op)
+        return b""
 
     def mkdir(self, path):
         pass
 
     def remove(self, path):
         self.files.pop(path, None)
-
-    def write_file(self, path, f, total, progress=None):
-        self.files[path] = f.read(total)
 
     def read_file(self, path, limit):
         if path not in self.files:

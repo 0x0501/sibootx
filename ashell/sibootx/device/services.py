@@ -208,9 +208,9 @@ class Afc:
         """Writes `total` bytes from the file object `f` to `path`, after the
         `there` of them it has already, 1 MiB per write, as libimobiledevice's afcclient and idevice use (each write is
         a round trip to the device)."""
+        f.seek(there)           # before the open, which empties the file on the iPhone
         handle = self._fopen(path, APPEND if there else WRITE_TRUNCATE)
         sent = there
-        f.seek(there)
         try:
             while True:
                 chunk = f.read(1 << 20)

@@ -27,6 +27,7 @@ file, loading the lockdown one below iOS 26.4:
 
 import base64
 import datetime
+import io
 import json
 import plistlib
 import time
@@ -144,15 +145,6 @@ class Signed:
             return False
 
 
-class _Bytes:
-    def __init__(self, data):
-        self.data = data
-
-    def read(self, n):
-        piece, self.data = self.data[:n], self.data[n:]
-        return piece
-
-
 def _container(session, bundle_id):
     """An app's container over house_arrest, and whether it's whole: only
     Documents when the whole container isn't vended (an App Store app with
@@ -187,7 +179,7 @@ def _make_parents(afc, path):
 def write_checked(afc, path, data):
     """Writes `data` to `path`, then reads it back and compares."""
     _make_parents(afc, path)
-    afc.write_file(path, _Bytes(data), len(data))
+    afc.write_file(path, io.BytesIO(data), len(data))
     back = afc.read_file(path, 4 << 20)
     if back != data:
         raise services.ServiceError("%s reads back different from what was written (%d bytes, not %d)"
