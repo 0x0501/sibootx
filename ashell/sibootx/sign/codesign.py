@@ -59,6 +59,9 @@ MACHO_MAGICS = (THIN, b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\x
                 b"\xca\xfe\xba\xbf")
 
 
+CPU_64 = 0x01000000     # CPU_ARCH_ABI64, in a slice's cpu type
+
+
 class SignError(Exception):
     pass
 
@@ -92,6 +95,10 @@ def jit_requests(page, found):
             at = page.find(word, at + 1)
         if at >= 0:
             found.add(kind)
+
+
+def is_32bit(data):
+    return data[:4] in (b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce")
 
 
 def is_thin(data):
@@ -132,7 +139,7 @@ class Thin:
     def __init__(self, head, length):
         if len(head) < 32:
             raise SignError("truncated Mach-O")
-        if head[:4] in (b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce"):
+        if is_32bit(head):
             raise SignError("this IPA contains a 32-bit binary; iOS 27 cannot run it")
         if head[:4] != THIN:
             raise SignError("not a little-endian 64-bit Mach-O")
@@ -299,15 +306,21 @@ def head_of(data):
 
 
 def first_head(f, length):
-    """A Mach-O's first architecture, from `f` at its start: (its first
-    bytes, as `read_head` gives them, and its size)."""
+    """A Mach-O's architecture iOS runs, the first of 64 bits (else the
+    first), from `f` at its start: (its first bytes, as `read_head` gives
+    them, and its size)."""
     first = read_exact(f, 4)
     if first in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
-        wide = first[3] == 0xBF
-        fat = first + read_exact(f, 36)
-        if len(fat) < 40:
+        form = ">IIQQII" if first[3] == 0xBF else ">5I"
+        first += read_exact(f, 4)
+        count = struct.unpack_from(">I", first, 4)[0] if len(first) == 8 else 0
+        if not 0 < count <= 16:
+            raise SignError("bad fat header")
+        fat = first + read_exact(f, count * struct.calcsize(form))
+        if len(fat) < 8 + count * struct.calcsize(form):
             raise SignError("the binary is cut short")
-        at, length = struct.unpack_from(">QQ" if wide else ">II", fat, 16)
+        listed = [struct.unpack_from(form, fat, 8 + i * struct.calcsize(form)) for i in range(count)]
+        _, _, at, length = next((x for x in listed if x[0] & CPU_64), listed[0])[:4]
         if at < len(fat):
             raise SignError("bad fat header")
         for skipped in range(len(fat), at, 1 << 20):
@@ -546,24 +559,48 @@ def _sign_in_memory(data, target, identity):
     return b"".join(out.parts)
 
 
+def fat_slices(data):
+    """[(cpu, subtype, offset, size, align)] of a fat Mach-O, with the 32-bit
+    header or the 64-bit one (FAT_MAGIC_64: offsets and sizes of 64 bits)."""
+    form = ">IIQQII" if data[:4] == b"\xca\xfe\xba\xbf" else ">5I"
+    step = struct.calcsize(form)
+    count = struct.unpack_from(">I", data, 4)[0] if len(data) >= 8 else 0
+    if not 0 < count <= 16 or len(data) < 8 + count * step:
+        raise SignError("bad fat header")
+    slices = [struct.unpack_from(form, data, 8 + i * step)[:5] for i in range(count)]
+    if any(off + size > len(data) for _, _, off, size, _ in slices):
+        raise SignError("fat slice runs past the file")
+    return slices
+
+
+def is_loadable(data):
+    """`is_macho` of a whole file that iOS can load: a fat one's slices are
+    code too, one of 64 bits at least. A fat static library, a broken header
+    or 32-bit code alone is sealed as any other file."""
+    if not is_macho(data) or data[:2] != b"\xca\xfe":
+        return is_macho(data) and not is_32bit(data)
+    try:
+        heads = [data[off:off + 16] for _, _, off, _, _ in fat_slices(data)]
+    except SignError:
+        return False
+    return all(is_macho(h) for h in heads) and not all(is_32bit(h) for h in heads)
+
+
 def sign_macho(data, target, identity):
-    """Signs a thin or fat (32-bit header) Mach-O in memory."""
+    """Signs a thin or fat Mach-O in memory. A fat one gets the 32-bit
+    header, which iOS reads everywhere; it had the 64-bit one only for room
+    an IPA's binaries never need. Its 32-bit slices are left out: no iOS
+    since 11 runs them."""
     if len(data) < 4:
         raise SignError("empty binary")
-    magic = struct.unpack_from(">I", data, 0)[0]
-    if magic == 0xCAFEBABF:
-        raise SignError("64-bit fat binaries are not supported")
-    if magic != 0xCAFEBABE:
+    if data[:4] not in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
         return _sign_in_memory(data, target, identity)
-    count = struct.unpack_from(">I", data, 4)[0]
-    if count > 16 or len(data) < 8 + count * 20:
-        raise SignError("bad fat header")
-    slices = []
-    for i in range(count):
-        cpu, sub, off, size, align = struct.unpack_from(">5I", data, 8 + i * 20)
-        if off + size > len(data):
-            raise SignError("fat slice runs past the file")
+    slices, listed = [], fat_slices(data)
+    for cpu, sub, off, size, align in [x for x in listed if not is_32bit(data[x[2]:x[2] + 4])] or listed:
+        if align > 24:
+            raise SignError("bad fat header")
         slices.append((cpu, sub, max(align, 4), _sign_in_memory(data[off:off + size], target, identity)))
+    count = len(slices)
     pos = 8 + count * 20
     placed = []
     for _, _, align, d in slices:
@@ -571,6 +608,8 @@ def sign_macho(data, target, identity):
         pos = (pos + boundary - 1) & ~(boundary - 1)
         placed.append(pos)
         pos += len(d)
+    if pos > 0xFFFFFFFF:
+        raise SignError("the fat binary is larger than 4 GB")
     out = bytearray(struct.pack(">II", 0xCAFEBABE, count))
     for (cpu, sub, align, d), at in zip(slices, placed):
         out += struct.pack(">5I", cpu, sub, at, len(d), align)

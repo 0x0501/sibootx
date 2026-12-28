@@ -435,6 +435,18 @@ class Install(unittest.TestCase):
         self.assertEqual(i["PrimaryLiveContainerTeamId"], "TEAM123456")
         self.assertIn("Payload/LiveContainer.app/LiveContainer2", out)
         self.assertFalse(any("PlugIns/" in n for n in out), "LiveContainer leaves its extensions out of a copy")
+        # Set up as LiveContainer is: its keychain groups, and the app group it shares apps through.
+        self.assertIn(b"TEAM123456.com.kdt.livecontainer.shared.127", out["Payload/LiveContainer.app/LiveContainer2"])
+        shared = lambda f: [c[2] for c in f.calls if c[0] == "assign_group"]
+        self.assertEqual(shared(fake), ["GRP-group.com.kdt.livecontainer.TEAM123456"])
+        self.assertEqual(shared(self.sign(lc)[1]), shared(fake))
+        inside = [("Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/Info.plist",
+                   info("com.SideStore.SideStore", "SideStoreApp"), 0o644),
+                  ("Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStoreApp", macho(0x8000), 0o755)]
+        _, fake, out = self.sign(lc + inside, opts=install.Options(copy="LiveContainer3"))
+        self.assertEqual(shared(fake), ["GRP-group.com.SideStore.SideStore.TEAM123456"])
+        self.assertFalse(any("SideStoreApp" in n for n in out))
+        self.assertEqual(shared(self.sign(lc + inside)[1]), shared(fake))
         with self.assertRaises(install.InstallError):
             self.sign(self.APP_WITH_WIDGET, opts=install.Options(copy="LiveContainer3"))
 

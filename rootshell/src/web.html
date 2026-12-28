@@ -249,6 +249,7 @@ a.btn { text-decoration: none; color: inherit; }
          font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); vertical-align: 1px; }
 .banner { margin-top: 4px; padding: 12px 14px; border-radius: var(--r-control); background: var(--control); font-size: 14px;
           color: var(--secondary); display: flex; flex-direction: column; gap: 10px; }
+.banner.alive { margin: 0 0 14px; }
 .banner[data-tone=warn] { background: color-mix(in srgb, var(--warning) 9%, transparent);
                           box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 35%, transparent); color: var(--text); }
 select.pick { appearance: none; -webkit-appearance: none; font: inherit; font-size: 13px; font-weight: 600;
@@ -932,6 +933,7 @@ const ART = {iloaderx: 'AppLogo', sidestore: 'SideStoreLogo', livecontainer: 'Li
 const TOOLS = [
   {id: 'pairing', title: 'Pairing', art: 'PairingLogo'},
   {id: 'devices', title: 'Devices', art: 'DevicesLogo'},
+  {id: 'sidebyside', title: 'Side by Side', art: 'SideBySideLogo'},
   {id: 'jit', title: 'JIT', art: 'JITLogo'},
   {id: 'location', title: 'Location', art: 'LocationLogo'},
   {id: 'certs', title: 'Certificates', art: 'CertsLogo'},
@@ -990,7 +992,8 @@ async function poll() {
   try {
     // The catalog comes only when it changed (most of the state, and iSH writes it out slowly).
     const have = S && S.catalog && S.catalog_rev ? '?catalog=' + S.catalog_rev : '';
-    const r = await fetch('api/state' + have, {cache: 'no-store'});
+    // iSH that iOS stopped takes the connection and never answers: without a time limit the page would wait for ever.
+    const r = await fetch('api/state' + have, {cache: 'no-store', signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined});
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const next = await r.json();
     if (next.catalog === null && S && next.catalog_rev === S.catalog_rev) next.catalog = S.catalog;
@@ -1004,7 +1007,7 @@ async function poll() {
       if (t && t.running && t.open && t.open !== ui.opened) { ui.opened = t.open; location.href = t.open; }
     }
   } catch (e) {
-    lost++;
+    lost += e && (e.name === 'TimeoutError' || e.name === 'AbortError') ? 1.5 : 1; // two of ten seconds say it
   }
   render();
   const quick = S && (busy() || S.question || S.pairing || (S.location.playing && ui.route === 'tools/location'));
@@ -1051,8 +1054,8 @@ const answer = (id, value) => act('answer', {id, value});
 /** The terminal siboot X runs in: rootshell, or iSH (siboot X's iSH build). */
 const MAP_FONT = '-apple-system, "SF Pro Display", system-ui, sans-serif';
 const openLink = url => { window.open(url, '_blank', 'noopener,noreferrer'); };
-const HOST = () => (S && S.host && S.host.name) || 'rootshell';
-const IN_ISH = () => !!(S && S.host && S.host.ish);
+const HOST = () => (S && S.host && S.host.name) || document.documentElement.dataset.host || 'rootshell';
+const IN_ISH = () => HOST() === 'iSH';
 
 /** A pairing file picked from Files, handed to `done` as base64. */
 function pickPairingFile(done) {
@@ -1219,7 +1222,7 @@ function track(old, next) {
   // A list read again (after an install, say) is read when its page next opens.
   if (old.apps && !next.apps) { delete ui.loaded.myapps; delete ui.loaded['tools/apps']; }
   if (next.run.running) ui.runPopup = false;
-  else if (old.run.running && (next.run.done || (next.run.error && !cancelled(next.run.error)))) ui.runPopup = true;
+  else if (old.run.running && ((next.run.done && ui.route !== 'tools/sidebyside') || (next.run.error && !cancelled(next.run.error)))) ui.runPopup = true;
   const t = old.task, n = next.task;
   if (t && t.running && n && !n.running && n.tool === t.tool && !toolShown(n.tool)) toast(n.error || n.result, !!n.error);
 }
@@ -1305,15 +1308,17 @@ function render() {
   if (entering) {
     const dir = built === 'waiting' || built === null ? 'fade' : direction(built, r);
     built = r;
-    if (r === 'install') skeleton(['top', 'header', 'app', 'req', 'surface', 'options', 'advanced', 'footer'], dir);
-    else if (r === 'tools') skeleton(['top', 'title', 'grid'], dir);
-    else if (r === 'about') skeleton(['top', 'header', 'body', 'footer'], dir);
-    else skeleton(['top', 'header', 'body'], dir);
+    // iSH's own slot after the top bar: whether it keeps running behind Safari.
+    if (r === 'install') skeleton(['top', 'alive', 'header', 'app', 'req', 'surface', 'options', 'advanced', 'footer'], dir);
+    else if (r === 'tools') skeleton(['top', 'alive', 'title', 'grid'], dir);
+    else if (r === 'about') skeleton(['top', 'alive', 'header', 'body', 'footer'], dir);
+    else skeleton(['top', 'alive', 'header', 'body'], dir);
     autoload(r);
   }
   const J = JSON.stringify;
   const jobs = [];
   const fill = (name, sig, build) => jobs.push([slots[name], sig, build]);
+  if (IN_ISH() && S.host) fill('alive', J([S.host.background, S.host.missing, S.host.stopped, ui.stoppedSeen]), aliveBanner);
   if (r === 'install') {
     fill('top', targetSig(), topBar);
     fill('header', J([S.device, S.run.running, (S.devices || {}).target]), installHeader);
@@ -1362,7 +1367,9 @@ function render() {
     fill('header', tool.id, () => brand(tool.art, tool.title));
     fill('body', J([S.task, S.run.running, S.device, S.account, S[dataOf(tool.id)], S.installed, S.sources,
                     S.suggested, S.catalog, S.updates, S.refreshing, ui.appId, ui.portalTab, [...ui.caps], S.discovered, ui.devTab,
-                    (S.devices || {}).target, S.self_pair, S.lockdown_works, S.this_ios, S.direct, S.settings, ui.importing]), TOOL_BODIES[tool.id]);
+                    (S.devices || {}).target, S.self_pair, S.lockdown_works, S.this_ios, S.direct, S.settings, ui.importing,
+                    tool.id === 'sidebyside' && [ui.sbs, ui.sbsClearing, S.devices, S.accounts, S.builds, S.choice, S.custom, S.customized, S.run, ui.upload, ui.runPopup]]),
+         TOOL_BODIES[tool.id]);
   }
   const dirty = jobs.filter(([el, sig]) => el._sig !== sig);
   if (dirty.length) {
@@ -1401,6 +1408,23 @@ function topBar(backLabel, backRoute) {
     backLabel ? h('button', {class: 'back', type: 'button', onclick: () => go(backRoute)}, icon('back'), backLabel) : h('span'),
     h('div', {class: 'end'}, targetChip(),
       h('button', {class: 'round', type: 'button', 'aria-label': 'Settings', onclick: openSettings}, icon('gear'))));
+}
+
+/** iSH: iOS stops it behind Safari unless its location runs (rootshell/keepalive.rs). Off, or stopped a moment ago: what
+ *  to set, before an install is cut short. */
+const ALWAYS = ['In Settings › Privacy & Security › Location Services, turn Location Services on.',
+                'There, open iSH, tap Always, and turn Precise Location on.',
+                'Open iSH once, then come back here.'];
+function aliveBanner() {
+  const x = S.host, stopped = x.stopped && x.stopped.number !== ui.stoppedSeen ? x.stopped : null;
+  if (x.background && !stopped) return null;
+  const secs = stopped && (stopped.secs < 90 ? stopped.secs + ' s' : Math.round(stopped.secs / 60) + ' min');
+  return h('div', {class: 'banner alive', 'data-tone': 'warn', role: 'status'},
+    h('div', {class: 'strong'}, stopped ? 'iOS stopped iSH for ' + secs : x.missing ? 'This iSH stops behind Safari' : 'iOS will stop iSH behind Safari'),
+    x.missing ? h('div', null, 'It has no /dev/location. Update iSH from the App Store.')
+              : [h('div', null, stopped ? 'What ran meanwhile may have been cut short. So it doesn’t happen again:' : 'Its Location is off, so siboot X can’t finish while you’re here. Turn it on:'),
+                 steps(ALWAYS)],
+    stopped && h('div', {class: 'btns'}, secondary('OK', () => { ui.stoppedSeen = stopped.number; render(); })));
 }
 
 /** The iPhone siboot X works on (Tools › Devices), once there's another to pick: this one or the one selected. */
@@ -2710,6 +2734,175 @@ function devicesBody() {
   ];
 }
 
+// ------------------------------------------------------- Tools › Side by Side
+// iLoader X's Side by Side: someone else's iPhone set up a page at a time, with what siboot X has (Tools › Devices, the
+// Apple IDs, the Install tab). What was there before is noted at the start; at the end their details go and it's back.
+
+const SBS_KEY = 'sibootx-side-by-side';
+function sbsSave() { try { localStorage.setItem(SBS_KEY, JSON.stringify(ui.sbs)); } catch (e) { /* private browsing */ } }
+function sbsLoad() {
+  if (ui.sbs !== undefined) return;
+  ui.sbs = null;
+  try {
+    const s = JSON.parse(localStorage.getItem(SBS_KEY));
+    if (s && s.step >= 1 && s.step <= 5 && s.before && Array.isArray(s.before.devices) && Array.isArray(s.before.emails)) ui.sbs = s;
+  } catch (e) { /* nothing kept */ }
+}
+function sbsStart() {
+  ui.sbs = {step: 1, whose: '', device: '', email: '', ran: false,
+            before: {device: S.devices.target || '', devices: S.devices.others.map(o => o.udid),
+                     email: S.account.email || '', emails: S.accounts.map(a => a.email)}};
+  sbsSave();
+  render();
+}
+function sbsGo(step) { ui.sbs.step = step; sbsSave(); window.scrollTo(0, 0); render(); }
+/** Their iPhone, once it's the one selected; and their Apple ID, once it's the one in use. */
+const sbsPhone = s => S.devices.others.find(o => o.udid === S.devices.target && o.udid !== s.before.device && o.paired) ||
+                      S.devices.others.find(o => o.udid === S.devices.target && o.paired) || null;
+const sbsSigned = s => (s.whose === 'theirs' ? !!S.account.email && S.account.email !== s.before.email : s.whose === 'mine' && !!S.account.email);
+/** What came with the guide, to clear at its end: never an iPhone or an Apple ID that was here before it. */
+function sbsNote(s) {
+  const phone = S.devices.target, email = S.account.email, was = s.device + '|' + s.email;
+  if (phone && !s.before.devices.includes(phone)) s.device = phone;
+  if (s.whose === 'theirs' && email && !s.before.emails.includes(email)) s.email = email;
+  if (s.device + '|' + s.email !== was) sbsSave();
+}
+async function sbsClear() {
+  const s = ui.sbs, b = s.before;
+  if (busy() || ui.sbsClearing) return;
+  ui.sbsClearing = true;
+  render();
+  const steps = [];
+  if (s.device && S.devices.others.some(o => o.udid === s.device)) steps.push(['forget_device', {udid: s.device}]);
+  if (!b.device || S.devices.others.some(o => o.udid === b.device)) steps.push(['select_device', {udid: b.device}]);
+  if (s.email && S.accounts.some(a => a.email === s.email)) steps.push(['sign_out', {email: s.email}]);
+  if (b.email && S.accounts.some(a => a.email === b.email)) steps.push(['account_use', {email: b.email}]);
+  let ok = true;
+  for (const [action, args] of steps) if (ok) ok = (await act(action, args)).ok !== false;
+  ui.sbsClearing = false;
+  if (!ok) return render();         // the page said why; it can be tapped again
+  ['tools/certs', 'tools/portal', 'tools/entitlements', 'tools/apps', 'tools/profiles', 'myapps', 'ids'].forEach(k => { delete ui.loaded[k]; });
+  ui.sbs = null;
+  try { localStorage.removeItem(SBS_KEY); } catch (e) { /* private browsing */ }
+  toast('Their details are gone from here.');
+  render();
+}
+
+/** What's left to do on their iPhone, by what went on it (iLoader X's words). */
+function sbsFinish(build, name) {
+  const loopback = 'Get WireGuard from the App Store and add Loopback from iamgasgass.github.io/iLoaderX/loopback. In ' +
+                   'SideStore’s settings, turn on EMProxy (WireGuard) Server: SideStore works through it.';
+  return ['On their iPhone, open Settings › General › VPN & Device Management.',
+          'Tap the Apple ID under Developer App, then Trust.'].concat({
+    iloaderx: ['Get WireGuard from the App Store: iLoader X works through Loopback, and shows how to turn it on.',
+               'Open iLoader X. Its pairing file is already in place.'],
+    sidestore: [loopback, 'Open SideStore and sign in with the same Apple ID. Its pairing file is already in place.'],
+    livecontainer: [loopback, 'Open LiveContainer, go to its Settings tab, and tap Import Certificate From SideStore.'],
+    altstore: ['Open AltStore and sign in with the same Apple ID.',
+               'To refresh without a computer, tap Set up Remote AltServer in AltStore’s Settings.'],
+  }[build] || ['Open ' + name + '.']);
+}
+
+function sideBySideBody() {
+  sbsLoad();
+  const s = ui.sbs;
+  if (!s) {
+    return [card(h('p', null, 'Set up someone else’s iPhone from this one: siboot X signs the app here and installs it there over Wi-Fi.'),
+      notes(['Both iPhones on the same Wi-Fi, side by side.', 'Their iPhone pairs from its own Settings, which needs iOS 27.',
+             'At the end siboot X forgets their iPhone and their Apple ID.']),
+      h('div', {class: 'btns'}, primary('Get started', sbsStart, {icon: 'phone', disabled: busy()})))];
+  }
+  sbsNote(s);
+  const b = buildOf(S.choice.build), custom = b.key === 'custom', phone = sbsPhone(s), signed = sbsSigned(s);
+  const appName = custom ? (S.custom ? S.custom.name : 'An IPA') : b.name, r = S.run;
+  // A step back undone meanwhile (an iPhone forgotten, an Apple ID signed out): what comes first is asked again.
+  const step = r.running ? 4 : Math.min(s.step, custom && !S.custom ? 1 : !signed ? 2 : !phone ? 3 : 5);
+  const going = busy() || !!ui.upload || ui.sbsClearing;
+  const next = (to, on, label) => primary(label || 'Continue', () => sbsGo(to), {disabled: !on || going});
+  const head = (title, sub) => [h('p', {class: 'meta'}, 'Step ' + step + ' of 4'), h('div', {class: 'section-title'}, title), sub && meta(sub)];
+  const choice = (key, on, title, sub, pick, art) => h('button', {class: 'row choice' + (on ? ' on' : ''), type: 'button', 'data-k': key,
+    'aria-pressed': String(on), disabled: going, onclick: pick}, art && h('img', {class: 'appicon', src: art, alt: ''}),
+    h('div', {class: 'grow text'}, h('div', {class: 'strong break'}, title), sub && h('div', {class: 'meta break'}, sub)), on && icon('check', 'accent'));
+  const theirs = s.device || s.email;
+  const stop = h('div', {class: 'btns'}, step > 1 && step < 5 && secondary('Back', () => sbsGo(step - 1), {icon: 'back', disabled: going}),
+    step < 5 && secondary(theirs ? 'Stop, and clear their details' : 'Stop', sbsClear, {danger: !!theirs, disabled: going}));
+
+  if (step === 1) {
+    return [taskBox('install'), card(head('What goes on their iPhone?', 'Pick one. You can come back for another later.'),
+      h('div', {class: 'rows'}, S.builds.map(x => choice(x.key, x.key === b.key, x.name, null, () => choose(x.key, S.choice.channel), appArt(x.key)))),
+      custom && importControl(),
+      !custom && b.channels.length > 1 && segmented(b.channels.map(ch => [ch, cap(ch)]), S.choice.channel, ch => choose(b.key, ch)),
+      h('div', {class: 'btns'}, next(2, !custom || !!S.custom))), stop];
+  }
+  if (step === 2) {
+    const add = () => act('account_add');
+    const others = S.accounts.filter(a => a.email !== s.before.email && a.email !== S.account.email);
+    const whose = w => {
+      s.whose = w;
+      sbsSave();
+      render();
+      // Back to one's own once theirs was in use.
+      if (w === 'mine' && s.before.email && S.account.email !== s.before.email && S.accounts.some(a => a.email === s.before.email))
+        act('account_use', {email: s.before.email});
+    };
+    return [card(head('Which Apple ID signs it?', 'The app is signed with it, and needs it again every 7 days to keep opening.'),
+      h('div', {class: 'rows'},
+        choice('theirs', s.whose === 'theirs', 'Their Apple ID', 'Recommended: they keep their apps signed with it.', () => whose('theirs')),
+        choice('mine', s.whose === 'mine', 'My Apple ID', 'Only if you’ll keep their apps signed yourself.', () => whose('mine'))),
+      s.whose && signed && h('div', {class: 'rows'}, kv('Signs with', S.account.email)),
+      s.whose === 'theirs' && !signed && [
+        others.length > 0 && h('div', {class: 'rows'}, others.map(a => choice(a.email, false, a.email, a.team_name, () => act('account_use', {email: a.email})))),
+        meta('Their password goes only to Apple, and isn’t saved. Apple may send a code to their devices.')],
+      taskBox('settings'),
+      h('div', {class: 'btns'}, s.whose && !signed && primary(s.whose === 'theirs' ? 'Sign in with their Apple ID' : 'Sign in', add, {icon: 'person', disabled: going}),
+        signed && next(3, true))), stop];
+  }
+  if (step === 3) {
+    const known = S.devices.others.filter(o => o.paired && o.udid !== S.devices.target);
+    return [card(head('Get their iPhone ready', 'On their iPhone:'),
+      steps(['Join the same Wi-Fi as this iPhone.', 'Turn on Settings › Privacy & Security › Developer Mode, and confirm it after the restart.',
+             'Unlock it, and keep it next to this one.']),
+      taskBox('devices'),
+      phone && h('div', {class: 'rows'}, kv('Paired with', phone.name || 'their iPhone'), kv('Model', phone.model), kv('iOS', phone.ios)),
+      !phone && meta('Then tap Pair, and on their iPhone: Developer Mode › Pair with siboot X, and the code this page shows.'),
+      h('div', {class: 'btns'}, phone && next(4, true),
+        (phone ? secondary : primary)(phone ? 'Pair another' : 'Pair their iPhone', () => act('pair_other', {ip: ''}), {icon: 'link', disabled: going}),
+        secondary('Pair at an address', () => typeAddress(null), {disabled: going}))),
+      known.length > 0 && card(sectionTitle('phone', 'Paired before'), h('div', {class: 'rows'},
+        known.map(o => choice(o.udid, false, o.name || 'iPhone', [o.model, o.ios && 'iOS ' + o.ios].filter(Boolean).join(' · '),
+                              () => act('select_device', {udid: o.udid}))))), stop];
+  }
+  if (step === 4 || !(s.ran && r.done)) {
+    const line = (label, value, to) => h('button', {class: 'row choice', type: 'button', 'data-k': label, disabled: going, onclick: () => sbsGo(to)},
+      h('div', {class: 'grow text'}, h('div', {class: 'meta'}, label), h('div', {class: 'strong break'}, value)), h('span', {class: 'meta'}, 'Edit'));
+    if (s.ran && r.done && !r.running) { s.step = 5; sbsSave(); }
+    else return [!r.running && card(head('Install on their iPhone', 'Keep it unlocked, next to this one.'), h('div', {class: 'rows'},
+        line('App', appName + (!custom && b.channels.length > 1 ? ' · ' + cap(S.choice.channel) : ''), 1),
+        line('Apple ID', S.account.email, 2), line('Their iPhone', (phone && phone.name) || 'iPhone', 3)),
+        h('div', {class: 'btns'}, primary('Install on their iPhone', async () => {
+          S.run = Object.assign({}, S.run, {done: null, error: ''});
+          s.ran = true;
+          s.step = 4;
+          sbsSave();
+          render();
+          await act('install');
+        }, {icon: 'install', disabled: going}))),
+      s.ran && (r.running || r.error) && progressCard(r), !r.running && requirement(), !r.running && stop];
+  }
+  return [card(sectionTitle('check', r.done.title), h('p', {class: 'meta strong'}, 'Finish on their iPhone'),
+      steps(sbsFinish(r.build === 'custom' && S.custom && S.custom.recognized ? S.custom.recognized : r.build, r.name)),
+      notes((r.done.notes || []).filter(n => !/^Installed on /.test(n)))),
+    card(theirs ? meta('siboot X still has ' + (s.device && s.email ? 'the pairing with their iPhone and their Apple ID’s sign-in'
+                         : s.device ? 'the pairing with their iPhone' : 'their Apple ID’s sign-in') + '. Done forgets ' + (s.device && s.email ? 'both' : 'it') +
+                       ': the app on their iPhone keeps what it needs.')
+                : meta('Done goes back to the iPhone and the Apple ID you had selected.'),
+      h('div', {class: 'btns'}, primary('Done', sbsClear, {icon: 'check', disabled: going}),
+        secondary('Install another app', () => { s.ran = false; sbsGo(1); }, {icon: 'plus', disabled: going}),
+        theirs && secondary('Keep them here', () => { ui.sbs = null; try { localStorage.removeItem(SBS_KEY); } catch (e) { /* private browsing */ } render(); },
+                            {disabled: going}))),
+    meta('Kept, their iPhone stays in Tools › Devices and its apps can be refreshed from here.')];
+}
+
 const JIT_NAMES = {universal: 'Universal', legacy: 'Legacy', geode: 'Geode', macios: 'maciOS'};
 /** The app's JIT script on an iPhone with TXM, as iLoader X offers it: Universal, Legacy, Geode and maciOS answer the
  *  app's JIT requests while it runs (an emulator, LiveContainer's apps). Auto: StikDebug's lists, else what siboot X
@@ -3621,7 +3814,7 @@ function locationBody() {
   return [said, mapCard(), plannerCard(), placesCard(), routeCard()];
 }
 
-const TOOL_BODIES = {apps: appsBody, certs: certsBody, pairing: pairingBody, devices: devicesBody, jit: jitBody,
+const TOOL_BODIES = {apps: appsBody, certs: certsBody, pairing: pairingBody, devices: devicesBody, sidebyside: sideBySideBody, jit: jitBody,
                      entitlements: entitlementsBody, portal: portalBody, sources: sourcesBody, profiles: profilesBody};
 
 // -------------------------------------------------------------------- About
@@ -3632,9 +3825,8 @@ function aboutBody() {
   return [
     card(h('p', null, 'siboot X installs iLoader X, SideStore, LiveContainer, Madeira, AltStore or any IPA on this iPhone, ' +
                       'with no computer, and has iLoader X’s tools.'),
-      meta((IN_ISH() ? 'It runs in iSH and shows this page in Safari. Keep Location for iSH on Always so it keeps running. '
-                     : 'It runs in rootshell and shows this page in Safari. Keep rootshell’s Location Diary Mode on so it keeps running. ') +
-           'Side by Side and Location spoofing are only in iLoader X.')),
+      meta((IN_ISH() ? 'It runs in iSH and shows this page in Safari. Keep Location for iSH on Always so it keeps running.'
+                     : 'It runs in rootshell and shows this page in Safari. Keep rootshell’s Location Diary Mode on so it keeps running.'))),
     card(sectionTitle('about', 'siboot X ' + S.version), taskBox('about'),
       h('div', {class: 'btns'}, secondary('Check for updates', () => act('update'), {icon: 'refresh', disabled: busy()}))),
     card(sectionTitle('heart', 'Thanks to'), h('div', {class: 'rows'},
@@ -4220,7 +4412,11 @@ function drawOverlay() {
   } else if (lost >= 3 || (!S && lost >= 1)) {
     sig = shape = 'lost';
     build = () => popup({icon: 'warn', tone: 'warning', title: 'siboot X isn’t answering',
-      body: h('p', {class: 'msg'}, 'Type sibootx in ' + HOST() + '. This page reconnects.'),
+      body: IN_ISH() ? [h('p', {class: 'msg'}, 'iOS stopped iSH, or siboot X has quit.'),
+                        steps(['Open iSH. If siboot X was only stopped, it goes on at once: come back here.',
+                               'If iSH shows its prompt (#), type sibootx.']),
+                        notes(['So that it doesn’t happen again: Settings › Privacy & Security › Location Services › iSH › Always, with Precise Location on. Don’t swipe iSH away.'])]
+                     : h('p', {class: 'msg'}, 'Type sibootx in ' + HOST() + '. This page reconnects.'),
       actions: secondary('Try again', poll)});
   } else if (!S) {
     sig = shape = 'none';

@@ -570,12 +570,10 @@ fn page_hashes(body: &[u8]) -> Vec<[u8; 32]> {
 pub const JIT_REQUESTS: [([u8; 4], &str); 2] = [([0xa0, 0x01, 0x3e, 0xd4], "universal"), ([0x20, 0x0d, 0x20, 0xd4], "legacy")];
 
 /// The kinds of JIT request in a Mach-O's code (its __TEXT; a fat one's
-/// first slice), sorted.
+/// first slice of 64 bits), sorted.
 pub fn jit_requests(data: &[u8]) -> Vec<String> {
-    let thin = if data.get(..4) == Some(&[0xCA, 0xFE, 0xBA, 0xBE]) && data.len() >= 28 {
-        let be = |o: usize| u32::from_be_bytes(data[o..o + 4].try_into().unwrap()) as usize;
-        let (off, size) = (be(16), be(20));
-        match data.get(off..off.saturating_add(size)) {
+    let thin = if data.starts_with(&[0xCA, 0xFE, 0xBA]) {
+        match fat_slices(data).ok().and_then(|s| s.iter().find(|s| !is_32bit(s.3)).map(|s| s.3)) {
             Some(slice) => slice,
             None => return Vec::new(),
         }
@@ -592,27 +590,61 @@ pub fn jit_requests(data: &[u8]) -> Vec<String> {
     found
 }
 
-/// Signs a thin or fat (32-bit header) Mach-O.
-pub fn sign_macho(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> {
-    let magic = u32::from_be_bytes(data.get(..4).ok_or("empty binary")?.try_into().unwrap());
-    if magic == 0xCAFEBABF {
-        return Err("64-bit fat binaries are not supported".into());
-    }
-    if magic != 0xCAFEBABE {
-        return sign_thin(data, t, id);
-    }
+/// (cpu, subtype, align, bytes) of each slice of a fat Mach-O, with the
+/// 32-bit header or the 64-bit one (FAT_MAGIC_64: offsets and sizes of 64
+/// bits).
+fn fat_slices(data: &[u8]) -> Result<Vec<(u32, u32, u32, &[u8])>, String> {
     let be = |o: usize| u32::from_be_bytes(data[o..o + 4].try_into().unwrap());
-    let count = be(4) as usize;
-    if count > 16 || data.len() < 8 + count * 20 {
+    let wide = data.starts_with(&[0xCA, 0xFE, 0xBA, 0xBF]);
+    let step = if wide { 32 } else { 20 };
+    let count = if data.len() >= 8 { be(4) as usize } else { 0 };
+    if !(1..=16).contains(&count) || data.len() < 8 + count * step {
         return Err("bad fat header".into());
     }
-    let mut slices = Vec::new();
-    for i in 0..count {
-        let b = 8 + i * 20;
-        let (cpu, sub, off, size, align) = (be(b), be(b + 4), be(b + 8) as usize, be(b + 12) as usize, be(b + 16).max(4));
-        let slice = data.get(off..off + size).ok_or("fat slice runs past the file")?;
-        slices.push((cpu, sub, align, sign_thin(slice, t, id)?));
+    (0..count).map(|i| {
+        let b = 8 + i * step;
+        let long = |o: usize| u64::from(be(b + o)) << 32 | u64::from(be(b + o + 4));
+        let (off, size, align) = if wide { (long(8), long(16), be(b + 24)) }
+                                 else { (be(b + 8).into(), be(b + 12).into(), be(b + 16)) };
+        let end = off.checked_add(size).filter(|e| *e <= data.len() as u64).ok_or("fat slice runs past the file")?;
+        Ok((be(b), be(b + 4), align, &data[off as usize..end as usize]))
+    }).collect()
+}
+
+fn is_32bit(data: &[u8]) -> bool {
+    data.starts_with(&[0xCE, 0xFA, 0xED, 0xFE]) || data.starts_with(&[0xFE, 0xED, 0xFA, 0xCE])
+}
+
+/// `is_macho` of a whole file that iOS can load: a fat one's slices are code
+/// too, one of 64 bits at least. A fat static library, a broken header or
+/// 32-bit code alone is sealed as any other file.
+pub fn is_loadable(data: &[u8]) -> bool {
+    if !is_macho(data) || data[0] != 0xCA {
+        return is_macho(data) && !is_32bit(data);
     }
+    fat_slices(data).is_ok_and(|all| all.iter().all(|s| is_macho(s.3)) && !all.iter().all(|s| is_32bit(s.3)))
+}
+
+/// Signs a thin or fat Mach-O. A fat one gets the 32-bit header, which iOS
+/// reads everywhere; it had the 64-bit one only for room an IPA's binaries
+/// never need. Its 32-bit slices are left out: no iOS since 11 runs them.
+pub fn sign_macho(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> {
+    let magic = u32::from_be_bytes(data.get(..4).ok_or("empty binary")?.try_into().unwrap());
+    if magic != 0xCAFEBABE && magic != 0xCAFEBABF {
+        return sign_thin(data, t, id);
+    }
+    let mut slices = Vec::new();
+    let mut listed = fat_slices(data)?;
+    if !listed.iter().all(|s| is_32bit(s.3)) {
+        listed.retain(|s| !is_32bit(s.3));
+    }
+    for (cpu, sub, align, slice) in listed {
+        if align > 24 {
+            return Err("bad fat header".into());
+        }
+        slices.push((cpu, sub, align.max(4), sign_thin(slice, t, id)?));
+    }
+    let count = slices.len();
     let mut out = (0xCAFEBABEu32).to_be_bytes().to_vec();
     out.extend_from_slice(&(count as u32).to_be_bytes());
     let mut pos = 8 + count * 20;
@@ -762,6 +794,58 @@ pub mod tests {
         for cut in [&symbols[..0xBFF8], &signed[..0xBFF8], &macho(0x8000)[..0xB000]] {
             assert!(sign(cut).unwrap_err().contains("ends early"));
         }
+    }
+
+    /// A fat file, a slice each 0x4000: armv7 for a 32-bit one, else arm64.
+    pub fn fat(slices: &[Vec<u8>], wide: bool) -> Vec<u8> {
+        let (mut table, mut body, first) = (Vec::new(), Vec::new(), 0x4000usize);
+        for d in slices {
+            let (cpu, at) = (if is_32bit(d) { 12u32 } else { 0x0100_000C }, first + body.len());
+            table.extend([cpu, 0].iter().flat_map(|v| v.to_be_bytes()));
+            for v in [at, d.len()] {
+                if wide { table.extend((v as u64).to_be_bytes()) } else { table.extend((v as u32).to_be_bytes()) }
+            }
+            table.extend(14u32.to_be_bytes());
+            if wide { table.extend([0; 4]) }
+            body.extend(d);
+            body.resize(body.len().next_multiple_of(0x4000), 0);
+        }
+        let mut out = [if wide { 0xCAFEBABFu32 } else { 0xCAFEBABE }, slices.len() as u32].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>();
+        out.extend(table);
+        out.resize(first, 0);
+        out.extend(body);
+        out
+    }
+
+    /// The 64-bit fat header is signed as the 32-bit one is, an old file's
+    /// armv7 slice left out; what iOS can't load is sealed as it is.
+    #[test]
+    fn fat_kinds() {
+        let (id, m) = (identity(), macho(0x8000));
+        let armv7 = [vec![0xCE, 0xFA, 0xED, 0xFE, 12, 0, 0, 0, 9, 0, 0, 0, 6, 0, 0, 0], vec![0; 0x1000]].concat();
+        let target = Target { identifier: "x", entitlements: None, info_plist: None, code_resources: None, load: None };
+        let sign = |d: &[u8]| sign_macho(d, &target, &id);
+        // The CMS has the time in it: up to the signature.
+        let same = |d: &[u8]| d[..0x4000 + 0x8000].to_vec();
+        let plain = sign(&fat(&[m.clone()], false)).unwrap();
+        for d in [fat(&[m.clone()], true), fat(&[armv7.clone(), m.clone()], false), fat(&[armv7.clone(), m.clone()], true),
+                  fat(&[m.clone(), armv7.clone()], true)] {
+            assert!(is_loadable(&d));
+            let signed = sign(&d).unwrap();
+            assert_eq!((signed.len(), same(&signed)), (plain.len(), same(&plain)));
+            assert_eq!(crate::sign::macho::first_slice(&d), m);
+            assert_eq!(crate::sign::macho::first_head(&mut &d[..], d.len()).unwrap()[..32], m[..32]);
+        }
+        let two = sign(&fat(&[m.clone(), macho(0xC000)], true)).unwrap();
+        let slices = fat_slices(&two).unwrap();
+        assert_eq!(slices.len(), 2);
+        assert!(slices.iter().all(|s| Thin::parse(s.3).unwrap().signature.is_some()));
+        let archive = b"!<arch>\n".repeat(200);
+        for d in [fat(&[archive], false), fat(&[armv7.clone()], false), armv7.clone(), fat(&[m.clone()], true)[..0x5000].to_vec(),
+                  [&[0xCA, 0xFE, 0xBA, 0xBF][..], &[0xFF; 60]].concat()] {
+            assert!(!is_loadable(&d));
+        }
+        assert!(sign(&fat(&[armv7], false)).unwrap_err().contains("32-bit"));
     }
 
     #[test]

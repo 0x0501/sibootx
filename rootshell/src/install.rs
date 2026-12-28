@@ -254,7 +254,21 @@ fn special_of(main: &bundle::Bundle, bundles: &[bundle::Bundle]) -> Option<Speci
     if bundles.iter().any(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore") {
         return Some(Special::SideStoreLc);
     }
-    (main.id == "com.kdt.livecontainer").then_some(Special::LiveContainer)
+    let copy = main.id.strip_prefix("com.kdt.").is_some_and(|name| LIVECONTAINER_COPIES.contains(&name));
+    (copy || main.id == "com.kdt.livecontainer").then_some(Special::LiveContainer)
+}
+
+/// The app group an app is set up with. A copy of LiveContainer (`copy`)
+/// shares apps with it through LiveContainer's own: SideStore's when the one
+/// it was made from `carried` that.
+fn group_of(special: Option<Special>, copy: bool, carried: bool, main_new: &str, team: &str) -> String {
+    if special == Some(Special::SideStoreLc) || (copy && carried) {
+        format!("group.com.SideStore.SideStore.{team}")
+    } else if copy {
+        format!("group.{}", new_identifier("com.kdt.livecontainer", team))
+    } else {
+        format!("group.{main_new}")
+    }
 }
 
 /// What one install, or one refresh pass, asks Apple once for every app:
@@ -534,11 +548,13 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
         }
     }))?;
     log_left_out(&ipa)?;
+    let mut carried = false;
     if !opts.copy.is_empty() {
         if !ipa.main_app()?.id.to_lowercase().starts_with("com.kdt.livecontainer") {
             return Err(format!("Only LiveContainer can be made into {}.", opts.copy));
         }
         (ctx.status)(format!("Making {}", opts.copy));
+        carried = special_of(&ipa.main_app()?, &ipa.bundles()?) == Some(Special::SideStoreLc);
         ipa.livecontainer_copy(&opts.copy, team)?;
     }
     if opts.remove_extensions {
@@ -620,10 +636,7 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
             }
         }
     }
-    let group = (!madeira).then(|| match special {
-        Some(Special::SideStoreLc) => format!("group.com.SideStore.SideStore.{team}"),
-        _ => format!("group.{main_new}"),
-    });
+    let group = (!madeira).then(|| group_of(special, !opts.copy.is_empty(), carried, &main_new, team));
     let mut grouped = false;
     if let Some(group) = &group {
         (ctx.status)("Setting up the app group".into());
@@ -1276,6 +1289,23 @@ pub async fn install_quick(session: &Session, plans: &[Quick], fetched: &HashMap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_of_livecontainer_shares_its_app_group() {
+        let main = |id: &str| bundle::Bundle { dir: String::new(), kind: Kind::App, id: id.into(), name: String::new(), version: String::new(),
+                                               executable: String::new(), info: Dictionary::new() };
+        for id in ["com.kdt.livecontainer", "com.kdt.LiveContainer2", "com.kdt.LiveContainer3"] {
+            assert_eq!(special_of(&main(id), &[]), Some(Special::LiveContainer), "{id}");
+        }
+        assert_eq!(special_of(&main("com.kdt.other"), &[]), None);
+        let own = |special, new: &str| group_of(special, false, false, new, "T");
+        assert_eq!(own(Some(Special::SideStoreLc), "com.kdt.livecontainer.T"), "group.com.SideStore.SideStore.T");
+        assert_eq!(own(Some(Special::LiveContainer), "com.kdt.livecontainer.T"), "group.com.kdt.livecontainer.T");
+        assert_eq!(own(None, "a.b.T"), "group.a.b.T");
+        let copy = |carried| group_of(Some(Special::LiveContainer), true, carried, "com.kdt.LiveContainer2.T", "T");
+        assert_eq!(copy(true), "group.com.SideStore.SideStore.T");
+        assert_eq!(copy(false), "group.com.kdt.livecontainer.T");
+    }
 
     #[test]
     fn an_app_for_a_newer_ios_is_stopped() {

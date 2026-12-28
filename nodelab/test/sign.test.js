@@ -83,6 +83,16 @@ test('Mach-O signatures are byte-identical: thin, fat, signed again; OpenSSL ver
   const thin = await cs.signMacho(r('thin'), target, id, NOW);
   assert.ok(thin.equals(r('thin.py')));
   assert.ok((await cs.signMacho(r('fat'), target, id, NOW)).equals(r('fat.py')));
+  for (const n of ['wide', 'old', 'oldwide']) {
+    assert.ok((await cs.signMacho(r(n), target, id, NOW)).equals(r(n + '.py')), n);
+    assert.ok(cs.isLoadable(r(n)), n);
+    assertPages(r(n + '.py'), n);
+  }
+  assert.ok(r('oldwide.py').equals(r('old.py')), 'the 32-bit header, with no armv7 slice');
+  assert.ok((await cs.firstSlice(r('oldwide'))).subarray(0, 32).equals(r('fat').subarray(0x4000, 0x4020)));
+  for (const n of ['archive', 'armv7']) assert.ok(!cs.isLoadable(r(n)), n);
+  assert.ok(!cs.isLoadable(r('wide').subarray(0, 0x5000)));
+  await assert.rejects(cs.signMacho(r('armv7'), target, id, NOW), /32-bit/);
   const again = await cs.signMacho(thin, target, id, NOW);
   assert.ok(again.equals(r('resigned.py')));
   assertPages(thin, 'thin');
@@ -103,7 +113,7 @@ test('an app with a framework and loose dylibs signs as the a-Shell build does, 
   sameEntries(path.join(dir, 'out.js.ipa'), path.join(dir, 'out.ipa'));
   const z = new ZipReader(path.join(dir, 'out.js.ipa'));
   try {
-    for (const n of ['Payload/A.app/A', 'Payload/A.app/Frameworks/libx.dylib', 'Payload/A.app/Frameworks/libfat.dylib', 'Payload/A.app/Frameworks/F.framework/F']) assertPages(z.read(n), n);
+    for (const n of ['Payload/A.app/A', 'Payload/A.app/Frameworks/libx.dylib', 'Payload/A.app/Frameworks/libfat.dylib', 'Payload/A.app/Frameworks/libwide.dylib', 'Payload/A.app/Frameworks/F.framework/F']) assertPages(z.read(n), n);
     const info = plist.loads(z.read('Payload/A.app/Info.plist'));
     assert.strictEqual(info.CFBundleIdentifier, 'com.a.T');
     assert.deepStrictEqual(info.BGTaskSchedulerPermittedIdentifiers, ['com.a.T.refresh', 'com.a.refresh']);
@@ -113,7 +123,7 @@ test('an app with a framework and loose dylibs signs as the a-Shell build does, 
   await signIpa('out.js.ipa', 'twice.js.ipa');
   const t = new ZipReader(path.join(dir, 'twice.js.ipa'));
   try {
-    assert.strictEqual(t.namelist().length, 9 + 3);
+    assert.strictEqual(t.namelist().length, 11 + 3);
     for (const n of ['Payload/A.app/A', 'Payload/A.app/Frameworks/libfat.dylib']) assertPages(t.read(n), n);
   } finally { t.close(); }
 });

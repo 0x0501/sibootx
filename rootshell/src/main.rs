@@ -745,10 +745,12 @@ const CHECKLIST: &[&str] = &[
     "2. Loopback: On, on Wi-Fi",
     "   (in WireGuard: siboot X shows",
     "   how)",
-    "3. Location for iSH: Always",
-    "   (keeps siboot X running behind",
-    "   Safari: iSH asks, or Settings",
-    "   › Privacy › Location Services)",
+    "3. Location for iSH: Always,",
+    "   with Precise Location on",
+    "   (or iOS stops siboot X behind",
+    "   Safari. iSH asks: Allow While",
+    "   Using, then in Settings ›",
+    "   Privacy › Location Services)",
     "4. Local Network: Allow",
     "   (when iSH asks)",
     "5. The first time: a pairing file",
@@ -862,8 +864,45 @@ async fn open() -> i32 {
     say(if cfg!(feature = "ish") { "siboot X runs in iSH. It quits" } else { "siboot X runs in this tab. It quits" });
     say(&style(DIM, "after 10 idle minutes, with Quit"));
     say(&style(DIM, "in its Settings, or with Ctrl-C."));
+    #[cfg(feature = "ish")]
+    rt::spawn(say_background());
     web::serve(app::App::new(), listener, running.key).await;
     0
+}
+
+/// Whether iSH keeps running behind Safari, said in the terminal while it's
+/// still in front: iOS gives a position within seconds where it's allowed.
+/// Otherwise what to turn on, and again once it's on.
+#[cfg(feature = "ish")]
+async fn say_background() {
+    use rootshell::keepalive;
+    for _ in 0..24 {
+        if keepalive::working() || keepalive::missing() {
+            break;
+        }
+        rt::time::sleep(Duration::from_millis(500)).await;
+    }
+    if !keepalive::working() {
+        say("");
+        if keepalive::missing() {
+            say(&style(BOLD, "! This iSH can't run behind"));
+            say(&style(BOLD, "  Safari. Update it from the App"));
+            say(&style(BOLD, "  Store."));
+            return;
+        }
+        say(&style(BOLD, "! iOS will stop iSH behind"));
+        say(&style(BOLD, "  Safari. Set it now:"));
+        say("  Settings › Privacy & Security");
+        say("  › Location Services › iSH");
+        say("  › Always, Precise Location: On");
+        while !keepalive::working() {
+            rt::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    say("");
+    say(&style(GREEN, "✓ iSH keeps running behind Safari"));
+    say(&style(DIM, "  while Location for iSH is on"));
+    say(&style(DIM, "  Always. Don't swipe iSH away."));
 }
 
 /// The `sibootx` command, as `sibootx install` puts it in rootshell's startup

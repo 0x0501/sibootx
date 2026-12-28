@@ -51,7 +51,7 @@ const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-i
   "frame-ancestors 'none'";
 // iLoader X's art.
 const ART = ['SibootLogo', 'AppLogo', 'SideStoreLogo', 'LiveContainerLogo', 'MadeiraLogo', 'AltStoreLogo', 'AppsLogo',
-  'CertsLogo', 'EntitlementsLogo', 'JITLogo', 'PairingLogo', 'SourcesLogo', 'DownloadsLogo', 'DevicesLogo', 'ProfilesLogo',
+  'CertsLogo', 'EntitlementsLogo', 'JITLogo', 'PairingLogo', 'SourcesLogo', 'DownloadsLogo', 'DevicesLogo', 'SideBySideLogo', 'ProfilesLogo',
   'PortalLogo', 'LocationLogo'];
 const HEAD_WAIT = 15;       // a request's head must come this soon (browsers open connections ahead of need)
 const ACTION_MOST = 8 << 20; // an action's bytes: Customize sends an icon at every size it has

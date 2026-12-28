@@ -15,7 +15,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import helpers  # noqa: E402
-from helpers import blob_at, fat, identity, macho, make_ipa, scratch
+from helpers import armv7, blob_at, fat, identity, macho, make_ipa, scratch
 
 from sibootx import der
 from sibootx.sign import bundle, codesign, p12
@@ -127,6 +127,34 @@ class CodeSign(unittest.TestCase):
             with self.assertRaisesRegex(codesign.SignError, "ends early"):
                 codesign.sign_macho(cut, target, self.id)
 
+    def test_fat_kinds(self):
+        """A fat binary with the 64-bit header is signed as one with the 32-bit header is; an old one's armv7 slice is
+        left out; what iOS can't load (a static library, a broken header, armv7 alone) is sealed as it is."""
+        target, m = codesign.Target("com.example.test"), macho(0x8000)
+        plain = codesign.sign_macho(fat(m), target, self.id)
+        assert_pages(self, plain, "fat")
+        same = lambda d: (len(d), codesign.fat_slices(d))
+        signed = codesign.sign_macho(fat(m, wide=True), target, self.id)
+        assert_pages(self, signed, "64-bit fat")
+        self.assertEqual(same(signed), same(plain))
+        two = codesign.sign_macho(fat(m, macho(0xC000), wide=True), target, self.id)
+        assert_pages(self, two, "two slices")
+        self.assertEqual(len(codesign.fat_slices(two)), 2)
+        for wide in (False, True):
+            for old in (fat(armv7(), m, wide=wide), fat(m, armv7(), wide=wide)):
+                self.assertTrue(codesign.is_loadable(old))
+                self.assertEqual(codesign.first_slice(old)[:0x1000], m[:0x1000])
+                signed = codesign.sign_macho(old, target, self.id)
+                assert_pages(self, signed, "armv7 left out")
+                self.assertEqual(same(signed), same(plain))
+        for alone in (fat(m), fat(m, wide=True), m):
+            self.assertTrue(codesign.is_loadable(alone))
+        for left in (fat(b"!<arch>\n" * 200), fat(armv7()), armv7(), fat(m, wide=True)[:0x5000], fat(m)[:20], b"\xca\xfe\xba\xbf",
+                     b"\xca\xfe\xba\xbf" + b"\xff" * 60):
+            self.assertFalse(codesign.is_loadable(left))
+        with self.assertRaisesRegex(codesign.SignError, "32-bit"):
+            codesign.sign_macho(fat(armv7()), target, self.id)
+
     def test_der_entitlements(self):
         ent = {"b": True, "a": "x", "n": 3, "l": ["p", False], "d": {"z": 1}}
         e = codesign.der_entitlements(ent)
@@ -154,6 +182,8 @@ class Bundles(unittest.TestCase):
             ("Payload/A.app/res.txt", b"resource" * 5000, 0o644),
             ("Payload/A.app/Frameworks/libx.dylib", macho(0xC000), 0o755),
             ("Payload/A.app/Frameworks/libfat.dylib", fat(macho(0x8000)), 0o755),
+            ("Payload/A.app/Frameworks/libwide.dylib", fat(armv7(), macho(0x8000), wide=True), 0o755),
+            ("Payload/A.app/libold.a", fat(b"!<arch>\n" * 200), 0o644),
             ("Payload/A.app/Frameworks/F.framework/Info.plist", info("com.f", "F"), 0o644),
             ("Payload/A.app/Frameworks/F.framework/F", macho(0x8000), 0o755),
         ]
@@ -177,7 +207,8 @@ class Bundles(unittest.TestCase):
                 self.assertIsNone(z.testzip())
                 self.assertEqual(len(z.namelist()), len(files) + 3, "the files, the profile and CodeResources ×2")
                 for name in ("Payload/A.app/A", "Payload/A.app/Frameworks/libx.dylib",
-                             "Payload/A.app/Frameworks/libfat.dylib", "Payload/A.app/Frameworks/F.framework/F"):
+                             "Payload/A.app/Frameworks/libfat.dylib", "Payload/A.app/Frameworks/libwide.dylib",
+                             "Payload/A.app/Frameworks/F.framework/F"):
                     assert_pages(self, z.read(name), name)
         with zipfile.ZipFile(out_path) as z:
             read = lambda n: z.read(n)
@@ -194,6 +225,7 @@ class Bundles(unittest.TestCase):
             self.assertEqual(res["files"]["res.txt"], hashlib.sha1(b"resource" * 5000).digest())
             self.assertIsNotNone(blob_at(read("Payload/A.app/A"), codesign.SLOT_SIGNATURE))
             self.assertEqual(read("Payload/A.app/res.txt"), b"resource" * 5000)
+            self.assertEqual(read("Payload/A.app/libold.a"), fat(b"!<arch>\n" * 200))
         helpers.rmtree(d)
 
     def test_info_plist_options(self):

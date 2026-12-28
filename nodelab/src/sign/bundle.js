@@ -164,16 +164,11 @@ async function jitRequestsOf(path) {
     }
     const f = z.open(member);
     try {
-      let first = await codesign.readExact(f, 4), length = member.fileSize;
-      if (first.toString('hex') === 'cafebabe' || first.toString('hex') === 'cafebabf') {
-        const fat = Buffer.concat([first, await codesign.readExact(f, 24)]);
-        if (fat.length < 28) throw new BundleError("The app's executable is cut short.");
-        const at = fat.readUInt32BE(16);
-        length = fat.readUInt32BE(20);
-        await codesign.readExact(f, at - 28);
-        first = await codesign.readExact(f, 4);
+      let head, length;
+      try { [head, length] = await codesign.firstHead(f, member.fileSize); } catch (e) {
+        if (e instanceof codesign.SignError) throw new BundleError(e.message);
+        throw e;
       }
-      const head = await codesign.readHead(f, length, first);
       let t;
       try { t = new codesign.Thin(head, length).text; } catch (e) {
         if (e instanceof codesign.SignError) throw new BundleError(e.message);
@@ -822,7 +817,7 @@ async function signAll(ipa, plan, packing, progress, now) {
       const nested = dirs.filter(d => d.startsWith(prefix)).map(d => d + '/');
       for (const p of sorted([...ipa.files.keys()].filter(x => x.startsWith(prefix)))) {
         const e = ipa.files.get(p);
-        if (p !== main && !e.symlink && !nested.some(n => p.startsWith(n)) && codesign.isMacho(e.data)) loose.push(p);
+        if (p !== main && !e.symlink && !nested.some(n => p.startsWith(n)) && codesign.isLoadable(e.data)) loose.push(p);
       }
     }
     for (const p of loose) {

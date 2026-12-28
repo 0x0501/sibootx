@@ -966,7 +966,7 @@ pub fn sign(ipa: &mut Ipa, plan: &Plan, progress: &mut dyn FnMut(usize, usize)) 
             let nested: Vec<String> = dirs.iter().filter(|d| d.starts_with(&prefix)).map(|d| format!("{d}/")).collect();
             ipa.files.range(prefix.clone()..).take_while(move |(p, _)| p.starts_with(&prefix))
                 .filter(move |(p, e)| **p != main && !e.symlink && !nested.iter().any(|d| p.starts_with(d))
-                        && codesign::is_macho(&e.data))
+                        && codesign::is_loadable(&e.data))
                 .collect::<Vec<_>>()
         }).collect();
         loose.sort_by_key(|(_, e)| std::cmp::Reverse(e.data.len()));

@@ -694,7 +694,8 @@ impl App {
             let _guard = app.busy.lock().await;
             logf!("task: {title}");
             app.mobile_begin(&title, quiet, "Cancelled.");
-            let result = job(app.clone()).await;
+            let started = std::time::SystemTime::now();
+            let result = job(app.clone()).await.map_err(|e| with_hold(e, started));
             let skipped = app.mobile_finish();
             mark_task(None);
             let mut i = lock(&app.inner);
@@ -1511,7 +1512,8 @@ impl App {
         let handle = rt::spawn(async move {
             let _guard = app.busy.lock().await;
             app.mobile_begin("Install", false, "Install cancelled.");
-            let result = app.install_run(choice, custom).await;
+            let started = std::time::SystemTime::now();
+            let result = app.install_run(choice, custom).await.map_err(|(e, guide)| (with_hold(e, started), guide));
             app.mobile_finish();
             mark_task(None);
             let mut i = lock(&app.inner);
@@ -4499,10 +4501,29 @@ fn forget_missing(entries: Vec<Installed>, on_device: &[String]) -> Vec<Installe
 /// whether siboot X keeps running in the background (iSH's location).
 fn host_info() -> Json {
     #[cfg(feature = "ish")]
-    let background = crate::rootshell::keepalive::working();
+    {
+        use crate::rootshell::keepalive;
+        // iOS stopped iSH in the last ten minutes: the page says so.
+        let stopped = keepalive::last_hold().filter(|h| h.at.elapsed().is_ok_and(|d| d.as_secs() < 600))
+            .map(|h| json!({"number": h.number, "secs": h.secs}));
+        json!({"name": crate::rootshell::HOST, "ish": true, "background": keepalive::working(),
+               "missing": keepalive::missing(), "stopped": stopped})
+    }
     #[cfg(not(feature = "ish"))]
-    let background = true;
-    json!({"name": crate::rootshell::HOST, "ish": cfg!(feature = "ish"), "background": background})
+    json!({"name": crate::rootshell::HOST, "ish": false, "background": true})
+}
+
+/// `error` of a job that began at `started`, and that iOS stopped iSH
+/// meanwhile, when it did.
+fn with_hold(error: String, started: std::time::SystemTime) -> String {
+    #[cfg(feature = "ish")]
+    if !error.ends_with("cancelled.") {
+        if let Some(why) = crate::rootshell::keepalive::cut_short(started) {
+            return format!("{error} {why}");
+        }
+    }
+    let _ = started;
+    error
 }
 
 /// The pairing popup. In rootshell, Settings pairs with siboot X's mDNS

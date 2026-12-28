@@ -282,6 +282,22 @@ uses, and LiveContainer2/3 copies from it).
   is never sent back to the page, and the log never holds an email, a password,
   a code or the page's key.
 
+## What's new in 2.13.0
+
+- **Side by Side** (Tools): sets up someone else's iPhone from yours, step by step, as iLoader X's does. It pairs with
+  their iPhone on the same Wi-Fi, signs with their Apple ID or yours, installs iLoader X, SideStore, LiveContainer +
+  SideStore, AltStore or an `.ipa`, hands over the pairing file, and says what's left to do on their iPhone. Tools ›
+  Devices stays, for the iPhones siboot X keeps.
+- **Universal files with the 64-bit header** (`fat64`) in an app are signed; before, they stopped the
+  install. Their 32-bit slices are left out, as no iOS since 11 runs them, and a file with `armv7` code only is kept as it
+  is instead of stopping the install.
+- **LiveContainer2 and LiveContainer3 share apps with LiveContainer.** Made under Install options, they were signed into
+  an app group of their own and without LiveContainer's keychain groups, so its shared apps didn't show in them. One made
+  before this version needs installing again from Install options: it keeps its data.
+
+The iSH version (1.12.0) and the Node.js Lab version (2.13.0) have the same. In iSH, siboot X also
+[says when iOS can stop it](../ish/README.md#whats-new-in-1120) while you're in Safari, and what to turn on.
+
 ## What's new in 2.12.4
 
 **Install options no longer repeat what Customize has.** Each choice is in one place now: what's changed in the app
@@ -370,7 +386,7 @@ only: **not run on an iPhone yet**.
 - **The log leaves out** UDIDs, Apple IDs and the names in teams and certificates.
 - **Settings › Backup connection › Device IP**, for a LocalDevVPN whose addresses were changed.
 
-siboot's Side by Side isn't here: **Tools › Devices** installs on another iPhone on the same Wi-Fi already, and remembers
+siboot's Side by Side came with [2.13.0](#whats-new-in-2130): until then **Tools › Devices** installs on another iPhone on the same Wi-Fi already, and remembers
 it. The [iSH version](../ish/README.md#whats-new-in-1110) (1.11.0) and the
 [Node.js Lab version](../nodelab/README.md#customize-location-several-apple-ids-crash-logs-2120-nodelab1) (2.12.0) have all of this too.
 
@@ -1143,6 +1159,8 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
 
 ## What's been tested
 
+- **siboot X 2.13.0** (28 December 2026): on Linux, every test, Side by Side in Chromium against a stand-in, and
+  LiveContainer2 made from LiveContainer's own IPAs. **Not yet run on an iPhone.**
 - **siboot X 2.12.4** (28 December 2026): on Linux, every test, and the two pages in Chromium. **Not yet run on an
   iPhone.**
 - **siboot X 2.12.3** (28 December 2026): on an iPhone with iOS 28, iLoader X installed over Direct Connection: 28 MB

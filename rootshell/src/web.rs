@@ -35,6 +35,12 @@ use crate::net::{TcpListener, TcpStream};
 use crate::{logf, rt};
 
 const PAGE: &str = include_str!("web.html");
+
+/// The page, with the terminal's name for its words before the first state.
+fn page() -> String {
+    PAGE.replacen("<html lang=\"en\">", &format!("<html lang=\"en\" data-host=\"{}\">", crate::rootshell::HOST), 1)
+}
+
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; \
                    img-src 'self' data: blob: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /// iLoader X's art.
@@ -53,6 +59,7 @@ const ART: &[(&str, &[u8])] = &[
     ("SourcesLogo", include_bytes!("../assets/art/SourcesLogo.png")),
     ("DownloadsLogo", include_bytes!("../assets/art/DownloadsLogo.png")),
     ("DevicesLogo", include_bytes!("../assets/art/DevicesLogo.png")),
+    ("SideBySideLogo", include_bytes!("../assets/art/SideBySideLogo.png")),
     ("ProfilesLogo", include_bytes!("../assets/art/ProfilesLogo.png")),
     ("PortalLogo", include_bytes!("../assets/art/PortalLogo.png")),
     ("LocationLogo", include_bytes!("../assets/art/LocationLogo.png")),
@@ -319,7 +326,7 @@ async fn handle(mut stream: TcpStream, app: App) -> std::io::Result<()> {
     }
     body.truncate(length);
     match (method.as_str(), route) {
-        ("GET", "/") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes(), "no-store").await,
+        ("GET", "/") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", page().as_bytes(), "no-store").await,
         ("GET", r) if r.starts_with("/assets/") => {
             let name = r.trim_start_matches("/assets/").trim_end_matches(".png");
             match ART.iter().find(|(n, _)| *n == name) {
@@ -1061,6 +1068,11 @@ mod tests {
         for a in sent {
             assert!(server.contains(&format!("\"{a}\"")), "{a}");
         }
+    }
+
+    #[test]
+    fn the_page_knows_its_terminal() {
+        assert!(super::page().contains(&format!("data-host=\"{}\"", crate::rootshell::HOST)));
     }
 
     #[test]

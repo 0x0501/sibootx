@@ -128,12 +128,22 @@ test('LiveContainer2 made as LiveContainer makes it', opt, async () => {
     ['Payload/LiveContainer.app/LiveContainer', h.macho(0x8000), 0o755],
     ['Payload/LiveContainer.app/PlugIns/X.appex/Info.plist', h.info('com.kdt.livecontainer.X', 'X'), 0o644],
     ['Payload/LiveContainer.app/PlugIns/X.appex/X', h.macho(0x8000), 0o755]];
-  const { prepared, out } = await sign(lc, { opts: new install.Options(false, true, '', '', 'LiveContainer2') });
+  const { prepared, fake, out } = await sign(lc, { opts: new install.Options(false, true, '', '', 'LiveContainer2') });
   assert.strictEqual(prepared.bundleId, 'com.kdt.LiveContainer2.TEAM123456');
   const i = plist.loads(out['Payload/LiveContainer.app/Info.plist']);
   assert.deepStrictEqual([i.CFBundleDisplayName, i.CFBundleExecutable, i.CFBundleURLTypes[0].CFBundleURLSchemes], ['LiveContainer2', 'LiveContainer2', ['livecontainer2']]);
   assert.strictEqual(i.PrimaryLiveContainerTeamId, 'TEAM123456');
   assert.ok('Payload/LiveContainer.app/LiveContainer2' in out);
+  // Set up as LiveContainer is: its keychain groups, and the app group it shares apps through.
+  assert.ok(out['Payload/LiveContainer.app/LiveContainer2'].includes('TEAM123456.com.kdt.livecontainer.shared.127'));
+  const shared = f => f.calls.filter(c => c[0] === 'assignGroup').map(c => c[2]);
+  assert.deepStrictEqual(shared(fake), ['GRP-group.com.kdt.livecontainer.TEAM123456']);
+  assert.deepStrictEqual(shared((await sign(lc)).fake), shared(fake));
+  const inside = [['Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/Info.plist', h.info('com.SideStore.SideStore', 'SideStoreApp'), 0o644],
+    ['Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStoreApp', h.macho(0x8000), 0o755]];
+  const carried = await sign([...lc, ...inside], { opts: new install.Options(false, true, '', '', 'LiveContainer3') });
+  assert.deepStrictEqual(shared(carried.fake), ['GRP-group.com.SideStore.SideStore.TEAM123456']);
+  assert.ok(!Object.keys(carried.out).some(n => n.includes('SideStoreApp')));
   assert.ok(!Object.keys(out).some(n => n.includes('PlugIns/')));
   await assert.rejects(sign(APP_WITH_WIDGET, { opts: new install.Options(false, true, '', '', 'LiveContainer3') }), install.InstallError);
 });

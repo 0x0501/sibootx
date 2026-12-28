@@ -43,6 +43,26 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.12.0
+
+**siboot X watches that iOS keeps iSH running while you're in Safari**, and says so when it can't.
+
+iOS lets iSH run in the background only while iSH reads the location, and iSH has no other way to ask. siboot X keeps that
+going now where it used to stop by itself:
+
+- iOS pauses the location of an iPhone that lies still, and iSH never asks for it again: siboot X does, within seconds.
+- The terminal says **iSH keeps running behind Safari** once a position has come, or what to turn on. The page shows the
+  same at the top for as long as iOS would stop iSH, and for how long it did.
+- When iSH has been stopped, the page says "siboot X isn't answering" within about 20 seconds, instead of waiting for ever.
+
+It needs **Settings › Privacy & Security › Location Services › iSH**: **Always**, with **Precise Location** on. No app can
+turn those on for you, and without them iOS stops iSH whatever siboot X does. Don't swipe iSH away either. The location is
+only used to stay awake: nothing is kept or sent.
+
+And as siboot X 2.13.0 for a-Shell ([all of it](../ashell/README.md#whats-new-in-2130)): **Side by Side** sets up someone
+else's iPhone step by step, LiveContainer2 and LiveContainer3 share apps with LiveContainer, and 64-bit universal files are
+signed.
+
 ## What's new in 1.11.4
 
 As siboot X 2.12.4 for a-Shell ([what moved](../ashell/README.md#whats-new-in-2124)): Install options no longer repeat what
@@ -847,8 +867,8 @@ Needs iOS 27 or later, Wi-Fi (once paired, mobile data too, with Clash Mi or Cla
    ([the same Loopback.yaml](https://iamgasgass.github.io/iLoaderX/loopback.html#clashmeta)), or turn it on in
    WireGuard. siboot X shows WireGuard's way when it's off (Settings › Backup connection › **Set up Loopback**
    too). LocalDevVPN, taken down from the App Store, still works where it's installed.
-3. **Location for iSH: Always.** iSH asks the first time siboot X starts; or
-   Settings › Privacy & Security › Location Services › iSH. It's what keeps
+3. **Location for iSH: Always, with Precise Location on.** iSH asks the first time siboot X starts (tap **Allow While
+   Using App**), then choose **Always** in Settings › Privacy & Security › Location Services › iSH. It's what keeps
    siboot X running while you're in Safari, Files or Settings. siboot X reads
    the location only to stay awake: nothing is kept or sent.
 4. **Local Network:** tap **Allow** when iSH asks.
@@ -987,6 +1007,9 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
+- **siboot X 1.12.0 for iSH** (28 December 2026): on Linux, every test, and the i586 binary with a stand-in for
+  `/dev/location` that comes, stops, pauses and is refused. **Not yet run on an iPhone:** how long iOS keeps iSH running
+  behind Safari is still to be seen there.
 - **siboot X 1.11.4 for iSH** (28 December 2026): on Linux, every test. **Not yet run on an iPhone.**
 - **siboot X 1.11.3 for iSH** (28 December 2026): on Linux, every test, with stand-ins for an iPhone that drops what
   doesn't fit and for a tunnel that falls silent. **Not yet run on an iPhone.**

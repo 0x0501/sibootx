@@ -148,7 +148,7 @@ function specialOf(main, bundles) {
   if (main.id === 'com.SideStore.SideStore') return SIDESTORE;
   if (main.id === 'app.stik.store') return STIKSTORE;
   if (bundles.some(b => b.kind === bundle.FRAMEWORK && b.id === 'com.SideStore.SideStore')) return SIDESTORE_LC;
-  return main.id === 'com.kdt.livecontainer' ? LIVECONTAINER : null;
+  return main.id === 'com.kdt.livecontainer' || LIVECONTAINER_COPIES.some(c => main.id === 'com.kdt.' + c) ? LIVECONTAINER : null;
 }
 
 /** What one install, or one refresh pass, asks Apple once for every app. */
@@ -303,9 +303,11 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '', kept
     const pct = Math.floor(done * 100 / Math.max(total, 1));
     if (pct !== shown) { shown = pct; ctx.progress('Reading the app', pct); }
   });
+  let carried = false;
   if (opts.copy) {
     if (!ipa.mainApp().id.startsWith('com.kdt.livecontainer')) throw new InstallError(`Only LiveContainer can be made into ${opts.copy}.`);
     ctx.status('Making ' + opts.copy);
+    carried = specialOf(ipa.mainApp(), ipa.bundles()) === SIDESTORE_LC;
     bundle.livecontainerCopy(ipa, opts.copy, team);
   }
   if (opts.removeExtensions) log(`install: ${ipa.dropExtensions()} extension files left out`);
@@ -375,7 +377,9 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '', kept
       log('install: Apple refused Increased Memory Limit: ' + e.message);
     }
   }
-  const group = madeira ? null : special === SIDESTORE_LC ? `group.com.SideStore.SideStore.${team}` : `group.${mainNew}`;
+  // A copy of LiveContainer shares apps with it through LiveContainer's own group: SideStore's when it carries it.
+  const group = madeira ? null : special === SIDESTORE_LC || carried ? `group.com.SideStore.SideStore.${team}`
+    : `group.${opts.copy ? newIdentifier('com.kdt.livecontainer', team) : mainNew}`;
   let grouped = false;
   if (group) {
     ctx.status('Setting up the app group');

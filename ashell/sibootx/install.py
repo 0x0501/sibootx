@@ -213,7 +213,8 @@ def special_of(main, bundles):
         return STIKSTORE
     if any(b.kind == bundle.FRAMEWORK and b.id == "com.SideStore.SideStore" for b in bundles):
         return SIDESTORE_LC
-    return LIVECONTAINER if main.id == "com.kdt.livecontainer" else None
+    return LIVECONTAINER if main.id in ("com.kdt.livecontainer",) + tuple("com.kdt." + c for c in LIVECONTAINER_COPIES) \
+        else None
 
 
 class Shared:
@@ -425,6 +426,7 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios="", kept=None):
         if not ipa.main_app().id.startswith("com.kdt.livecontainer"):
             raise InstallError("Only LiveContainer can be made into %s." % opts.copy)
         ctx.status("Making %s" % opts.copy)
+        carried = special_of(ipa.main_app(), ipa.bundles()) == SIDESTORE_LC
         bundle.livecontainer_copy(ipa, opts.copy, team)
     if opts.remove_extensions:
         log("install: %d extension files left out" % ipa.drop_extensions())
@@ -497,8 +499,10 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios="", kept=None):
             # Judged by the profile below: the App ID may have it already.
             memory_refused = str(e)
             log("install: Apple refused Increased Memory Limit: %s" % e)
+    # A copy of LiveContainer shares apps with it through LiveContainer's own group: SideStore's when it carries it.
     group = None if madeira else (
-        "group.com.SideStore.SideStore.%s" % team if special == SIDESTORE_LC else "group.%s" % main_new)
+        "group.com.SideStore.SideStore.%s" % team if special == SIDESTORE_LC or (opts.copy and carried) else
+        "group.%s" % (new_identifier("com.kdt.livecontainer", team) if opts.copy else main_new))
     grouped = False
     if group:
         ctx.status("Setting up the app group")

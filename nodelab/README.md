@@ -1,6 +1,6 @@
 # siboot X for Node.js Lab
 
-siboot X 2.12.4 (`2.12.4-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
+siboot X 2.13.0 (`2.13.0-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
 free on the App Store: siboot X for a-Shell ([`../ashell`](../ashell#readme)) written again in
 JavaScript for Node.js Lab's Node 18, module for module, with the same page (iLoader X's tabs) in
 Node.js Lab's browser. Nothing from npm: one file, `sibootx.js`, and Node's own modules.
@@ -141,6 +141,12 @@ As in a-Shell: siboot X's page is served on the iPhone's loopback (127.0.0.1) un
 128-bit key, and every request's host and origin are checked. Without the key, the address answers
 only with the way to the page, and only for 10 minutes after siboot X starts (or `app.js` is run
 again) and until the page is opened. Port 80 answers only with the way to siboot X's port.
+
+## Side by Side and LiveContainer's copies (2.13.0-nodelab.1)
+
+As siboot X 2.13.0 for a-Shell ([all of it](../ashell/README.md#whats-new-in-2130)): **Side by Side** sets up someone
+else's iPhone step by step, 64-bit universal files are signed, and LiveContainer2 and LiveContainer3 share apps with
+LiveContainer. Not yet run on an iPhone.
 
 ## Install options and Customize (2.12.4-nodelab.1)
 

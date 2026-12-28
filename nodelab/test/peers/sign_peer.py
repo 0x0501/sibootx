@@ -1,6 +1,6 @@
 """The a-Shell build's signing, run for the Node tests: argv a scratch
 directory and a fixed time. Writes there an identity (k.pem, c.der), the
-inputs (thin, fat, in.ipa, watch.ipa, peek.ipa) and what the Python port
+inputs (thin, fat and its other kinds, in.ipa, watch.ipa, peek.ipa) and what the Python port
 signs from them at that time (thin.py, fat.py, resigned.py, out.ipa,
 watch-out.ipa, infoplist-out.ipa), so the JavaScript port's output can be compared byte for byte."""
 import os
@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "..", "..", "ashell"), os.path.join(HERE, "..", "..", "..", "ashell", "tests")]
 
 import helpers  # noqa: E402
-from helpers import fat, identity, macho, make_ipa  # noqa: E402
+from helpers import armv7, fat, identity, macho, make_ipa  # noqa: E402
 from sibootx.sign import bundle, codesign  # noqa: E402
 
 d, now = sys.argv[1], int(sys.argv[2])
@@ -40,6 +40,12 @@ put("thin", thin)
 put("fat", fatm)
 put("thin.py", codesign.sign_macho(thin, target, ident))
 put("fat.py", codesign.sign_macho(fatm, target, ident))
+for name, data in (("wide", fat(macho(0x8000), macho(0xC000), wide=True)), ("old", fat(armv7(), macho(0x8000))),
+                   ("oldwide", fat(armv7(), macho(0x8000), wide=True))):
+    put(name, data)
+    put(name + ".py", codesign.sign_macho(data, target, ident))
+put("archive", fat(b"!<arch>\n" * 200))
+put("armv7", fat(armv7()))
 put("resigned.py", codesign.sign_macho(codesign.sign_macho(thin, target, ident), target, ident))
 
 plan = bundle.Plan(ident, {"Payload/A.app": bundle.Signing("com.a.T", b"profile", {"application-identifier": "T.com.a.T"})})
@@ -51,6 +57,8 @@ make_ipa(os.path.join(d, "in.ipa"), [
     ("Payload/A.app/en.lproj/locversion.plist", b"v", 0o644),
     ("Payload/A.app/Frameworks/libx.dylib", macho(0xC000), 0o755),
     ("Payload/A.app/Frameworks/libfat.dylib", fat(macho(0x8000)), 0o755),
+    ("Payload/A.app/Frameworks/libwide.dylib", fat(armv7(), macho(0x8000), wide=True), 0o755),
+    ("Payload/A.app/libold.a", fat(b"!<arch>\n" * 200), 0o644),
     ("Payload/A.app/Frameworks/F.framework/Info.plist", info("com.f", "F"), 0o644),
     ("Payload/A.app/Frameworks/F.framework/F", macho(0x8000), 0o755),
 ])

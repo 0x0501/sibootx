@@ -53,6 +53,8 @@ function jitRequests(page, found) {
   }
 }
 
+const CPU_64 = 0x01000000;    // CPU_ARCH_ABI64, in a slice's cpu type
+const is32bit = data => ['cefaedfe', 'feedface'].includes(data.subarray(0, 4).toString('hex'));
 const isThin = data => data.length >= 4 && data.subarray(0, 4).equals(THIN);
 /** Code iOS loads: a program, a library or a bundle, thin or fat, by its first 16 bytes. Not a Java class (it starts
  *  as a fat one does; its version stands where the count of slices would), an object file or a dSYM's: those are
@@ -77,7 +79,7 @@ class Thin {
   constructor(head, length) {
     if (head.length < 32) throw new SignError('truncated Mach-O');
     const magic = head.subarray(0, 4).toString('hex');
-    if (magic === 'cefaedfe' || magic === 'feedface') throw new SignError('this IPA contains a 32-bit binary; iOS 27 cannot run it');
+    if (is32bit(head)) throw new SignError('this IPA contains a 32-bit binary; iOS 27 cannot run it');
     if (!isThin(head)) throw new SignError('not a little-endian 64-bit Mach-O');
     this.head = head; this.len = length;
     this.filetype = le32(head, 12); this.ncmds = le32(head, 16); this.sizeofcmds = le32(head, 20);
@@ -229,11 +231,16 @@ async function firstHead(f, length) {
   let first = await readExact(f, 4);
   const magic = first.toString('hex');
   if (magic === 'cafebabe' || magic === 'cafebabf') {
-    const wide = magic === 'cafebabf';
-    const fat = Buffer.concat([first, await readExact(f, 36)]);
-    if (fat.length < 40) throw new SignError('the binary is cut short');
-    const at = wide ? Number(fat.readBigUInt64BE(16)) : fat.readUInt32BE(16);
-    length = wide ? Number(fat.readBigUInt64BE(24)) : fat.readUInt32BE(20);
+    const wide = magic === 'cafebabf', step = wide ? 32 : 20;
+    first = Buffer.concat([first, await readExact(f, 4)]);
+    const count = first.length === 8 ? first.readUInt32BE(4) : 0;
+    if (count < 1 || count > 16) throw new SignError('bad fat header');
+    const fat = Buffer.concat([first, await readExact(f, count * step)]);
+    if (fat.length < 8 + count * step) throw new SignError('the binary is cut short');
+    let b = 8;
+    for (let i = 0; i < count; i++) if (fat.readUInt32BE(8 + i * step) & CPU_64) { b = 8 + i * step; break; }
+    const at = wide ? Number(fat.readBigUInt64BE(b + 8)) : fat.readUInt32BE(b + 8);
+    length = wide ? Number(fat.readBigUInt64BE(b + 16)) : fat.readUInt32BE(b + 12);
     if (at < fat.length) throw new SignError('bad fat header');
     for (let skipped = fat.length; skipped < at; skipped += 1 << 20) await readExact(f, Math.min(1 << 20, at - skipped));
     first = await readExact(f, 4);
@@ -440,22 +447,47 @@ async function signInMemory(data, target, identity, now) {
   return Buffer.concat(parts);
 }
 
-/** Signs a thin or fat (32-bit header) Mach-O in memory. */
+/** [[cpu, subtype, offset, size, align]] of a fat Mach-O, with the 32-bit header or the 64-bit one (FAT_MAGIC_64:
+ *  offsets and sizes of 64 bits). */
+function fatSlices(data) {
+  const wide = data.readUInt32BE(0) === 0xCAFEBABF, step = wide ? 32 : 20;
+  const count = data.length >= 8 ? data.readUInt32BE(4) : 0;
+  if (count < 1 || count > 16 || data.length < 8 + count * step) throw new SignError('bad fat header');
+  const slices = [];
+  for (let i = 0; i < count; i++) {
+    const b = 8 + i * step, long = o => (wide ? Number(data.readBigUInt64BE(b + o)) : data.readUInt32BE(b + o));
+    const off = long(8), size = long(wide ? 16 : 12);
+    if (off + size > data.length) throw new SignError('fat slice runs past the file');
+    slices.push([data.readUInt32BE(b), data.readUInt32BE(b + 4), off, size, data.readUInt32BE(b + (wide ? 24 : 16))]);
+  }
+  return slices;
+}
+
+/** `isMacho` of a whole file that iOS can load: a fat one's slices are code too, one of 64 bits at least. A fat static
+ *  library, a broken header or 32-bit code alone is sealed as any other file. */
+function isLoadable(data) {
+  if (!isMacho(data) || data[0] !== 0xCA) return isMacho(data) && !is32bit(data);
+  try {
+    const heads = fatSlices(data).map(([, , off]) => data.subarray(off, off + 16));
+    return heads.every(isMacho) && !heads.every(is32bit);
+  } catch (e) {
+    if (e instanceof SignError) return false;
+    throw e;
+  }
+}
+
+/** Signs a thin or fat Mach-O in memory. A fat one gets the 32-bit header, which iOS reads everywhere; it had the
+ *  64-bit one only for room an IPA's binaries never need. Its 32-bit slices are left out: no iOS since 11 runs them. */
 async function signMacho(data, target, identity, now = undefined) {
   if (data.length < 4) throw new SignError('empty binary');
   const magic = data.readUInt32BE(0);
-  if (magic === 0xCAFEBABF) throw new SignError('64-bit fat binaries are not supported');
-  if (magic !== 0xCAFEBABE) return signInMemory(data, target, identity, now);
-  const count = data.readUInt32BE(4);
-  if (count > 16 || data.length < 8 + count * 20) throw new SignError('bad fat header');
-  const slices = [];
-  for (let i = 0; i < count; i++) {
-    const b = 8 + i * 20;
-    const cpu = data.readUInt32BE(b), sub = data.readUInt32BE(b + 4), off = data.readUInt32BE(b + 8), size = data.readUInt32BE(b + 12);
-    const align = data.readUInt32BE(b + 16);
-    if (off + size > data.length) throw new SignError('fat slice runs past the file');
+  if (magic !== 0xCAFEBABE && magic !== 0xCAFEBABF) return signInMemory(data, target, identity, now);
+  const slices = [], listed = fatSlices(data), runs = listed.filter(([, , off]) => !is32bit(data.subarray(off, off + 4)));
+  for (const [cpu, sub, off, size, align] of runs.length ? runs : listed) {
+    if (align > 24) throw new SignError('bad fat header');
     slices.push([cpu, sub, Math.max(align, 4), await signInMemory(data.subarray(off, off + size), target, identity, now)]);
   }
+  const count = slices.length;
   let pos = 8 + count * 20;
   const placed = [];
   for (const [, , align, d] of slices) {
@@ -464,6 +496,7 @@ async function signMacho(data, target, identity, now = undefined) {
     placed.push(pos);
     pos += d.length;
   }
+  if (pos > 0xFFFFFFFF) throw new SignError('the fat binary is larger than 4 GB');
   const out = Buffer.alloc(pos);
   out.writeUInt32BE(0xCAFEBABE, 0); out.writeUInt32BE(count, 4);
   slices.forEach(([cpu, sub, align, d], i) => {
@@ -476,5 +509,5 @@ async function signMacho(data, target, identity, now = undefined) {
 }
 
 module.exports = { PAGE_SHIFT, PAGE, LC_SEGMENT_64, LC_CODE_SIGNATURE, LC_UUID, LC_LOAD_WEAK_DYLIB, MH_EXECUTE, SLOT_INFO, SLOT_RESOURCES, JIT_REQUESTS,
-  THIN, SignError, Identity, Target, jitRequests, isThin, isMacho, Thin, weakLoad, machoUuid, readExact, readHead, headOf, firstHead, firstSlice, le32, requirements, plistXml,
+  THIN, SignError, Identity, Target, jitRequests, isThin, isMacho, isLoadable, Thin, weakLoad, machoUuid, readExact, readHead, headOf, firstHead, firstSlice, le32, requirements, plistXml,
   derEntitlements, codeDirectory, superblob, cms, signThin, signMacho, BytesReader };

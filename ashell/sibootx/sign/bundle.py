@@ -217,16 +217,8 @@ def jit_requests(path):
         except (KeyError, TypeError):
             raise BundleError("The app's executable is missing.")
         with z.open(member) as f:
-            first, length = codesign.read_exact(f, 4), member.file_size
-            if first in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
-                fat = first + codesign.read_exact(f, 4 + 20)
-                if len(fat) < 28:
-                    raise BundleError("The app's executable is cut short.")
-                at, length = struct.unpack_from(">II", fat, 16)
-                codesign.read_exact(f, at - 28)
-                first = codesign.read_exact(f, 4)
-            head = codesign.read_head(f, length, first)
             try:
+                head, length = codesign.first_head(f, member.file_size)
                 text = codesign.Thin(head, length).text
             except codesign.SignError as e:
                 raise BundleError(str(e)) from e
@@ -933,7 +925,7 @@ def _sign(ipa, plan, packing, progress):
             for p in sorted(p for p in ipa.files if p.startswith(prefix)):
                 e = ipa.files[p]
                 if p != main and not e.symlink and not any(p.startswith(n) for n in nested) and \
-                        codesign.is_macho(e.data):
+                        codesign.is_loadable(e.data):
                     loose.append(p)
         for path in loose:
             name = path.rsplit("/", 1)[-1]

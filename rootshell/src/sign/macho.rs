@@ -246,12 +246,17 @@ pub fn arm64(data: &[u8]) -> Option<&[u8]> {
     slices(data, data.len()).iter().find(|s| is(s.cpu, s.subtype)).map(|s| &data[s.at..s.at + s.size])
 }
 
-/// A Mach-O's first architecture.
+/// A Mach-O's architecture iOS runs, the first of 64 bits (else the first).
 pub fn first_slice(data: &[u8]) -> &[u8] {
     if is_thin(data) {
         return data;
     }
-    slices(data, data.len()).first().map_or(&[], |s| &data[s.at..s.at + s.size])
+    runs(&slices(data, data.len())).map_or(&[], |s| &data[s.at..s.at + s.size])
+}
+
+/// The slice iOS runs: the first of 64 bits, else the first.
+fn runs(slices: &[Slice]) -> Option<&Slice> {
+    slices.iter().find(|s| s.cpu & 0x0100_0000 != 0).or(slices.first())
 }
 
 /// The first bytes of a Mach-O's first architecture with all its load
@@ -263,8 +268,13 @@ pub fn first_head(f: &mut dyn Read, length: usize) -> Result<Vec<u8>, String> {
     };
     let mut head = read(f, 32)?;
     if !is_thin(&head) {
-        head.extend(read(f, 8)?);
-        let Some(first) = slices_first(&head, length).filter(|at| *at >= head.len()) else { return Ok(vec![]) };
+        let count = u32::from_be_bytes(head[4..8].try_into().unwrap()) as usize;
+        if !head.starts_with(&[0xCA, 0xFE, 0xBA]) || !(1..=16).contains(&count) {
+            return Ok(vec![]);
+        }
+        let table = 8 + count * if head[3] == 0xBF { 32 } else { 20 };
+        head.extend(read(f, table.saturating_sub(head.len()))?);
+        let Some(first) = runs(&slices(&head, length)).map(|s| s.at).filter(|at| *at >= head.len()) else { return Ok(vec![]) };
         std::io::copy(&mut f.take((first - head.len()) as u64), &mut std::io::sink()).map_err(|e| e.to_string())?;
         head = read(f, 32)?;
     }
@@ -272,13 +282,6 @@ pub fn first_head(f: &mut dyn Read, length: usize) -> Result<Vec<u8>, String> {
         head.extend(read(f, (le32(&head, 20) as usize).min(MOST_COMMANDS))?);
     }
     Ok(head)
-}
-
-/// Where a fat Mach-O's first slice starts, from its first 40 bytes.
-fn slices_first(head: &[u8], length: usize) -> Option<usize> {
-    let mut one = head.to_vec();
-    one[4..8].copy_from_slice(&1u32.to_be_bytes());
-    slices(&one, length).first().map(|s| s.at)
 }
 
 #[cfg(test)]

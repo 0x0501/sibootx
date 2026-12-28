@@ -51,11 +51,26 @@ def macho(text):
     return bytes(d)
 
 
-def fat(slice_):
-    """A fat binary of one arm64 slice."""
-    d = bytearray(struct.pack(">7I", 0xCAFEBABE, 1, 0x0100000C, 0, 0x4000, len(slice_), 14))
-    d += b"\0" * (0x4000 - len(d))
-    return bytes(d) + slice_
+def fat(*slices, wide=False):
+    """A fat binary, one 0x4000 boundary a slice: arm64 (or armv7 for a
+    32-bit one), with the 64-bit header when `wide`."""
+    form, at, listed = ">IIQQII" if wide else ">5I", 0x4000, []
+    for d in slices:
+        cpu = 12 if d[:4] == b"\xce\xfa\xed\xfe" else 0x0100000C
+        listed.append((cpu, 0, at, len(d), 14) + ((0,) if wide else ()))
+        at += (len(d) + 0x3FFF) & ~0x3FFF
+    out = bytearray(struct.pack(">II", 0xCAFEBABF if wide else 0xCAFEBABE, len(slices)))
+    for x in listed:
+        out += struct.pack(form, *x)
+    for x, d in zip(listed, slices):
+        out += b"\0" * (x[2] - len(out))
+        out += d
+    return bytes(out)
+
+
+def armv7(filetype=6):
+    """The header of a 32-bit library, and some of its bytes."""
+    return struct.pack("<7I", 0xFEEDFACE, 12, 9, filetype, 0, 0, 0) + b"\x07" * 0x1000
 
 
 def identity():
