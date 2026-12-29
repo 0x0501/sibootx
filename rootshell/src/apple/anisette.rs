@@ -231,7 +231,7 @@ fn siblings(server: &str) -> Vec<String> {
 /// doesn't help. On 2026-12-27, with made-up accounts, Apple took 20 of 20 identities provisioned with it and 1 of 21
 /// without, whether or not the sign-in's own requests said it. So it's sent there alone, and an identity from before that
 /// Apple took is kept. It has to look like a Mac's: 0, what SideStore's configuration files say, is refused like none.
-const SERIAL: &str = "C02000000000";
+pub const SERIAL: &str = "C02000000000";
 /// Everybody's identities say that same number, so Apple may refuse it one day: after this many refused in a sign-in, the
 /// next ones are made without a number (SideInstaller 2.7.4). A number set by hand is always said.
 const SERIAL_TRIES: u32 = 2;
@@ -412,6 +412,8 @@ pub struct Anisette {
     /// this one was made here with it.
     serial_refusals: u32,
     said_serial: bool,
+    /// The serial number it was made with, "" for none; None when that wasn't kept.
+    made_with: Option<String>,
 }
 
 /// Why an identity couldn't be made: Apple wouldn't provision it, or
@@ -535,13 +537,14 @@ impl Anisette {
         let info = claim.info(advertised);
         let mut a = Anisette { server: server.into(), via: server.into(), info,
                                keychain_id: rand::random(), adi_pb: None, host: [0; 16], routing: String::new(), config: Default::default(), store: None,
-                               serial_refusals: 0, said_serial: false };
+                               serial_refusals: 0, said_serial: false, made_with: None };
         if let Ok(Value::Dictionary(d)) = plist::from_file::<_, Value>(a.state_path()) {
             if let (Some(id), Some(pb)) = (d.get("keychain_identifier").and_then(Value::as_data),
                                            d.get("adi_pb").and_then(Value::as_data)) {
                 if let Ok(id) = id.try_into() {
                     a.keychain_id = id;
                     a.adi_pb = Some(pb.to_vec());
+                    a.made_with = d.get("serial").and_then(Value::as_string).map(str::to_string);
                 }
             }
             if let Some(via) = d.get("via").and_then(Value::as_string).filter(|v| siblings(server).iter().any(|s| s == v)) {
@@ -560,7 +563,18 @@ impl Anisette {
             None => (rand::random(), None),
         };
         Anisette { server: server.into(), via: server.into(), info, keychain_id, adi_pb, host: [0; 16], routing: String::new(),
-                   config: Default::default(), store: Some(Store { hex, kept }), serial_refusals: 0, said_serial: false }
+                   config: Default::default(), store: Some(Store { hex, kept }), serial_refusals: 0, said_serial: false, made_with: None }
+    }
+
+    /// The same, made with `serial`.
+    pub fn made_with_serial(mut self, serial: &str) -> Anisette {
+        self.made_with = Some(serial.into());
+        self
+    }
+
+    /// The serial number the identity was made with, "" for none; None when that isn't known.
+    pub fn made_with(&self) -> Option<&str> {
+        self.made_with.as_deref()
     }
 
     /// The identifier as the server is told it.
@@ -620,6 +634,7 @@ impl Anisette {
         self.keychain_id = rand::random();
         self.adi_pb = None;
         self.said_serial = false;
+        self.made_with = None;
         if self.server == ON_DEVICE {
             (self.host, self.routing) = (rand::random(), String::new());
         }
@@ -674,6 +689,9 @@ impl Anisette {
         d.insert("keychain_identifier".into(), Value::Data(self.keychain_id.to_vec()));
         if let Some(pb) = &self.adi_pb {
             d.insert("adi_pb".into(), Value::Data(pb.clone()));
+        }
+        if let Some(serial) = &self.made_with {
+            d.insert("serial".into(), Value::String(serial.clone()));
         }
         if self.via != self.server {
             d.insert("via".into(), Value::String(self.via.clone()));
@@ -851,6 +869,7 @@ impl Anisette {
                 }
                 "ProvisioningSuccess" => {
                     self.adi_pb = Some(B64.decode(field("adi_pb")).map_err(|e| e.to_string())?);
+                    self.made_with = Some(serial.unwrap_or("").into());
                     ws.close().await;
                     self.save();
                     logf!("anisette: provisioned with {}", self.server);
@@ -1132,6 +1151,7 @@ mod tests {
         assert_eq!(*asked.lock().unwrap(), [own, own]);
         let mut kept = Anisette::new(&server, &info(OLD_MAC, "akd"), Claim::CurrentMac).unwrap();
         assert!(kept.adi_pb.is_some());
+        assert_eq!((a.made_with(), kept.made_with()), (Some(own), Some(own)));
         kept.refuse();
         a.forget();
         assert_eq!((kept.serial_refusals, a.serial_refusals), (0, 0));
@@ -1140,6 +1160,15 @@ mod tests {
         for no in [("200 OK", -20101), ("503 Service Unavailable", 0)] {
             assert_eq!(offer(&mut new(), Some(no), 3), ([own, "-", "-", own, "-", "-", "-", "-"].map(String::from).to_vec(), Ok(())), "{no:?}");
         }
+        // Made without, it says so; one from before that was kept doesn't say.
+        let (gs, _) = apple(Some(("200 OK", -20101)));
+        crate::rt::block_on(new().provision(&gs)).unwrap();
+        let read = || Anisette::new(&server, &info(OLD_MAC, "akd"), Claim::CurrentMac).unwrap();
+        assert_eq!(read().made_with(), Some(""));
+        let mut d: Dictionary = plist::from_file(read().state_path()).unwrap();
+        d.remove("serial");
+        state::write_private(&read().state_path(), &crate::pairing::record::plist_xml(&d)).unwrap();
+        assert!(read().adi_pb.is_some() && read().made_with().is_none());
         // One set by hand isn't dropped behind the user's back, and what Apple
         // said is what's reported.
         let mut own = new();

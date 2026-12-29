@@ -298,6 +298,10 @@ and what hasn't is [below](#whats-been-tested).
   the day Apple refuses it, the next ones are made without it, after two refused in a sign-in or at once when Apple
   won't make one with it (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1 and SideInstaller). What Apple says
   while an identity is made is now in the message.
+- **SideStore's own sign-in passes too**, for the day it needs one: after **Not now**, or signed out. The install saves in
+  SideStore the serial number of the identity it's given, or `C02000000000` when it's given none: without one Apple
+  refuses (-29004) nearly every identity it makes (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1). SideStore
+  0.7.0 throws such settings away at its first launch; SignInCourier puts them back ([more](#sidestore-and-altstore-open-signed-in)).
 - **Very large sources**: a source with thousands of apps (11,000 in SideInstaller's #280) froze the page. It now shows 60
   apps at first, with **Show more** and a search, and asks for the list only when it changed, no longer every second (ten
   megabytes each time with that source; now a few kilobytes).
@@ -398,6 +402,13 @@ store's Keychain and deletes it. A note nobody opens isn't used after 7 days.
   SideStore is set to the server it was made with. After **Not now**, or if it fails, the app is installed all the
   same and asks for the Apple ID. On an iPhone it worked for SideStore inside LiveContainer (28 December 2026);
   **SideStore alone and AltStore haven't been tried there yet.**
+- **When it asks for the Apple ID itself**, a sign-in there still passes: siboot X saves a serial number in SideStore's
+  settings (Settings › User Customizations), as it does the server and the kind of Mac. One you saved stays, unless
+  SideStore gets a sign-in made for it, which goes with its own number; a SideStore opened before that's given nothing
+  is left alone. SideStore 0.7.0 resets these settings in a clean-up at its first launch, so it carries SignInCourier
+  then too, with a note that holds no account, and the library puts them back; with an enterprise certificate as well,
+  and not with the setting off. A sign-out in SideStore that clears the header customizations still clears them.
+  **Not yet run on an iPhone.**
 - **AltStore, and older SideStore builds, take only the password.** The install asks **Open it signed in?** and checks
   the password with Apple before the store gets it; siboot X never saves it. With **Hand over the password without
   asking** on (off by default), one typed since siboot X opened goes without the question.
@@ -1163,7 +1174,8 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
   the password, against Apple, with made-up accounts. **Not yet run on an iPhone:** Side by Side, Customize, Location,
   crash logs, several Apple IDs and LiveContainer's copies.
   The Sources page with 11,000 made-up apps in Chromium; making identities without the serial number, on a made-up Apple
-  that refuses it (the real one takes it). Neither has run on an iPhone yet.
+  that refuses it (the real one takes it); what SideStore is set to and the library it carries, read back from a signed
+  IPA and a made-up container. None has run on an iPhone yet.
 - **siboot X 2.11.1** (26 December 2026): on Linux, every test, and the page in Chromium. With this iPhone's own
   anisette, a sign-in against Apple with a made-up address: Apple took the 37th identity and went on to the account, in
   two minutes. Then confirmed working on an iPhone by its owner ([more](#how-it-was-tested)).

@@ -115,13 +115,13 @@ async fn shows_the_same(gs: &GrandSlam) -> Result<bool, String> {
 }
 
 async fn save(kind: Kind, gs: &GrandSlam, account: &Account) {
-    let (server, identity) = {
+    let (server, identity, serial) = {
         let a = gs.anisette.lock().await;
-        (a.server().to_string(), a.identity())
+        (a.server().to_string(), a.identity(), a.made_with().unwrap_or(anisette::SERIAL).to_string())
     };
     let Some((identifier, adi_pb)) = identity else { return };
     let mut d = account.fields();
-    for (key, value) in [("server", Value::String(server)), ("client_info", Value::String(gs.info.client_info.clone())),
+    for (key, value) in [("server", Value::String(server)), ("serial", Value::String(serial)), ("client_info", Value::String(gs.info.client_info.clone())),
                          ("user_agent", Value::String(gs.info.user_agent.clone())),
                          ("identifier", Value::Data(identifier.to_vec())), ("adi_pb", Value::Data(adi_pb))] {
         d.insert(key.into(), value);
@@ -144,7 +144,9 @@ fn kept(kind: Kind, email: &str) -> Option<(Anisette, Account)> {
     let identifier: [u8; 16] = d.get("identifier")?.as_data()?.try_into().ok()?;
     let adi_pb = d.get("adi_pb")?.as_data().filter(|b| !b.is_empty())?.to_vec();
     let info = ClientInfo { client_info: text("client_info")?, user_agent: text("user_agent")?, ..Default::default() };
-    Some((Anisette::for_store(&text("server")?, info, kind.hex(), Some((identifier, adi_pb))), account))
+    // The first ones didn't say: all had this one.
+    let serial = d.get("serial").and_then(Value::as_string).unwrap_or(anisette::SERIAL);
+    Some((Anisette::for_store(&text("server")?, info, kind.hex(), Some((identifier, adi_pb))).made_with_serial(serial), account))
 }
 
 /// The sign-in kept for `email`, its token renewed when it's about to end;
@@ -291,6 +293,17 @@ mod tests {
             let (a, who) = kept(Kind::SideStore, "A@b.c").unwrap();
             assert_eq!((a.identity(), a.server()), (Some(([3; 16], vec![4; 9])), "https://new.ani.sidestore.io"));
             assert_eq!((who.xcode_token.as_str(), who.xcode_expiry_ms, who.c.clone()), ("token", 77, vec![2]));
+            assert_eq!(a.made_with(), Some("C02000000000"));
+            // With the number it was made with; one from before that was kept had the same one as all.
+            for (serial, said) in [(Some(""), ""), (None, "C02000000000")] {
+                let mut d: Dictionary = plist::from_file(Kind::SideStore.file()).unwrap();
+                match serial {
+                    Some(s) => d.insert("serial".into(), Value::String(s.into())),
+                    None => d.remove("serial"),
+                };
+                state::write_private(&Kind::SideStore.file(), &crate::pairing::record::plist_xml(&d)).unwrap();
+                assert_eq!(kept(Kind::SideStore, "a@b.c").unwrap().0.made_with(), Some(said));
+            }
             assert!(kept(Kind::SideStore, "other@b.c").is_none() && kept(Kind::Madeira, "a@b.c").is_none());
             // It goes with its Apple ID's other files.
             super::super::accounts::forget_all();

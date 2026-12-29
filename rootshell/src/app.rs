@@ -1348,15 +1348,15 @@ impl App {
     }
 
     /// What iLoader X, SideStore, AltStore and Madeira take over with a
-    /// sign-in; `opens_signed_in`: a store that carries SignInCourier.
+    /// sign-in; `opens_signed_in`: a store that does, with SignInCourier.
     /// `given`: what it opens signed in with, or, for Madeira, the sign-in
     /// it goes on with.
     async fn sign_in_handoff(&self, apple: &Apple, team: &portal::Team, cert: &portal::DevCert, opens_signed_in: bool,
                              given: courier::Given) -> Option<SignIn> {
         let from = given.sign_in.as_deref().unwrap_or(apple);
-        let (identity, server) = {
+        let (identity, server, serial) = {
             let a = from.0.anisette.lock().await;
-            (a.identity(), a.server().to_string())
+            (a.identity(), a.server().to_string(), a.made_with().unwrap_or("").to_string())
         };
         // An identity made on this iPhone only works with its own engine: what's left is for a store that takes the
         // password.
@@ -1384,7 +1384,7 @@ impl App {
             email: from.1.email.clone(), adsid: from.1.adsid.clone(), team: team.id.clone(),
             token: now.xcode_token, token_expires: now.xcode_expiry_ms / 1000, p12,
             p12_password: cert.machine_id.clone(), anisette_identifier: identifier, anisette_adi_pb: adi_pb,
-            anisette_servers: servers, password, team_name: team.name.clone(), team_type, developer,
+            anisette_servers: servers, anisette_serial: serial, password, team_name: team.name.clone(), team_type, developer,
         })
     }
 
@@ -1802,8 +1802,9 @@ impl App {
             (None, Some((apple, team))) => self.apple_signer(apple, team).await.map_err(|e| sign_failure(&e))?,
             (None, None) => unreachable!(),
         };
-        if let Signer::Apple { apple, courier, .. } = &mut signer {
-            *courier = Some(self.store_giver(apple.clone()));
+        match &mut signer {
+            Signer::Apple { apple, courier, .. } => *courier = Some(self.store_giver(apple.clone())),
+            Signer::Enterprise(ent) => ent.stores_keep_settings = state::settings()["store_sign_in"] == true,
         }
         lock(&self.store_note).clear();
         let known = custom.as_ref().and_then(|c| c.recognized).or((build != Build::Custom).then_some(build));
@@ -1868,7 +1869,8 @@ impl App {
             };
             let signed = handoff::Signed { main_executable: &prepared.executable,
                                            sidestore_executable: prepared.sidestore_executable.as_deref(),
-                                           info: &prepared.info, opens_signed_in: prepared.opens_signed_in,
+                                           info: &prepared.info, carries_library: prepared.carries_library,
+                                           opens_signed_in: prepared.opens_signed_in,
                                            takes_token: prepared.takes_token, ios: &ios };
             match handoff::hand_over(&session, b, &prepared.bundle_id, record, &signed, sign_in.as_ref()).await {
                 Ok(handed) => notes.extend(handed.notes),

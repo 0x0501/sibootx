@@ -166,6 +166,15 @@ test('the store finds the library it loads', opt, async () => {
     assert.deepStrictEqual(Object.keys(out).filter(n => n.endsWith(courier.LIBRARY)), [library]);
     const seal = plist.loads(out[dir + '/_CodeSignature/CodeResources']).files2['Frameworks/' + courier.LIBRARY];
     assert.ok(Buffer.from(seal.hash2).equals(nodeCrypto.createHash('sha256').update(out[library]).digest()));
+    // Not given a sign-in, it carries the library only when its first launch resets the settings it's given.
+    const resets = Buffer.from(exe);
+    courier.RESET_MARKER.copy(resets, 0x1900);
+    const newer = [...files.slice(0, -1), [dir + '/SideStore', resets, 0o755]];
+    for (const [on, content, carries] of [[true, files, false], [true, newer, true], [false, newer, false]]) {
+      const asks = await sign(content, { build, gives: new courier.Choice(on, async () => null, async () => '') });
+      assert.deepStrictEqual([asks.prepared.carriesLibrary, asks.prepared.opensSignedIn], [carries, false]);
+      assert.deepStrictEqual(Object.keys(asks.out).filter(n => n.endsWith(courier.LIBRARY)), carries ? [library] : []);
+    }
   }
 });
 

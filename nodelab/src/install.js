@@ -212,7 +212,8 @@ async function shared(ctx) {
 class Prepared {
   constructor(kw) {
     this.increasedMemory = true; this.memoryRefused = ''; this.special = null; this.requests = []; this.watchApps = []; this.extIds = []; this.extensions = 0; this.shownVersion = '';
-    this.opensSignedIn = this.takesToken = false;     // it carries SignInCourier, and takes the token
+    // It carries SignInCourier, opens signed in with it, and takes the token.
+    this.carriesLibrary = this.opensSignedIn = this.takesToken = false;
     Object.assign(this, kw);
     this.requests = [...this.requests].sort();
   }
@@ -472,25 +473,8 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '', kept
     }
   }
 
-  const loads = {};
-  let takesToken = false;
-  if (ctx.courier && ctx.courier.on && courier.BUILDS.includes(build) && [SIDESTORE, SIDESTORE_LC, ALTSTORE].includes(special)) {
-    const store = special !== SIDESTORE_LC ? main
-      : bundles.find(b => b.kind === bundle.FRAMEWORK && b.id === 'com.SideStore.SideStore');
-    if (store) {
-      const [room, hasToken] = await ipa.canLoad(`${store.dir}/${store.executable}`, courier.LOAD_PATH, courier.TOKEN_MARKER);
-      let add = false;
-      if (room) [add, takesToken] = await ctx.courier.takes(build, hasToken);
-      if (add) {
-        loads[store.dir] = courier.LOAD_PATH;
-        addFiles.push([courier.libraryPath(store.dir), courier.library()]);
-        log('install: the store gets SignInCourier, to open signed in');
-      } else {
-        log(`install: the store asks for the Apple ID itself (${!room ? 'no room for the library'
-          : takesToken ? 'it has no sign-in to go on with' : "it takes the password only, and isn't given it"})`);
-      }
-    }
-  }
+  const { loads, library, opensSignedIn, takesToken } = await storeLibrary(ipa, bundles, main, build, special, ctx.courier);
+  addFiles.push(...library);
 
   const commonName = der.nameValue(der.certInfo(cert.der).subject, '2.5.4.3') || '';
   const plan = new bundle.Plan(new codesign.Identity(cert.der, module.exports.chain(cert.der), cert.key, team, commonName), planned, infoEdits, addFiles, loads);
@@ -506,7 +490,30 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '', kept
     build, expires, certSerial: cert.serial, increasedMemory, memoryRefused, special, info: { ...main.info }, executable: `${main.dir}/${main.executable}`,
     sidestoreExecutable: framework ? `${framework.dir}/${framework.executable}` : null, requests: [...packing.requests],
     watchApps: [...ipa.watchApps], extIds: own.filter(b => b.dir !== main.dir).map(b => ids[b.dir]), extensions: apps.length - 1,
-    opensSignedIn: Object.keys(loads).length > 0, takesToken });
+    carriesLibrary: library.length > 0, opensSignedIn, takesToken });
+}
+
+/** SignInCourier for the store being signed (courier.js), when `choice` has it open signed in or its first launch
+ *  resets the settings it's given: { loads, library: files to add, opensSignedIn, takesToken }. */
+async function storeLibrary(ipa, bundles, main, build, special, choice) {
+  const out = { loads: {}, library: [], opensSignedIn: false, takesToken: false };
+  if (!choice || !choice.on || !courier.BUILDS.includes(build) || ![SIDESTORE, SIDESTORE_LC, ALTSTORE].includes(special)) return out;
+  const store = special !== SIDESTORE_LC ? main
+    : bundles.find(b => b.kind === bundle.FRAMEWORK && b.id === 'com.SideStore.SideStore');
+  if (!store) return out;
+  const [room, hasToken, resets] = await ipa.canLoad(`${store.dir}/${store.executable}`, courier.LOAD_PATH,
+    courier.TOKEN_MARKER, courier.RESET_MARKER);
+  if (room) [out.opensSignedIn, out.takesToken] = await choice.takes(build, hasToken);
+  if (out.opensSignedIn) log('install: the store gets SignInCourier, to open signed in');
+  else {
+    log(`install: the store asks for the Apple ID itself (${!room ? 'no room for the library'
+      : out.takesToken ? 'it has no sign-in to go on with' : "it takes the password only, and isn't given it"})`);
+    if (!room || !resets || build === catalog.ALTSTORE) return out;
+    log('install: the store gets SignInCourier, to keep its anisette settings through its first launch');
+  }
+  out.loads[store.dir] = courier.LOAD_PATH;
+  out.library.push([courier.libraryPath(store.dir), courier.library()]);
+  return out;
 }
 
 /** Where a task's signed IPA is written (one task at a time), removed once it's installed. */
@@ -753,5 +760,5 @@ async function installQuick(session, plans, fetched, status) {
 module.exports = { INCREASED_MEMORY, INCREASED_MEMORY_ENTITLEMENT, OFF, REQUIRED, PREFERRED, SIDESTORE, SIDESTORE_LC, LIVECONTAINER,
   ALTSTORE, STIKSTORE, STORES, KEEP_IT, LIVECONTAINER_COPIES, InstallError, Options, applyInfo, runsOn, checkIos, customized, THREE_APPS, customIdentifier, specialOf, Shared, Context,
   date, leftOut, certificate, shared, Prepared, newIdentifier, identifiers, landed, Unconfirmed, appIdName, fewer, INTERMEDIATES, ROOTS, chain, sealPairing,
-  appIdCost, sign, signedPath, install, FIELDS, Installed, installed, remember, save, now, APP_GROUPS, QUICK_AT_ONCE,
+  appIdCost, sign, storeLibrary, signedPath, install, FIELDS, Installed, installed, remember, save, now, APP_GROUPS, QUICK_AT_ONCE,
   ANOTHER_CERTIFICATE, APP_ID_EXPIRED, NO_NEW_PROFILE, REPLACED, replaced, notePlaces, Quick, wantedBy, quickPlans, fetchQuick, installQuick };

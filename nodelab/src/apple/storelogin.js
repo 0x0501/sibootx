@@ -40,11 +40,11 @@ const FILES = [SIDESTORE, MADEIRA].map(fileOf);
 
 /** An identity for one app, with one server: the app asks no other. */
 class Identity extends anisette.Anisette {
-  constructor(kind, server, info, keychainId = null, adiPb = null) {
+  constructor(kind, server, info, keychainId = null, adiPb = null, madeWith = null) {
     super(anisette.ON_DEVICE);          // reads no file
     this.kind = kind; this.server = this.via = server; this.info = info;
     this.kept = adiPb !== null;         // its token is made: another identity in its place wouldn't do
-    this.keychainId = keychainId || nodeCrypto.randomBytes(16); this.adiPb = adiPb;
+    this.keychainId = keychainId || nodeCrypto.randomBytes(16); this.adiPb = adiPb; this.madeWith = madeWith;
   }
   wire() { return this.kind === SIDESTORE ? this.keychainId.toString('hex') : super.wire(); }
   deviceId() { return this.kind === SIDESTORE ? super.deviceId().toUpperCase() : super.deviceId(); }
@@ -100,6 +100,7 @@ function save(kind, gs, account) {
   const a = gs.anisette;
   const d = { server: a.server, client_info: gs.info.client_info, user_agent: gs.info.user_agent, identifier: a.keychainId,
     adi_pb: a.adiPb, email: account.email, adsid: account.adsid, GsIdmsToken: account.idmsToken, sk: account.sessionKey,
+    serial: a.madeWith === null ? anisette.SERIAL : a.madeWith,
     c: account.c, firstName: account.firstName, lastName: account.lastName, xcodeToken: account.xcodeToken,
     xcodeExpiry: Math.trunc(Number(account.xcodeExpiryMs)) };
   try { state.writePrivate(state.path(fileOf(kind)), plist.dumpsXml(d)); } catch (e) { log("store sign-in: it couldn't be kept: " + e.message); }
@@ -126,7 +127,9 @@ async function resume(email, kind) {
     Number(d.xcodeExpiry) || 0);
   try {
     const gs = await gsa.GrandSlam.open(d.server, info, anisette.CURRENT_MAC,
-      new Identity(kind, d.server, info, Buffer.from(d.identifier), Buffer.from(d.adi_pb)));
+      new Identity(kind, d.server, info, Buffer.from(d.identifier), Buffer.from(d.adi_pb),
+        // The first ones didn't say: all had this one.
+        typeof d.serial === 'string' ? d.serial : anisette.SERIAL));
     if (!account.xcodeToken || account.xcodeExpiryMs < Date.now() + LEFT) {
       await gsa.appToken(gs, account);
       save(kind, gs, account);

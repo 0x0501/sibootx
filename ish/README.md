@@ -111,6 +111,10 @@ only used to stay awake: nothing is kept or sent. iOS can still stop iSH now and
   the day Apple refuses it, the next ones are made without it, after two refused in a sign-in or at once when Apple
   won't make one with it (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1 and SideInstaller). What Apple says
   while an identity is made is now in the message.
+- **SideStore's own sign-in passes too**, for the day it needs one: after **Not now**, or signed out. The install saves in
+  SideStore the serial number of the identity it's given, or `C02000000000` when it's given none: without one Apple
+  refuses (-29004) nearly every identity it makes (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1). SideStore
+  0.7.0 throws such settings away at its first launch; SignInCourier puts them back ([more](../ashell/README.md#sidestore-and-altstore-open-signed-in)).
 - **Very large sources**: a source with thousands of apps (11,000 in SideInstaller's #280) froze the page. It now shows 60
   apps at first, with **Show more** and a search, and asks for the list only when it changed, no longer every second (ten
   megabytes each time with that source; now a few kilobytes).
@@ -1047,7 +1051,8 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
   ARM64 as on an iPhone, the tests of the new calculations; the new pages in Chromium, served by the i586 binary, with
   stand-ins for the map's servers.
   The Sources page with 11,000 made-up apps in Chromium; making identities without the serial number, on a made-up Apple
-  that refuses it (the real one takes it). Neither has run on an iPhone yet.
+  that refuses it (the real one takes it); what SideStore is set to and the library it carries, on made-up ones. None has
+  run on an iPhone yet.
 - **siboot X 1.10.1 for iSH** (26 December 2026): on Linux, then confirmed working on an iPhone by its owner, as said
   [above](#whats-new-in-1101).
 - **siboot X 1.10.0 for iSH** (25 December 2026): confirmed working on an iPhone, Direct Connection included. On

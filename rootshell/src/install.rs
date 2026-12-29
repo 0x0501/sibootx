@@ -384,9 +384,58 @@ pub struct Prepared {
     /// how many extensions it has.
     pub ext_ids: Vec<String>,
     pub extensions: usize,
-    /// It carries SignInCourier, and takes the token rather than the password.
+    /// It carries SignInCourier, opens signed in with it, and takes the token
+    /// rather than the password.
+    pub carries_library: bool,
     pub opens_signed_in: bool,
     pub takes_token: bool,
+}
+
+/// The store in the app being signed, and what its code says of SignInCourier
+/// (courier.rs).
+struct StoreCode {
+    build: Build,
+    dir: String,
+    /// It has room to load the library, it signs in with a token, and its
+    /// first launch resets the anisette settings it's given.
+    room: bool,
+    has_token: bool,
+    resets: bool,
+}
+
+impl StoreCode {
+    fn of(ipa: &Ipa, bundles: &[bundle::Bundle], main: &bundle::Bundle, build: Option<Build>, special: Option<Special>)
+        -> Option<StoreCode> {
+        let build = build.filter(|b| !courier::services(*b).is_empty())?;
+        let b = match special? {
+            Special::SideStoreLc => bundles.iter().find(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore")?,
+            Special::SideStore | Special::AltStore => main,
+            _ => return None,
+        };
+        let code = ipa.files.get(&format!("{}/{}", b.dir, b.executable)).map(|e| e.data.as_slice()).unwrap_or(&[]);
+        let has = |marker: &[u8]| code.windows(marker.len()).any(|w| w == marker);
+        Some(StoreCode { build, dir: b.dir.clone(), has_token: has(courier::TOKEN_MARKER),
+                         resets: build != Build::AltStore && has(courier::RESET_MARKER),
+                         room: crate::sign::codesign::weak_load(code, courier::LOAD_PATH).is_ok() })
+    }
+
+    /// Adds it for the store to open signed in, or to keep its settings
+    /// where its first launch resets them.
+    fn add_library(&self, opens: bool, takes_token: bool, loads: &mut HashMap<String, String>, files: &mut Vec<(String, Vec<u8>)>) {
+        if opens {
+            logf!("install: the store gets SignInCourier, to open signed in");
+        } else {
+            logf!("install: the store asks for the Apple ID itself ({})",
+                  if !self.room { "no room for the library" } else if takes_token { "it has no sign-in to go on with" }
+                  else { "it takes the password only, and isn't given it" });
+            if !self.room || !self.resets {
+                return;
+            }
+            logf!("install: the store gets SignInCourier, to keep its anisette settings through its first launch");
+        }
+        loads.insert(self.dir.clone(), courier::LOAD_PATH.to_string());
+        files.push((courier::library_path(&self.dir), courier::BINARY.to_vec()));
+    }
 }
 
 /// Whether the install goes on, by the profile Apple issued (`granted`:
@@ -738,28 +787,13 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
         }
     }
 
-    let (mut loads, mut takes_token) = (HashMap::new(), false);
-    if let (Some(choice), Some(store), Some(s @ (Special::SideStore | Special::SideStoreLc | Special::AltStore))) =
-        (ctx.courier, build.filter(|b| !courier::services(*b).is_empty()), special) {
-        let target = match s {
-            Special::SideStoreLc => bundles.iter().find(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore"),
-            _ => Some(&main),
-        };
-        if let Some(b) = target {
-            let code = ipa.files.get(&format!("{}/{}", b.dir, b.executable)).map(|e| e.data.as_slice()).unwrap_or(&[]);
-            let has_token = code.windows(courier::TOKEN_MARKER.len()).any(|w| w == courier::TOKEN_MARKER);
-            let room = crate::sign::codesign::weak_load(code, courier::LOAD_PATH).is_ok();
-            let (add, token) = if room { choice.takes(store, has_token).await } else { (false, false) };
-            takes_token = token;
-            if add {
-                loads.insert(b.dir.clone(), courier::LOAD_PATH.to_string());
-                add_files.push((courier::library_path(&b.dir), courier::BINARY.to_vec()));
-                logf!("install: the store gets SignInCourier, to open signed in");
-            } else {
-                logf!("install: the store asks for the Apple ID itself ({})",
-                      if !room { "no room for the library" } else if token { "it has no sign-in to go on with" }
-                      else { "it takes the password only, and isn't given it" });
+    let (mut loads, mut opens_signed_in, mut takes_token) = (HashMap::new(), false, false);
+    if let Some(choice) = ctx.courier.filter(|c| c.on()) {
+        if let Some(store) = StoreCode::of(&ipa, &bundles, &main, build, special) {
+            if store.room {
+                (opens_signed_in, takes_token) = choice.takes(store.build, store.has_token).await;
             }
+            store.add_library(opens_signed_in, takes_token, &mut loads, &mut add_files);
         }
     }
 
@@ -776,7 +810,7 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
         identity: Identity { leaf: leaf.clone(), chain: chain(&leaf)?, key: cert.key.clone(), team: team.into(), common_name },
         bundles: planned, info_edits, add_files, loads,
     };
-    let opens_signed_in = !plan.loads.is_empty();
+    let carries_library = !plan.loads.is_empty();
     (ctx.status)("Signing".into());
     let (started, used) = (std::time::Instant::now(), crate::rt::Used::now());
     let out = signed_path();
@@ -799,7 +833,7 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
         executable, sidestore_executable, requests, increased_memory, memory_refused,
         store: matches!(special, Some(Special::SideStore | Special::SideStoreLc | Special::AltStore | Special::StikStore)),
         watch_apps: ipa.watch_apps.clone(),
-        ext_ids, extensions, opens_signed_in, takes_token,
+        ext_ids, extensions, carries_library, opens_signed_in, takes_token,
     })
 }
 
@@ -906,9 +940,14 @@ pub fn sign_enterprise(ent: &crate::enterprise::Enterprise, ipa_path: &Path, bui
         logf!("enterprise: the certificate's issuer is no Apple CA siboot X knows; signing without a chain");
         Vec::new()
     });
+    // With no Apple ID there's no sign-in to give a store, but it keeps its settings.
+    let (mut loads, mut add_files) = (HashMap::new(), Vec::new());
+    if let Some(store) = StoreCode::of(&ipa, &bundles, &main, build, special).filter(|_| ent.stores_keep_settings) {
+        store.add_library(false, store.has_token, &mut loads, &mut add_files);
+    }
     let plan = Plan {
         identity: Identity { leaf: ent.cert_der.clone(), chain, key: ent.key.clone(), team: team.into(), common_name: ent.name.clone() },
-        bundles: planned, info_edits: HashMap::new(), add_files: Vec::new(), loads: HashMap::new(),
+        bundles: planned, info_edits: HashMap::new(), add_files, loads,
     };
     status("Signing".into());
     let (started, used) = (std::time::Instant::now(), crate::rt::Used::now());
@@ -934,7 +973,7 @@ pub fn sign_enterprise(ent: &crate::enterprise::Enterprise, ipa_path: &Path, bui
         watch_apps: ipa.watch_apps.clone(),
         ext_ids: Vec::new(),
         extensions: bundles.iter().filter(|b| b.kind != Kind::Framework).count().saturating_sub(1),
-        opens_signed_in: false, takes_token: false,
+        carries_library: !plan.loads.is_empty(), opens_signed_in: false, takes_token: false,
     })
 }
 

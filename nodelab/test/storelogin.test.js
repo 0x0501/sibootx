@@ -14,6 +14,7 @@ const courier = require('../src/courier');
 const gsa = require('../src/apple/gsa');
 const handoff = require('../src/handoff');
 const http = require('../src/http');
+const plist = require('../src/plist');
 const services = require('../src/device/services');
 const sources = require('../src/sources');
 const state = require('../src/state');
@@ -206,10 +207,10 @@ test('AltStore gets the password only when told', async () => {
 
 test('SideStore asks the server of its identity', () => {
   const prefs = { menuAnisetteURL: MAC, customAnisetteClientInfo: '<iMac> <Mac OS X;12.0;1> <x>' };
-  handoff.sidestoreAnisette(prefs, NEW);
+  handoff.sidestoreAnisette(prefs, NEW, '');
   assert.deepStrictEqual(prefs, { menuAnisetteURL: NEW, customAnisetteClientInfo: handoff.SIDESTORE_CLIENT_INFO,
     customAnisetteUserAgent: handoff.SIDESTORE_USER_AGENT, useOnDeviceAnisette: false, disableAnisetteRotation: true });
-  assert.deepStrictEqual(handoff.sidestoreAnisette(prefs, NEW), []);
+  assert.deepStrictEqual(handoff.sidestoreAnisette(prefs, NEW, ''), []);
 });
 
 test("an Account.sideconf no password opens is deleted, the user's own export stays", async () => {
@@ -261,6 +262,32 @@ test('a serial number is said until Apple refuses two identities made with it', 
   await kept.headers(server, gs);
   kept.forget();
   assert.strictEqual(kept.serialRefusals, 0);
+});
+
+test('an identity says what it was made with', async () => {
+  const n = numbers();
+  const read = () => anisette.Anisette.forClaim(NEW, ADV, anisette.CURRENT_MAC);
+  for (const [no, madeWith] of [[null, OWN], [-20101, '']]) {
+    n.no = no;
+    const gs = await n.gs();
+    await gs.anisette.headers(server, gs);
+    assert.deepStrictEqual([gs.anisette.madeWith, read().madeWith], [madeWith, madeWith]);
+  }
+  await login();
+  const kept = async () => (await storelogin.resume('a@b.c', SIDESTORE))[0].anisette.madeWith;
+  assert.strictEqual(await kept(), OWN);
+  // From before it was kept: a store's had the one number, siboot X's own doesn't say.
+  const store = state.path(storelogin.fileOf(SIDESTORE)), own = read().statePath();
+  const change = (path, serial) => {
+    const d = plist.loads(fs.readFileSync(path));
+    if (serial === undefined) delete d.serial; else d.serial = serial;
+    state.writePrivate(path, plist.dumps(d));
+  };
+  change(store, '');
+  assert.strictEqual(await kept(), '');
+  change(store); change(own);
+  assert.deepStrictEqual([await kept(), read().madeWith], [OWN, null]);
+  read().forget();
 });
 
 test("an identity Apple won't set up with a serial number is made without", async () => {

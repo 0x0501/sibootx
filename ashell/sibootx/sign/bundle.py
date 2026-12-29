@@ -553,9 +553,9 @@ class Ipa:
                   "^version\\.plist$": {"weight": 20.0}}
         return codesign.plist_xml({"files": files, "files2": files2, "rules": rules, "rules2": rules2})
 
-    def can_load(self, path, library, needle):
-        """Whether the thin Mach-O at `path` has room to load `library`, and
-        whether `needle` is in it."""
+    def can_load(self, path, library, *needles):
+        """Whether the thin Mach-O at `path` has room to load `library`, then
+        whether each of `needles` is in it."""
         entry = self.files[path]
         stream = archive(self.path).open(entry.raw) if entry.raw is not None else io.BytesIO(entry.data)
         with stream as f:
@@ -567,14 +567,14 @@ class Ipa:
                 room = True
             except codesign.SignError:
                 room = False
-            tail, found = head, needle in head
-            while not found:
+            tail, found, longest = head, {n for n in needles if n in head}, max(map(len, needles))
+            while len(found) < len(set(needles)):
                 piece = f.read(1 << 20)
                 if not piece:
                     break
-                tail = tail[-len(needle):] + piece
-                found = needle in tail
-        return room, found
+                tail = tail[-longest:] + piece
+                found.update(n for n in needles if n in tail)
+        return (room, *(n in found for n in needles))
 
     def _sign_entry(self, packing, path, target, identity, sealed):
         """Signs the Mach-O at `path`: a thin one straight from the archive

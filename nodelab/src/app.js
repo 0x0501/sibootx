@@ -1443,12 +1443,13 @@ class App {
     return team;
   }
 
-  /** What iLoader X, SideStore, AltStore and Madeira take over with a sign-in; `opensSignedIn`: a store that carries
+  /** What iLoader X, SideStore, AltStore and Madeira take over with a sign-in; `opensSignedIn`: a store that does, with
    *  SignInCourier. `given`: what it opens signed in with (`courier.Choice`), or, for Madeira, the sign-in it goes on
    *  with. */
   async signInHandoff(apple, team, cert, opensSignedIn = false, given = null) {
     const [gs, account] = (given instanceof courier.Choice ? given.signIn : given) || apple;
-    let [identifier, adiPb, server] = await gs.lock.run(async () => [gs.anisette.keychainId, gs.anisette.adiPb, gs.anisette.server]);
+    let [identifier, adiPb, server, serial] = await gs.lock.run(async () => [gs.anisette.keychainId, gs.anisette.adiPb, gs.anisette.server,
+      gs.anisette.madeWith || '']);
     if (server === anisette.ON_DEVICE) {
       // Its identity only works with this iPhone's own engine: what's left is for a store that takes the password.
       log('handoff: the token stays in siboot X, its anisette is made on this iPhone');
@@ -1464,6 +1465,7 @@ class App {
     }
     const s = new handoff.SignIn(account.email, account.adsid, team.id, account.xcodeToken, Math.floor(account.xcodeExpiryMs / 1000),
       data, cert.machineId, identifier, adiPb || Buffer.alloc(0), servers);
+    s.anisetteSerial = serial;
     if (opensSignedIn) {
       const p = this.portal(apple);
       s.password = (given && given.password) || '';
@@ -1998,7 +2000,9 @@ class App {
     const kept = this.customizer.kept(build);
     const signed = async o => {
       try {
-        return ent ? await enterprise.sign(ent, ipa, known, o, t => this.status(t), (t, p) => this.progress(t, p), this.ios(), kept)
+        return ent ? await enterprise.sign(ent, ipa, known, o, t => this.status(t), (t, p) => this.progress(t, p), this.ios(), kept,
+          // With no Apple ID there's no sign-in to give a store, but it keeps its settings.
+          new courier.Choice(state.settings().store_sign_in, () => null, () => ''))
           : await install.sign(ctx, sh, ipa, known, record, o, this.ios(), kept);
       } catch (e) { throw signingError(e) ? signFailure(e) : e; }
     };
@@ -2036,7 +2040,7 @@ class App {
         signIn = certificateOnly(team.id, sh.cert);
       }
       const what = new handoff.Signed(prepared.info, prepared.source, prepared.sidestoreExecutable || prepared.executable,
-        prepared.opensSignedIn, prepared.takesToken, this.ios());
+        prepared.opensSignedIn, prepared.takesToken, this.ios(), prepared.carriesLibrary);
       try {
         notes.push(...(await handoff.handOver(session, prepared.build, prepared.bundleId, record, what, signIn)).notes);
       } catch (e) {

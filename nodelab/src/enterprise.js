@@ -181,7 +181,7 @@ function remove(id) {
 function forget() { state.removeTree(state.path(DIR)); }
 
 /** install.sign for the enterprise certificate: every bundle with the one profile and its entitlements. */
-async function sign(ent, ipaPath, build, opts, status, progress, ios = '', kept = null) {
+async function sign(ent, ipaPath, build, opts, status, progress, ios = '', kept = null, choice = null) {
   const customize = require('./customize');
   const catalog = require('./catalog');
   const icons = require('./icons');
@@ -243,7 +243,8 @@ async function sign(ent, ipaPath, build, opts, status, progress, ios = '', kept 
     log("enterprise: the certificate's issuer is no Apple CA siboot X knows; signing without a chain");
     chain = [];
   }
-  const plan = new bundle.Plan(new codesign.Identity(ent.certDer, chain, ent.key, ent.team, ent.name), planned, {}, []);
+  const { loads, library } = await install.storeLibrary(ipa, bundles, main, build, special, choice);
+  const plan = new bundle.Plan(new codesign.Identity(ent.certDer, chain, ent.key, ent.team, ent.name), planned, {}, library, loads);
   status('Signing');
   const started = Date.now();
   const out = install.signedPath();
@@ -255,7 +256,8 @@ async function sign(ent, ipaPath, build, opts, status, progress, ios = '', kept 
   return new install.Prepared({ ipa: out, source: ipaPath, bundleId: mainNew, originalId: original.id, name: main.name, version: original.version, shownVersion: main.version,
     build, expires: ent.until(), certSerial: ent.serial, increasedMemory: ent.entitlements[install.INCREASED_MEMORY_ENTITLEMENT] === true,
     special, info: { ...main.info }, executable: `${main.dir}/${main.executable}`,
-    sidestoreExecutable: framework ? `${framework.dir}/${framework.executable}` : null, requests: [...packing.requests], watchApps: [...ipa.watchApps] });
+    sidestoreExecutable: framework ? `${framework.dir}/${framework.executable}` : null, requests: [...packing.requests], watchApps: [...ipa.watchApps],
+    carriesLibrary: library.length > 0 });
 }
 
 module.exports = { DIR, EnterpriseError, Enterprise, selected, use, load, kept, save, remove, forget, sign };

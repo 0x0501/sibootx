@@ -1535,13 +1535,13 @@ class App:
 
     def sign_in_handoff(self, apple, team, cert, opens_signed_in=False, given=None):
         """What iLoader X, SideStore, AltStore and Madeira take over with a
-        sign-in; `opens_signed_in`: a store that carries SignInCourier.
+        sign-in; `opens_signed_in`: a store that does, with SignInCourier.
         `given`: what it opens signed in with (`courier.Choice`), or, for
         Madeira, the sign-in it goes on with."""
         gs, account = getattr(given, "sign_in", given) or apple
         with gs.anisette_lock:
             a = gs.anisette
-            identifier, adi_pb, server = a.keychain_id, a.adi_pb, a.server
+            identifier, adi_pb, server, serial = a.keychain_id, a.adi_pb, a.server, a.made_with or ""
             if server == anisette.ON_DEVICE:
                 # Its identity only works with this iPhone's own engine: what's left is for a store that takes the
                 # password.
@@ -1558,6 +1558,7 @@ class App:
             return None
         s = handoff.SignIn(account.email, account.adsid, team.id, account.xcode_token,
                            account.xcode_expiry_ms // 1000, data, cert.machine_id, identifier, adi_pb, servers)
+        s.anisette_serial = serial
         if opens_signed_in:
             p = self.portal(apple)
             s.password = getattr(given, "password", "")
@@ -2116,7 +2117,9 @@ class App:
 
         def signed(opts):
             try:
-                return enterprise.sign(ent, ipa, known, opts, self.status, self.progress, self.ios(), kept) if ent else \
+                # With no Apple ID there's no sign-in to give a store, but it keeps its settings.
+                asks = courier.Choice(state.settings()["store_sign_in"], lambda: None, lambda name: "")
+                return enterprise.sign(ent, ipa, known, opts, self.status, self.progress, self.ios(), kept, asks) if ent else \
                     install.sign(ctx, sh, ipa, known, record, opts, self.ios(), kept)
             except (install.InstallError, portal_mod.PortalError, bundle.BundleError, p12.P12Error) as e:
                 raise sign_failure(e)
@@ -2151,7 +2154,7 @@ class App:
                 sign_in = certificate_only(team.id, sh.cert)
             signed = handoff.Signed(prepared.info, prepared.source,
                                     prepared.sidestore_executable or prepared.executable,
-                                    prepared.opens_signed_in, prepared.takes_token, self.ios())
+                                    prepared.opens_signed_in, prepared.takes_token, self.ios(), prepared.carries_library)
             try:
                 notes += handoff.hand_over(session, prepared.build, prepared.bundle_id, record, signed,
                                            sign_in).notes

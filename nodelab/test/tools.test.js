@@ -250,6 +250,7 @@ test('the library is loaded weakly and sealed', async t => {
   const ipa = await bundle.Ipa.open(src);
   assert.deepStrictEqual(await ipa.canLoad('Payload/S.app/S', courier.LOAD_PATH, courier.TOKEN_MARKER), [true, true]);
   assert.deepStrictEqual(await ipa.canLoad('Payload/S.app/S', '@executable_path/' + 'x'.repeat(900), Buffer.from('nowhere')), [true, false]);
+  assert.deepStrictEqual(await ipa.canLoad('Payload/S.app/S', courier.LOAD_PATH, Buffer.from('nowhere'), courier.TOKEN_MARKER), [true, false, true]);
   const plan = new bundle.Plan(new codesign.Identity(leaf, [], key, 'TEAM123456', 'siboot X'),
     { 'Payload/S.app': new bundle.Signing('com.x', Buffer.from('profile'), {}) }, {},
     [['Payload/S.app/Frameworks/' + courier.LIBRARY, courier.library()]], { 'Payload/S.app': courier.LOAD_PATH });

@@ -425,6 +425,8 @@ class Courier(Patched):
         ipa = bundle.Ipa(src)
         self.assertEqual(ipa.can_load("Payload/S.app/S", courier.LOAD_PATH, courier.TOKEN_MARKER), (True, True))
         self.assertEqual(ipa.can_load("Payload/S.app/S", "@executable_path/" + "x" * 900, b"nowhere"), (True, False))
+        self.assertEqual(ipa.can_load("Payload/S.app/S", courier.LOAD_PATH, b"nowhere", courier.TOKEN_MARKER),
+                         (True, False, True))
         plan = bundle.Plan(who, {"Payload/S.app": bundle.Signing("com.x", b"profile", {})}, {},
                            [("Payload/S.app/Frameworks/" + courier.LIBRARY, courier.library())],
                            {"Payload/S.app": courier.LOAD_PATH})

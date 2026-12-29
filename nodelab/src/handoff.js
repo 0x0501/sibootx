@@ -16,6 +16,13 @@ const { ZipReader } = require('./sign/zip');
 const SIDESTORE_SERVER = 'https://new.ani.sidestore.io';
 const SIDESTORE_CLIENT_INFO = '<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>';
 const SIDESTORE_USER_AGENT = 'AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)';
+// The serial number an anisette identity has to be made with (apple/anisette.js's SERIAL).
+const SIDESTORE_SERIAL = 'C02000000000';
+// -22410 comes after a change of client info, and -29004 with an identity Apple has refused, until it's made again;
+// unticking would put back the defaults, which Apple refuses.
+const IF_SIGN_IN_FAILS = "if SideStore's own sign-in still fails (-22410, -29004, -45061), open its Settings › User " +
+  `Customizations: save ${SIDESTORE_SERIAL} as the serial number under Client Configuration if there's none, use Reset ` +
+  'adi.pb with “Keep header customizations” ticked, then sign in again';
 const KEPT_HOSTS = ['new.ani.sidestore.io', 'mac-ani.jkcoxson.com', 'ani.iloader.app', 'ani3.stikstore.app', 'ani2.iloader.app',
   'ani.jkcoxson.com', 'anisette.lillq.me'];
 const PROMPTING_IMPORTER = Buffer.from('acctFileChecksum');
@@ -44,17 +51,19 @@ class SignIn {
     // its type as AltSign numbers them (1 free, 2 individual, 3 organization); and Apple's id for the account and its
     // first and last name.
     Object.assign(this, { password: '', teamName: '', teamType: 0, developer: ['', '', ''] });
+    this.anisetteSerial = '';     // the serial number the identity was made with; '' for none, or when it doesn't say
   }
 }
 
 /** What a hand-off came to, for the finished install's popup. */
 class Handed { constructor() { this.pairing = false; this.certificate = false; this.signIn = false; this.notes = []; } }
 
-/** What the install signed: the app's Info.plist, and the IPA and its main executable's entry; whether it carries
- *  SignInCourier, and takes the token rather than the password; the iPhone's iOS ('' when unknown). */
+/** What the install signed: the app's Info.plist, and the IPA and its main executable's entry; whether it opens
+ *  signed in, and takes the token rather than the password; the iPhone's iOS ('' when unknown); and whether it carries
+ *  SignInCourier, which it may to keep its settings alone. */
 class Signed {
-  constructor(info, ipa = null, executable = null, opensSignedIn = false, takesToken = false, ios = '') {
-    Object.assign(this, { info, ipa, executable, opensSignedIn, takesToken, ios });
+  constructor(info, ipa = null, executable = null, opensSignedIn = false, takesToken = false, ios = '', carriesLibrary = false) {
+    Object.assign(this, { info, ipa, executable, opensSignedIn, takesToken, ios, carriesLibrary: carriesLibrary || opensSignedIn });
   }
 
   async executableContains(needle) {
@@ -129,10 +138,13 @@ function keepsClientInfo(saved) {
   return parts[0] > 10 || (parts[0] === 10 && minor >= 13);
 }
 
-/** Sets SideStore's anisette the way its users get past Apple's -80046 and 503s; what changed. `server`: the one that
- *  made the identity SideStore is handed with a token, which goes with no other, nor with another Mac than the one it
- *  was made for. */
-function sidestoreAnisette(prefs, server = '') {
+/** Sets SideStore's anisette the way its users get past Apple's -80046, -29004 and 503s; what changed. `server`: the
+ *  one that made the identity SideStore is handed with a token, which goes with no other, nor with another Mac than the
+ *  one it was made for. `serial`: the serial number of the identity it's handed, '' for one made without or that
+ *  doesn't say, null when it's handed none: it then makes its own, which Apple refuses nearly always unless it's made
+ *  with SIDESTORE_SERIAL (SideStore says "0" when none is saved; SideStore #1862). One opened before (`firstLaunch`)
+ *  may be signed in already, so that's left alone. */
+function sidestoreAnisette(prefs, server = '', serial = null) {
   const changes = [];
   if (server) {
     const fixed = { menuAnisetteURL: server, customAnisetteClientInfo: SIDESTORE_CLIENT_INFO, customAnisetteUserAgent: SIDESTORE_USER_AGENT };
@@ -153,6 +165,12 @@ function sidestoreAnisette(prefs, server = '') {
     prefs.customAnisetteClientInfo = SIDESTORE_CLIENT_INFO;
     prefs.customAnisetteUserAgent = SIDESTORE_USER_AGENT;
     changes.push('client info macOS 26.6, spelled “Mac OS X”');
+  }
+  if (serial === null && !('firstLaunch' in prefs)) serial = SIDESTORE_SERIAL;
+  const said = typeof prefs.customAnisetteSerialNumber === 'string' ? prefs.customAnisetteSerialNumber : '';
+  if (serial && serial !== said && (server || !said)) {
+    prefs.customAnisetteSerialNumber = serial;
+    changes.push('serial number ' + serial);
   }
   return changes;
 }
@@ -202,14 +220,14 @@ async function ignore(p) { try { await p; } catch (e) { if (!isServiceError(e)) 
 async function handOver(session, build, bundleId, record, signed, signIn = null) {
   const handed = new Handed();
   const udid = (session && session.udid) || '';
-  /** The note a store carrying SignInCourier waits for. */
+  const noteWriter = (afc, whole) => async (p, d) => {
+    const where = vended(p, whole);
+    if (where === null) throw new services.ServiceError("its Library can't be reached");
+    await writeChecked(afc, where, plist.dumps(d));
+  };
+  /** The note a store that opens signed in waits for. */
   const signedIn = async (afc, whole, name) => {
-    const write = async (p, d) => {
-      const where = vended(p, whole);
-      if (where === null) throw new services.ServiceError("its Library can't be reached");
-      await writeChecked(afc, where, plist.dumps(d));
-    };
-    const why = await courier.leave(write, name, build, signed.takesToken, signIn, udid, signed.ios, Math.floor(Date.now() / 1000));
+    const why = await courier.leave(noteWriter(afc, whole), name, build, signed.takesToken, signIn, udid, signed.ios, Math.floor(Date.now() / 1000));
     handed.signIn = !why;
     handed.notes.push(why || `Open ${name} now: it takes the sign-in the first time it opens`
       + `${signed.takesToken ? '' : ', with your password, and then deletes the file it came in'}.`);
@@ -264,22 +282,28 @@ async function handOver(session, build, bundleId, record, signed, signIn = null)
       // The record SideStore loads: lockdown where lockdownd still takes the
       // loopback (below iOS 26.4) or it's the only one.
       const protocol = lockdownXml && (require('./pairing/flow').lockdownWorks() || !remoteXml) ? 'lockdown' : 'rppairing';
+      const prompting = await signed.executableContains(PROMPTING_IMPORTER);
       const prefs = vended(preferencesOf(home, bundleId), whole);
       if (prefs) {
+        // The identity it gets: its own sign-in's, or the one in Account.sideconf. A store given the password makes its own.
+        const own = signIn !== null && signed.opensSignedIn && signed.takesToken;
+        const given = own || (signIn !== null && !signed.opensSignedIn && !prompting);
         const changed = [];
         try {
           await updatePlist(afc, prefs, p => {
             p.isPairingReset = false;
             p.activePairingProtocol = protocol;
-            changed.push(...sidestoreAnisette(p, signed.opensSignedIn && signed.takesToken && signIn ? signIn.anisetteServers[0] : ''));
+            changed.push(...sidestoreAnisette(p, own ? signIn.anisetteServers[0] : '', given ? signIn.anisetteSerial : null));
           });
-          if (changed.length) log("handoff: SideStore's anisette: " + changed.join(', '));
+          if (changed.length) {
+            log("handoff: SideStore's anisette: " + changed.join(', '));
+            log('handoff: ' + IF_SIGN_IN_FAILS);
+          }
         } catch (e) {
           if (!isServiceError(e)) throw e;
           handed.notes.push(`Couldn't set SideStore's anisette server (${e.message}). If its sign-in fails, pick “SideStore (New)” in its settings.`);
         }
       }
-      const prompting = await signed.executableContains(PROMPTING_IMPORTER);
       if (prompting && await leftoverAccount(afc, vended(docs + 'Account.sideconf', whole) || '/Account.sideconf')) {
         handed.notes.push('SideStore has an Account.sideconf you exported, and asks for its file password. Delete it in the Files app to stop that.');
       }
@@ -293,6 +317,9 @@ async function handOver(session, build, bundleId, record, signed, signIn = null)
           handed.notes.push(`Couldn't give SideStore the certificate (${e.message}). It signs itself at its first sign-in.`);
         }
       } else if (signIn) handed.notes.push('This SideStore signs itself at its first sign-in.');
+      if (signed.carriesLibrary && !handed.signIn) {
+        await courier.leaveSettings(noteWriter(afc, whole), 'SideStore', build, Math.floor(Date.now() / 1000));
+      }
     } finally { afc.close(); }
   } else if (build === catalog.ALTSTORE) {
     const [afc, whole] = await container(session, bundleId);
@@ -385,4 +412,4 @@ async function writeInto(session, target, bundleId, record) {
 module.exports = { SIDESTORE_SERVER, SIDESTORE_CLIENT_INFO, SIDESTORE_USER_AGENT, KEPT_HOSTS, PROMPTING_IMPORTER, MADEIRA_SIGNING_KEY,
   MADEIRA_SERVERS, STANDALONE, IN_LIVECONTAINER, ILOADERX_PAIRING, ILOADERX_MERGED, ILOADERX_CERTIFICATE, ILOADERX_CERTIFICATE_PASSWORD,
   ILOADERX_PAIRING_NAME_KEY, ILOADERX_CERTIFICATE_PASSWORD_KEY, ILOADERX_PAIRING_NAME, SignIn, Handed, Signed, container, vended,
-  writeChecked, updatePlist, sidestoreAnisette, leftoverAccount, keepsClientInfo, accountConfig, madeiraSigning, handOver, Target, TARGETS, matchTargets, writeInto };
+  SIDESTORE_SERIAL, IF_SIGN_IN_FAILS, writeChecked, updatePlist, sidestoreAnisette, leftoverAccount, keepsClientInfo, accountConfig, madeiraSigning, handOver, Target, TARGETS, matchTargets, writeInto };

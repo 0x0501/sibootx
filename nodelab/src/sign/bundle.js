@@ -472,7 +472,7 @@ class Ipa {
   }
 
   /** Whether the thin Mach-O at `p` has room to load `library`, and whether `needle` is in it. */
-  async canLoad(p, library, needle) {
+  async canLoad(p, library, ...needles) {
     const entry = this.files.get(p);
     const z = entry.raw !== null ? archive(this.path) : null;
     const f = z ? z.open(entry.raw) : new codesign.BytesReader(entry.data);
@@ -484,14 +484,16 @@ class Ipa {
         if (!(e instanceof codesign.SignError)) throw e;
         room = false;
       }
-      let tail = head, found = head.includes(needle);
-      while (!found) {
+      const longest = Math.max(...needles.map(n => n.length));
+      let tail = head;
+      const found = needles.map(n => head.includes(n));
+      while (found.includes(false)) {
         const piece = await f.read(1 << 20);
         if (!piece.length) break;
-        tail = Buffer.concat([tail.subarray(Math.max(0, tail.length - needle.length)), piece]);
-        found = tail.includes(needle);
+        tail = Buffer.concat([tail.subarray(Math.max(0, tail.length - longest)), piece]);
+        needles.forEach((n, i) => { found[i] = found[i] || tail.includes(n); });
       }
-      return [room, found];
+      return [room, ...found];
     } finally {
       if (f.close) f.close();
       if (z) z.close();

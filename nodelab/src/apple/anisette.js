@@ -328,6 +328,7 @@ class Anisette {
   constructor(server, info) {
     this.serialRefusals = 0;    // identities made here with SERIAL that Apple refused
     this.saidSerial = false;    // whether this one was made here with SERIAL
+    this.madeWith = null;       // the serial number it was made with, '' for none; null when that wasn't kept
     if (server === ON_DEVICE) return;     // OnDevice's
     this.server = server;     // made the identity, names its file, provisions
     this.via = server;        // the server that answered last, kept with the identity
@@ -337,6 +338,7 @@ class Anisette {
       const d = plist.loads(fs.readFileSync(this.statePath()));
       if (Buffer.isBuffer(d.keychain_identifier) && d.keychain_identifier.length === 16 && Buffer.isBuffer(d.adi_pb) && d.adi_pb.length) {
         this.keychainId = Buffer.from(d.keychain_identifier); this.adiPb = Buffer.from(d.adi_pb);
+        this.madeWith = typeof d.serial === 'string' ? d.serial : null;
       }
       if (siblings(server).includes(d.via)) this.via = d.via;
     } catch (e) { /* a new identity */ }
@@ -371,7 +373,7 @@ class Anisette {
     return headers;
   }
 
-  renew() { this.keychainId = crypto.randomBytes(16); this.adiPb = null; this.saidSerial = false; }
+  renew() { this.keychainId = crypto.randomBytes(16); this.adiPb = null; this.saidSerial = false; this.madeWith = null; }
 
   /** Apple refused this identity at a sign-in (-29004): another in its place. */
   refuse() {
@@ -394,6 +396,7 @@ class Anisette {
   save() {
     const d = { keychain_identifier: this.keychainId };
     if (this.adiPb) d.adi_pb = this.adiPb;
+    if (this.madeWith !== null) d.serial = this.madeWith;
     if (this.via !== this.server) d.via = this.via;
     try { state.writePrivate(this.statePath(), plist.dumpsXml(d)); } catch (e) { /* kept in memory */ }
   }
@@ -525,6 +528,7 @@ class Anisette {
           reply = { ptm: String(r.ptm || ''), tk: String(r.tk || '') };
         } else if (result === 'ProvisioningSuccess') {
           this.adiPb = Buffer.from(String(m.adi_pb || ''), 'base64');
+          this.madeWith = serial || '';
           this.save();
           log('anisette: provisioned with ' + this.server);
           return;
@@ -681,4 +685,4 @@ async function download(client, source) {
 }
 
 module.exports = { onDeviceInfo, configuredHeaders, forgetIdentities, ON_DEVICE, DEVICE, onDevice, OnDevice, appleDaemon, LIST, NAMES, SERVERS, POOL, MAC, NEWER_MAC, WINDOWS, ANDROID, FAILED_FOR, failing, noteAnswer, library, candidates, sameLibrary, AKD_USER_AGENT, CURRENT_MAC_CLIENT_INFO, CURRENT_MAC_USER_AGENT, STOCK_CLIENTS, chosen, added, choose,
-  androidAdi, macVersion, CURRENT_MAC, ADVERTISED, CLAIMS, claimInfo, siblings, advertised, advertisedFor, Headers, Anisette };
+  SERIAL, androidAdi, macVersion, CURRENT_MAC, ADVERTISED, CLAIMS, claimInfo, siblings, advertised, advertisedFor, Headers, Anisette };

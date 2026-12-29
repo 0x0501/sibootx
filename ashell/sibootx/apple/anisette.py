@@ -371,6 +371,7 @@ def _asked(gs, url, request, extra):
 class Anisette:
     serial_refusals = 0       # identities made here with SERIAL that Apple refused
     said_serial = False       # whether this one was made here with SERIAL
+    made_with = None          # the serial number it was made with, "" for none; None when that wasn't kept
 
     def __init__(self, server, info):
         self.server = server      # made the identity, names its file, provisions
@@ -383,6 +384,7 @@ class Anisette:
                 d = plistlib.load(f)
             if len(d["keychain_identifier"]) == 16 and d["adi_pb"]:
                 self.keychain_id, self.adi_pb = bytes(d["keychain_identifier"]), bytes(d["adi_pb"])
+                self.made_with = d["serial"] if isinstance(d.get("serial"), str) else None
             if d.get("via") in siblings(server):
                 self.via = d["via"]
         except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
@@ -430,6 +432,7 @@ class Anisette:
 
     def _renew(self):
         self.keychain_id, self.adi_pb, self.said_serial = os.urandom(16), None, False
+        self.made_with = None
 
     def refuse(self):
         """Apple refused this identity at a sign-in (-29004): another in its place."""
@@ -453,6 +456,8 @@ class Anisette:
         d = {"keychain_identifier": self.keychain_id}
         if self.adi_pb:
             d["adi_pb"] = self.adi_pb
+        if self.made_with is not None:
+            d["serial"] = self.made_with
         if self.via != self.server:
             d["via"] = self.via
         try:
@@ -588,7 +593,7 @@ class Anisette:
                     r = _asked(gs, finish, {"cpim": str(m.get("cpim") or "")}, extra)
                     reply = {"ptm": str(r.get("ptm") or ""), "tk": str(r.get("tk") or "")}
                 elif result == "ProvisioningSuccess":
-                    self.adi_pb = base64.b64decode(m.get("adi_pb") or "")
+                    self.adi_pb, self.made_with = base64.b64decode(m.get("adi_pb") or ""), serial or ""
                     self._save()
                     log("anisette: provisioned with %s" % self.server)
                     return

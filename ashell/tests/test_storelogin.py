@@ -164,6 +164,24 @@ class Numbers(Case):
         kept.anisette.forget()
         self.assertEqual(kept.anisette.serial_refusals, 0)
 
+    def test_an_identity_says_what_it_was_made_with(self):
+        for self.no, made_with in ((None, anisette.SERIAL), (-20101, "")):
+            gs = self.signed_in()
+            gs.headers()
+            kept = gsa.GrandSlam(NEW, ADV, anisette.CURRENT_MAC)
+            self.assertEqual((gs.anisette.made_with, kept.anisette.made_with), (made_with, made_with))
+            store, _ = self.login()
+            self.assertEqual(store.anisette.made_with, made_with)
+            self.assertEqual(storelogin.resume("a@b.c", storelogin.SIDESTORE)[0].anisette.made_with, made_with)
+        # From before it was kept: a store's had the one number, siboot X's own doesn't say.
+        for path, key in ((state.path(storelogin.file_of(storelogin.SIDESTORE)), "serial"), (gs.anisette.state_path(), "serial")):
+            with open(path, "rb") as f:
+                d = plistlib.load(f)
+            del d[key]
+            state.write_private(path, plistlib.dumps(d))
+        self.assertEqual(storelogin.resume("a@b.c", storelogin.SIDESTORE)[0].anisette.made_with, anisette.SERIAL)
+        self.assertIsNone(gsa.GrandSlam(NEW, ADV, anisette.CURRENT_MAC).anisette.made_with)
+
     def test_an_identity_apple_wont_set_up_with_it_is_made_without(self):
         own = anisette.SERIAL
         for self.no in (-20101, "HTTP 503 from Apple: x"):
@@ -317,7 +335,8 @@ class Asking(Case):
         team, cert = mock.Mock(id="T"), mock.Mock(machine_id="M")
         with mock.patch.object(app_mod.p12, "pkcs12", lambda *a: b"p12"), mock.patch.object(app, "portal"):
             s = app.sign_in_handoff(apple, team, cert, True, choice)
-        self.assertEqual((s.token, s.anisette_servers[0], s.password), ("token", NEW, ""))
+        self.assertEqual((s.token, s.anisette_servers[0], s.password, s.anisette_serial),
+                         ("token", NEW, "", anisette.SERIAL))
         self.assertEqual(s.anisette_adi_pb, choice.sign_in[0].anisette.adi_pb)
         app, apple = self.app()
         self.assertIsNotNone(app.store_sign_in(apple, storelogin.SIDESTORE, "SideStore"))
@@ -361,11 +380,11 @@ class Asking(Case):
 class Settings(unittest.TestCase):
     def test_sidestore_asks_the_server_of_its_identity(self):
         prefs = {"menuAnisetteURL": MAC, "customAnisetteClientInfo": "<iMac> <Mac OS X;12.0;1> <x>"}
-        handoff.sidestore_anisette(prefs, NEW)
+        handoff.sidestore_anisette(prefs, NEW, "")
         self.assertEqual(prefs, {"menuAnisetteURL": NEW, "customAnisetteClientInfo": handoff.SIDESTORE_CLIENT_INFO,
                                  "customAnisetteUserAgent": handoff.SIDESTORE_USER_AGENT, "useOnDeviceAnisette": False,
                                  "disableAnisetteRotation": True})
-        self.assertEqual(handoff.sidestore_anisette(prefs, NEW), [])
+        self.assertEqual(handoff.sidestore_anisette(prefs, NEW, ""), [])
         self.assertEqual(handoff.SIDESTORE_CLIENT_INFO, anisette.CURRENT_MAC_CLIENT_INFO)
 
 

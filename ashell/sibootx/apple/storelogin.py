@@ -44,10 +44,10 @@ FILES = tuple(file_of(k) for k in (SIDESTORE, MADEIRA))
 class Identity(anisette.Anisette):
     """An identity for one app, with one server: the app asks no other."""
 
-    def __init__(self, kind, server, info, keychain_id=None, adi_pb=None):
+    def __init__(self, kind, server, info, keychain_id=None, adi_pb=None, made_with=None):
         self.kind, self.server, self.via, self.info = kind, server, server, info
         self.kept = adi_pb is not None          # its token is made: another identity in its place wouldn't do
-        self.keychain_id, self.adi_pb = keychain_id or os.urandom(16), adi_pb
+        self.keychain_id, self.adi_pb, self.made_with = keychain_id or os.urandom(16), adi_pb, made_with
 
     def wire(self):
         return self.keychain_id.hex() if self.kind == SIDESTORE else super().wire()
@@ -120,6 +120,7 @@ def save(kind, gs, account):
     d = {"server": a.server, "client_info": gs.info["client_info"], "user_agent": gs.info["user_agent"],
          "identifier": a.keychain_id, "adi_pb": a.adi_pb, "email": account.email, "adsid": account.adsid,
          "GsIdmsToken": account.idms_token, "sk": account.session_key, "c": account.c,
+         "serial": anisette.SERIAL if a.made_with is None else a.made_with,
          "firstName": account.first_name, "lastName": account.last_name, "xcodeToken": account.xcode_token,
          "xcodeExpiry": int(account.xcode_expiry_ms)}
     try:
@@ -139,8 +140,9 @@ def _load(kind):
     try:
         with open(state.path(file_of(kind)), "rb") as f:
             d = plistlib.load(f)
+        d.setdefault("serial", anisette.SERIAL)     # the first ones didn't say: all had this one
         text = {k: d[k] for k in ("server", "client_info", "user_agent", "email", "adsid", "GsIdmsToken", "firstName",
-                                  "lastName", "xcodeToken")}
+                                  "lastName", "xcodeToken", "serial")}
         data = {k: bytes(d[k]) for k in ("identifier", "adi_pb", "sk")}
         c = d["c"]
         if not all(isinstance(v, str) for v in text.values()) or len(data["identifier"]) != 16 or not data["adi_pb"]:
@@ -162,7 +164,7 @@ def resume(email, kind):
                           text["lastName"], text["xcodeToken"], expiry)
     try:
         gs = gsa.GrandSlam(text["server"], info, anisette.CURRENT_MAC,
-                           Identity(kind, text["server"], info, data["identifier"], data["adi_pb"]))
+                           Identity(kind, text["server"], info, data["identifier"], data["adi_pb"], text["serial"]))
         if not account.xcode_token or expiry < (time.time() + LEFT) * 1000:
             gsa.app_token(gs, account)
             save(kind, gs, account)

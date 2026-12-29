@@ -306,7 +306,8 @@ class Prepared:
         self.increased_memory, self.special, self.requests = True, None, []
         self.memory_refused = ""
         self.watch_apps, self.ext_ids, self.extensions, self.shown_version = [], [], 0, ""
-        self.opens_signed_in = self.takes_token = False     # it carries SignInCourier, and takes the token
+        # It carries SignInCourier, opens signed in with it, and takes the token.
+        self.carries_library = self.opens_signed_in = self.takes_token = False
         self.__dict__.update(kw)
         self.requests = sorted(self.requests)
 
@@ -585,23 +586,8 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios="", kept=None):
             add_files.append(("%s/ALTPairingFile.dat" % main.dir, seal_pairing(record.handed_over(),
                                                                                 cert.machine_id)))
 
-    loads, takes_token = {}, False
-    if ctx.courier is not None and ctx.courier.on and build in courier.BUILDS and \
-            special in (SIDESTORE, SIDESTORE_LC, ALTSTORE):
-        store = main if special != SIDESTORE_LC else next(
-            (b for b in bundles if b.kind == bundle.FRAMEWORK and b.id == "com.SideStore.SideStore"), None)
-        if store is not None:
-            room, has_token = ipa.can_load("%s/%s" % (store.dir, store.executable), courier.LOAD_PATH,
-                                           courier.TOKEN_MARKER)
-            add, takes_token = ctx.courier.takes(build, has_token) if room else (False, False)
-            if add:
-                loads[store.dir] = courier.LOAD_PATH
-                add_files.append((courier.library_path(store.dir), courier.library()))
-                log("install: the store gets SignInCourier, to open signed in")
-            else:
-                log("install: the store asks for the Apple ID itself (%s)" % (
-                    "no room for the library" if not room else "it has no sign-in to go on with" if takes_token else
-                    "it takes the password only, and isn't given it"))
+    loads, library, opens_signed_in, takes_token = store_library(ipa, bundles, main, build, special, ctx.courier)
+    add_files += library
 
     if opts.icon:
         from . import icons
@@ -635,7 +621,35 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios="", kept=None):
                     sidestore_executable="%s/%s" % (framework.dir, framework.executable) if framework else None,
                     requests=packing.requests, watch_apps=list(ipa.watch_apps),
                     ext_ids=[ids[b.dir] for b in own if b.dir != main.dir],
-                    extensions=len(apps) - 1, opens_signed_in=bool(loads), takes_token=takes_token)
+                    extensions=len(apps) - 1, carries_library=bool(loads),
+                    opens_signed_in=opens_signed_in, takes_token=takes_token)
+
+
+def store_library(ipa, bundles, main, build, special, choice):
+    """SignInCourier for the store being signed (courier.py), when `choice`
+    has it open signed in or its first launch resets the settings it's given:
+    (loads, files to add, it opens signed in, it takes the token)."""
+    none = {}, [], False, False
+    if choice is None or not choice.on or build not in courier.BUILDS or \
+            special not in (SIDESTORE, SIDESTORE_LC, ALTSTORE):
+        return none
+    store = main if special != SIDESTORE_LC else next(
+        (b for b in bundles if b.kind == bundle.FRAMEWORK and b.id == "com.SideStore.SideStore"), None)
+    if store is None:
+        return none
+    room, has_token, resets = ipa.can_load("%s/%s" % (store.dir, store.executable), courier.LOAD_PATH,
+                                           courier.TOKEN_MARKER, courier.RESET_MARKER)
+    opens, takes_token = choice.takes(build, has_token) if room else (False, False)
+    if opens:
+        log("install: the store gets SignInCourier, to open signed in")
+    else:
+        log("install: the store asks for the Apple ID itself (%s)" % (
+            "no room for the library" if not room else "it has no sign-in to go on with" if takes_token else
+            "it takes the password only, and isn't given it"))
+        if not room or not resets or build == catalog.ALTSTORE:
+            return {}, [], False, takes_token
+        log("install: the store gets SignInCourier, to keep its anisette settings through its first launch")
+    return ({store.dir: courier.LOAD_PATH}, [(courier.library_path(store.dir), courier.library())], opens, takes_token)
 
 
 def signed_path():

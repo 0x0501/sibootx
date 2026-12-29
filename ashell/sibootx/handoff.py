@@ -45,6 +45,13 @@ from .log import line as log
 SIDESTORE_SERVER = "https://new.ani.sidestore.io"
 SIDESTORE_CLIENT_INFO = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 SIDESTORE_USER_AGENT = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
+# The serial number an anisette identity has to be made with (apple/anisette.py's SERIAL).
+SIDESTORE_SERIAL = "C02000000000"
+# -22410 comes after a change of client info, and -29004 with an identity Apple has refused, until it's made again;
+# unticking would put back the defaults, which Apple refuses.
+IF_SIGN_IN_FAILS = ("if SideStore's own sign-in still fails (-22410, -29004, -45061), open its Settings › User "
+                    "Customizations: save %s as the serial number under Client Configuration if there's none, use Reset "
+                    "adi.pb with “Keep header customizations” ticked, then sign in again" % SIDESTORE_SERIAL)
 # Anisette hosts SideStore keeps when they're picked already: macOS-library
 # servers, and lillq's pool.
 KEPT_HOSTS = ("new.ani.sidestore.io", "mac-ani.jkcoxson.com", "ani.iloader.app", "ani3.stikstore.app",
@@ -100,6 +107,8 @@ class SignIn:
     # its type as AltSign numbers them (1 free, 2 individual, 3 organization); and Apple's id for the account and its
     # first and last name.
     password, team_name, team_type, developer = "", "", 0, ("", "", "")
+    # The serial number the anisette identity was made with, "" for one made without or that doesn't say.
+    anisette_serial = ""
 
     def __init__(self, email, adsid, team, token, token_expires, p12, p12_password, anisette_identifier,
                  anisette_adi_pb, anisette_servers):
@@ -120,10 +129,13 @@ class Handed:
 class Signed:
     """What the install signed, for the hand-off to read: the app's
     Info.plist, and the IPA and its main executable's entry (SideStore's
-    framework executable for LiveContainer + SideStore); whether it carries
-    SignInCourier, and takes the token rather than the password."""
+    framework executable for LiveContainer + SideStore); whether it opens
+    signed in, and takes the token rather than the password; and whether it
+    carries SignInCourier, which it may to keep its settings alone."""
 
-    def __init__(self, info, ipa=None, executable=None, opens_signed_in=False, takes_token=False, ios=""):
+    def __init__(self, info, ipa=None, executable=None, opens_signed_in=False, takes_token=False, ios="",
+                 carries_library=False):
+        self.carries_library = carries_library or opens_signed_in
         self.ios = ios      # the iPhone's iOS, "" when unknown
         self.opens_signed_in, self.takes_token = opens_signed_in, takes_token
         self.info, self.ipa, self.executable = info, ipa, executable
@@ -201,11 +213,16 @@ def update_plist(afc, path, edit):
     write_checked(afc, path, plistlib.dumps(d, fmt=plistlib.FMT_XML))
 
 
-def sidestore_anisette(prefs, server=""):
-    """Sets SideStore's anisette the way its users get past Apple's -80046 and
-    503s; what changed, for the log. `server`: the one that made the identity
-    SideStore is handed with a token, which goes with no other, nor with
-    another Mac than the one it was made for."""
+def sidestore_anisette(prefs, server="", serial=None):
+    """Sets SideStore's anisette the way its users get past Apple's -80046,
+    -29004 and 503s; what changed, for the log. `server`: the one that made the
+    identity SideStore is handed with a token, which goes with no other, nor
+    with another Mac than the one it was made for. `serial`: the serial number
+    of the identity it's handed, "" for one made without or that doesn't say,
+    None when it's handed none: it then makes its own, which Apple refuses
+    nearly always unless it's made with SIDESTORE_SERIAL (SideStore says "0"
+    when none is saved; SideStore #1862). One opened before (`firstLaunch`)
+    may be signed in already, so that's left alone."""
     changes = []
     if server:
         fixed = {"menuAnisetteURL": server, "customAnisetteClientInfo": SIDESTORE_CLIENT_INFO,
@@ -228,6 +245,13 @@ def sidestore_anisette(prefs, server=""):
         prefs["customAnisetteClientInfo"] = SIDESTORE_CLIENT_INFO
         prefs["customAnisetteUserAgent"] = SIDESTORE_USER_AGENT
         changes.append("client info macOS 26.6, spelled “Mac OS X”")
+    if serial is None and "firstLaunch" not in prefs:
+        serial = SIDESTORE_SERIAL
+    said = prefs.get("customAnisetteSerialNumber")
+    said = said if isinstance(said, str) else ""
+    if serial and serial != said and (server or not said):
+        prefs["customAnisetteSerialNumber"] = serial
+        changes.append("serial number %s" % serial)
     return changes
 
 
@@ -301,15 +325,17 @@ def hand_over(session, build, bundle_id, record, signed, sign_in=None):
     are notes, unless the app can't work without the pairing (SideStore)."""
     handed = Handed()
 
-    def signed_in(afc, whole, name):
-        """The note a store carrying SignInCourier waits for."""
+    def note_writer(afc, whole):
         def write(path, d):
             where = vended(path, whole)
             if where is None:
                 raise services.ServiceError("its Library can't be reached")
             write_checked(afc, where, plistlib.dumps(d, fmt=plistlib.FMT_XML))
+        return write
 
-        why = courier.leave(write, name, build, signed.takes_token, sign_in, udid, signed.ios, int(time.time()))
+    def signed_in(afc, whole, name):
+        """The note a store that opens signed in waits for."""
+        why = courier.leave(note_writer(afc, whole), name, build, signed.takes_token, sign_in, udid, signed.ios, int(time.time()))
         handed.sign_in = not why
         handed.notes.append(why or "Open %s now: it takes the sign-in the first time it opens%s." % (
             name, "" if signed.takes_token else ", with your password, and then deletes the file it came in"))
@@ -375,30 +401,36 @@ def hand_over(session, build, bundle_id, record, signed, sign_in=None):
             # The record SideStore loads: lockdown where lockdownd still takes
             # the loopback (below iOS 26.4) or it's the only one.
             protocol = "lockdown" if lockdown_xml and (flow.lockdown_works() or not remote_xml) else "rppairing"
+            prompting = signed.executable_contains(PROMPTING_IMPORTER)
             prefs = vended(_preferences(home, bundle_id), whole)
             if prefs:
                 changed = []
+                # The identity it gets: its own sign-in's, or the one in Account.sideconf. A store given the password
+                # makes its own.
+                own = sign_in is not None and signed.opens_signed_in and signed.takes_token
+                given = own or (sign_in is not None and not signed.opens_signed_in and not prompting)
 
                 def edit(p):
                     p["isPairingReset"] = False
                     p["activePairingProtocol"] = protocol
-                    changed.extend(sidestore_anisette(p, sign_in.anisette_servers[0] if signed.opens_signed_in and
-                                                      signed.takes_token and sign_in is not None else ""))
+                    changed.extend(sidestore_anisette(p, sign_in.anisette_servers[0] if own else "",
+                                                      sign_in.anisette_serial if given else None))
 
                 try:
                     update_plist(afc, prefs, edit)
                     if changed:
                         log("handoff: SideStore's anisette: %s" % ", ".join(changed))
+                        log("handoff: %s" % IF_SIGN_IN_FAILS)
                 except services.ServiceError as e:
                     handed.notes.append("Couldn't set SideStore's anisette server (%s). If its sign-in fails, pick "
                                         "“SideStore (New)” in its settings." % e)
-            if signed.executable_contains(PROMPTING_IMPORTER) and leftover_account(
+            if prompting and leftover_account(
                     afc, vended(docs + "Account.sideconf", whole) or "/Account.sideconf"):
                 handed.notes.append("SideStore has an Account.sideconf you exported, and asks for its file password. "
                                     "Delete it in the Files app to stop that.")
             if signed.opens_signed_in:
                 signed_in(afc, whole, "SideStore")
-            elif sign_in is not None and not signed.executable_contains(PROMPTING_IMPORTER):
+            elif sign_in is not None and not prompting:
                 try:
                     write_checked(afc, vended(docs + "Account.sideconf", whole) or "/Account.sideconf",
                                   account_config(sign_in).encode())
@@ -408,6 +440,8 @@ def hand_over(session, build, bundle_id, record, signed, sign_in=None):
                                         "sign-in." % e)
             elif sign_in is not None:
                 handed.notes.append("This SideStore signs itself at its first sign-in.")
+            if signed.carries_library and not handed.sign_in:
+                courier.leave_settings(note_writer(afc, whole), "SideStore", build, int(time.time()))
         finally:
             afc.close()
     elif build == catalog.ALTSTORE:

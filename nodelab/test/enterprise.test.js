@@ -35,6 +35,25 @@ async function sign(ent, opts = new install.Options()) {
   return { prepared, out: h.unzip(prepared.ipa) };
 }
 
+test('a SideStore keeps the settings it is given', opt, async () => {
+  const courier = require('../src/courier'), exe = Buffer.from(h.macho(0x8000)), app = 'Payload/SideStore.app';
+  courier.TOKEN_MARKER.copy(exe, 0x1800);
+  courier.RESET_MARKER.copy(exe, 0x1900);
+  const src = await h.makeIpa(path.join(h.scratch('ent'), 'in.ipa'),
+    [[app + '/Info.plist', h.info('com.SideStore.SideStore', 'SideStore'), 0o644], [app + '/SideStore', exe, 0o755]]);
+  const ent = enterprise.save(p12Data, 'secret', profile(ident.leaf, { Entitlements: { 'application-identifier': 'ENTTEAM123.*',
+    'com.apple.security.application-groups': ['group.com.SideStore.SideStore'] } }), '');
+  const library = courier.LOAD_PATH.replace('@loader_path', app);
+  // An install has a choice; a refresh, none.
+  for (const choice of [new courier.Choice(true, () => null, () => ''), null]) {
+    const prepared = await enterprise.sign(ent, src, null, new install.Options(), () => {}, () => {}, '', null, choice);
+    const out = h.unzip(prepared.ipa);
+    assert.deepStrictEqual([prepared.carriesLibrary, prepared.opensSignedIn], [choice !== null, false]);
+    assert.strictEqual(library in out, choice !== null);
+    assert.strictEqual(out[app + '/SideStore'].includes(courier.LOAD_PATH), choice !== null);
+  }
+});
+
 const realChain = install.chain;
 test.before(() => { install.chain = () => []; });
 test.after(() => { install.chain = realChain; });

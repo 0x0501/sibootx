@@ -13,6 +13,12 @@
 //! password, with an identity it can show (apple/storelogin.rs). AltStore, and
 //! SideStore builds from before it kept tokens, sign in with the password
 //! only: they get it when the user says so, since siboot X never saves it.
+//!
+//! A SideStore that asks for the Apple ID itself may still carry the library.
+//! SideStore 0.7.0 cleans up at its first launch, and with it goes what
+//! `handoff::sidestore_anisette` has just set for its sign-in. The note then
+//! holds no account, only that those settings are to be put back
+//! (`settings_note`).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -38,6 +44,9 @@ pub const BINARY: &[u8] = include_bytes!("../assets/SignInCourier.bin");
 /// In every SideStore build that signs in with a token: the Keychain name it
 /// keeps it under.
 pub const TOKEN_MARKER: &[u8] = b"appleIDXcodeToken";
+/// In every SideStore build that resets its anisette settings at its first
+/// launch: the file that says it has.
+pub const RESET_MARKER: &[u8] = b".maintenance_counter";
 /// How long a store that isn't opened keeps its note: the library throws away
 /// an older one unread.
 const LIFETIME: u64 = 7 * 86400;
@@ -136,6 +145,14 @@ pub fn note(build: Build, takes_token: bool, s: &SignIn, udid: &str, ios: &str, 
     ]))
 }
 
+/// The note for a store that isn't handed a sign-in: its settings are kept,
+/// and it asks for the Apple ID. It holds nothing secret, so it may wait for
+/// long.
+pub fn settings_note(now: u64) -> Dictionary {
+    dictionary([("format", Value::Integer(1.into())), ("keeps", Value::Boolean(true)),
+                ("until", Value::Date((std::time::UNIX_EPOCH + std::time::Duration::from_secs(now + 365 * 86400)).into()))])
+}
+
 /// What a store asks for to open signed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Needs {
@@ -172,7 +189,12 @@ impl Choice {
         self.given.lock().unwrap().clone().unwrap_or_default()
     }
 
-    /// (Add the library, the store takes the token.)
+    /// Whether Settings has stores carry the library.
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    /// (It opens signed in, the store takes the token.)
     pub async fn takes(&self, build: Build, binary_has_token: bool) -> (bool, bool) {
         let takes_token = build != Build::AltStore && binary_has_token;
         if self.on && self.given.lock().unwrap().is_none() {
@@ -196,7 +218,7 @@ pub mod tests {
         SignIn { email: "a@b.c".into(), adsid: "000123".into(), team: "ABCDE12345".into(), token: "tok".into(),
                  token_expires: 1_900_000_000, p12: vec![1, 2], p12_password: "MACHINE-ID".into(),
                  anisette_identifier: [7; 16], anisette_adi_pb: vec![9; 40],
-                 anisette_servers: vec!["https://ani.example".into()], password: password.into(), team_name: "Ann".into(),
+                 anisette_servers: vec!["https://ani.example".into()], anisette_serial: String::new(), password: password.into(), team_name: "Ann".into(),
                  team_type: 1, developer: ("42".into(), "Ann".into(), "Bee".into()) }
     }
 
