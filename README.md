@@ -249,11 +249,15 @@ New in the a-Shell version 2.11.2, the Node.js Lab version 2.11.2 and the iSH ve
   step), **Tools › Location**, **several Apple IDs**, **sounds**, and the **crash logs** of the apps siboot X installs.
 - Downloads that go on where they stopped, more commands for Shortcuts, LiveContainer copies that share its apps, 64-bit
   universal files signed, and BariStore 1.7.2's signing fixes. Install options no longer repeat what Customize has.
+- **SideStore opens signed in** with a sign-in made for it, inside LiveContainer too, and can sign in by itself past
+  -29004 ([more](ashell/README.md#sidestore-and-altstore-open-signed-in)). Sources with thousands of apps no longer freeze
+  the page.
 - In iSH, installs with far less work for the iPhone, a page that answers while an app is signed, and a watch on whether
   iOS keeps iSH running while you're in Safari, which says what to turn on when it doesn't.
 
 Installs over Direct Connection are confirmed on an iPhone: in a-Shell with iOS 28 (28 MB sent in 0.4 seconds) and in iSH
-with iOS 27 (27 MB at 3.9 MB/s). Much of the rest is tested on Linux only
+with iOS 27 (27 MB at 3.9 MB/s). So is SideStore inside LiveContainer, installed from a-Shell with its pairing file and
+opened signed in. Much of the rest is tested on Linux only
 ([what, in a-Shell](ashell/README.md#whats-been-tested), [in iSH](ish/README.md#whats-been-tested)).
 
 #### Direct Connection (no VPN)

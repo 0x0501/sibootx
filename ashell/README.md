@@ -1168,11 +1168,11 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
 
 - **siboot X 2.11.2** (28 December 2026): on an iPhone with iOS 28, builds made on the way to this version start, sign in
   and sign, and iLoader X went over Direct Connection, 28 MB in 0.4 seconds; the first of them still stopped there.
-  LiveContainer + SideStore was installed, but not given the pairing file: fixed since, and not run on an iPhone again. On
-  Linux: every test; the new pages in Chromium, Side by Side among them, with stand-ins for the iPhone and for the map's
+  LiveContainer + SideStore was installed with the pairing file, which an earlier build couldn't hand over, and SideStore
+  opened in it signed in. On Linux: every test; the new pages in Chromium, Side by Side among them, with stand-ins for the iPhone and for the map's
   servers, which couldn't be reached from there; LiveContainer2 made from LiveContainer's own IPAs; the new sign-in up to
   the password, against Apple, with made-up accounts. **Not yet run on an iPhone:** Side by Side, Customize, Location,
-  crash logs, several Apple IDs and LiveContainer's copies.
+  crash logs, several Apple IDs, LiveContainer's copies, and SideStore alone or AltStore opened signed in.
   The Sources page with 11,000 made-up apps in Chromium; making identities without the serial number, on a made-up Apple
   that refuses it (the real one takes it); what SideStore is set to and the library it carries, read back from a signed
   IPA and a made-up container. None has run on an iPhone yet.
