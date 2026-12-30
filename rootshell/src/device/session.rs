@@ -142,6 +142,9 @@ static WIFI: OnceLock<Option<bool>> = OnceLock::new();
 
 /// Notes `WIFI`, at the store's start.
 pub fn note_wifi() {
+    if cfg!(feature = "swipterm") {
+        return; // ifconfig in the VM describes Linux, even on cellular.
+    }
     let path = state::path("ifconfig.txt");
     let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
         .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
@@ -152,7 +155,10 @@ pub fn note_wifi() {
 }
 
 pub const NO_WIFI: &str = "This iPhone isn't on Wi-Fi. Join Wi-Fi, then quit siboot X and open it again.";
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "swipterm")]
+pub const NO_VPN: &str = "Loopback did not return the probe to Swipterm. Check Local Network access and the VPN. \
+                          For WireGuard, check 51820/udp in swipterm port list while siboot X runs.";
+#[cfg(not(any(target_arch = "wasm32", feature = "swipterm")))]
 pub const NO_VPN: &str = "Loopback isn't on. Turn it on in Clash Mi or WireGuard, then try again.";
 /// rootshell's WebAssembly build has no WireGuard server: LocalDevVPN only.
 #[cfg(target_arch = "wasm32")]
@@ -257,7 +263,15 @@ pub async fn vpn_up(tries: u32, log: bool) -> bool {
     if let Some(up) = *FAKE_VPN.lock().unwrap_or_else(|e| e.into_inner()) {
         return up;
     }
-    let host = override_endpoint().map_or_else(|| loopback_ip(), |(h, _)| h);
+    let endpoint = override_endpoint();
+    let host = endpoint.as_ref().map_or_else(loopback_ip, |(h, _)| h.clone());
+    #[cfg(feature = "swipterm")]
+    if endpoint.is_none() && crate::netlinks::is_own(&host) {
+        if log {
+            logf!("Swipterm: {host} is local. Check Settings › Device IP (default {LOOPBACK}).");
+        }
+        return false;
+    }
     for at in 0..tries {
         if at > 0 {
             rt::time::sleep(Duration::from_millis(300)).await;
@@ -266,9 +280,16 @@ pub async fn vpn_up(tries: u32, log: bool) -> bool {
         // connections, not datagrams, and the datagram's 600 ms would be
         // waited at every check otherwise.
         // Through a full-tunnel VPN too, whose loopback-address does the same.
-        let order = if ECHO.load(Ordering::Relaxed) == ECHO_TCP || crate::netlinks::full_tunnel() { [ECHO_TCP, ECHO_UDP] } else { [ECHO_UDP, ECHO_TCP] };
+        let tcp_first = ECHO.load(Ordering::Relaxed) == ECHO_TCP
+            || (!cfg!(feature = "swipterm") && crate::netlinks::full_tunnel());
+        let order = if tcp_first { [ECHO_TCP, ECHO_UDP] } else { [ECHO_UDP, ECHO_TCP] };
         for kind in order {
             if echo(&host, kind, log).await {
+                #[cfg(feature = "swipterm")]
+                if log {
+                    let transport = if kind == ECHO_TCP { "TCP" } else { "UDP" };
+                    logf!("Swipterm: {transport} loopback verified at {host}");
+                }
                 ECHO.store(kind, Ordering::Relaxed);
                 return true;
             }
@@ -278,14 +299,16 @@ pub async fn vpn_up(tries: u32, log: bool) -> bool {
 }
 
 /// Which echo `vpn_up` got an answer to last.
-static ECHO: AtomicU8 = AtomicU8::new(ECHO_UDP);
+static ECHO: AtomicU8 = AtomicU8::new(if cfg!(feature = "swipterm") { ECHO_TCP } else { ECHO_UDP });
 const ECHO_UDP: u8 = 0;
 const ECHO_TCP: u8 = 1;
 
 async fn echo(host: &str, kind: u8, log: bool) -> bool {
     if kind == ECHO_UDP {
         let word = format!("siboot X {}", hex::encode(rand::random::<[u8; 8]>()));
-        match crate::net::udp_echo(host, word.as_bytes(), Duration::from_millis(600)).await {
+        // Allow a full 500 ms mirror polling interval and a retransmit.
+        let wait = Duration::from_millis(if cfg!(feature = "swipterm") { 1100 } else { 600 });
+        match crate::net::udp_echo(host, word.as_bytes(), wait).await {
             Ok(true) => return true,
             Ok(false) if log => logf!("device: nothing came back from {host}"),
             Err(e) if log => logf!("device: {host}: {e}"),
@@ -294,7 +317,7 @@ async fn echo(host: &str, kind: u8, log: bool) -> bool {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    match crate::net::tcp_echo(host, Duration::from_millis(800)).await {
+    match crate::net::tcp_echo(host, Duration::from_millis(if cfg!(feature = "swipterm") { 1600 } else { 800 })).await {
         Ok(true) => return true,
         Ok(false) if log => logf!("device: no connection came back from {host}"),
         Err(e) if log => logf!("device: {host}: {e}"),
@@ -411,6 +434,10 @@ fn bonjour_ports() -> Vec<u16> {
     list
 }
 
+#[cfg(feature = "swipterm")]
+pub const NOT_FOUND: &str = "The iPhone's pairing service did not answer. Use a sideload or debug build of Swipterm \
+                             for device pairing and check Wi-Fi.";
+#[cfg(not(feature = "swipterm"))]
 pub const NOT_FOUND: &str = "The iPhone's pairing service does not answer. Restart the iPhone, then try again.";
 pub const SEARCHING: &str = "Looking for the iPhone's pairing service";
 

@@ -740,12 +740,16 @@ fn open_page(url: &str) {
 /// at most. ../ish/README.md says the same in more words.
 #[cfg(feature = "swipterm")]
 const CHECKLIST: &[&str] = &[
-    "Before you start (experimental):",
-    "1. Enable iOS Developer Mode",
-    "2. Use swipterm caffeinate if available",
-    "3. Forward the WebUI port if needed",
-    "4. Use a valid device pairing file",
-    "5. Guest-to-iOS networking is unverified",
+    "Swipterm setup:",
+    "1. Use the sideload or debug",
+    "   build for device pairing.",
+    "2. Join Wi-Fi. Allow Swipterm",
+    "   access to the local network.",
+    "3. Connect LocalDevVPN or use",
+    "   Loopback.conf in WireGuard.",
+    "4. Import a remote pairing file",
+    "   in Tools > Pairing.",
+    "5. Enable iOS Developer Mode.",
 ];
 
 #[cfg(all(feature = "ish", not(feature = "swipterm")))]
@@ -876,7 +880,7 @@ async fn open() -> i32 {
     say(if cfg!(feature = "swipterm") { "siboot X runs in Swipterm. It quits" } else if cfg!(feature = "ish") { "siboot X runs in iSH. It quits" } else { "siboot X runs in this tab. It quits" });
     say(&style(DIM, "after 10 idle minutes, with Quit"));
     say(&style(DIM, "in its Settings, or with Ctrl-C."));
-    #[cfg(feature = "ish")]
+    #[cfg(all(feature = "ish", not(feature = "swipterm")))]
     rt::spawn(say_background());
     let _ = web::serve(app::App::new(), listener, running.key).await;
     0
@@ -885,7 +889,7 @@ async fn open() -> i32 {
 /// Whether iSH keeps running behind Safari, said in the terminal while it's
 /// still in front: iOS gives a position within seconds where it's allowed.
 /// Otherwise what to turn on, and again once it's on.
-#[cfg(feature = "ish")]
+#[cfg(all(feature = "ish", not(feature = "swipterm")))]
 async fn say_background() {
     use rootshell::keepalive;
     for _ in 0..24 {
@@ -1018,7 +1022,7 @@ fn speed() -> Result<(), String> {
             say(&format!("RSA signature {:.3} s", t.elapsed().as_secs_f64()));
         }
     }
-    #[cfg(feature = "ish")]
+    #[cfg(ish_x86)]
     timed("both of 4 files", &mut || { fast::files::digests(&data.chunks(data.len() / 4).collect::<Vec<_>>()); });
     timed("sha1", &mut || { use sha1::Digest; std::hint::black_box(sha1::Sha1::digest(&data)); });
     timed("sha256", &mut || { use sha2::Digest; std::hint::black_box(sha2::Sha256::digest(&data)); });
@@ -1040,7 +1044,7 @@ fn speed() -> Result<(), String> {
     }
     #[cfg(feature = "ish")]
     timed("tls-psk", &mut || device::tls_psk::sealing(&data));
-    #[cfg(feature = "ish")]
+    #[cfg(ish_x86)]
     for bytes in [16, 32] {
         let gcm = fast::gcm::Gcm::new(&vec![7; bytes]);
         timed(&format!("fast aes-{}-gcm", bytes * 8), &mut || for part in data.chunks(16384) { std::hint::black_box(gcm.seal(&[1; 12], b"", &mut part.to_vec())); });

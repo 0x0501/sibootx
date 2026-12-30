@@ -400,6 +400,10 @@ pub fn wifi_joined(text: &str) -> bool {
 
 /// This device's own addresses for the A record, and where they came from.
 pub fn own_addresses() -> (Vec<[u8; 4]>, &'static str) {
+    if cfg!(feature = "swipterm") {
+        let addresses = crate::netlinks::swipterm_host().map(|ip| ip.octets()).into_iter().collect();
+        return (addresses, "SIBOOTX_HOST_IP");
+    }
     // iSH runs no `ifconfig` (it has no interface list to show), but its
     // sockets are iOS's: the address iOS sends from toward the mDNS group,
     // or toward the internet, is the Wi-Fi's while Wi-Fi is joined

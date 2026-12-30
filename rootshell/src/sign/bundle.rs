@@ -801,14 +801,14 @@ impl Ipa {
             self.files.range(prefix.clone()..).take_while(move |(p, _)| p.starts_with(&prefix))
                 .filter(move |(p, e)| **p != main && !e.symlink && e.digests.get().is_none()).map(|(_, e)| e)
         }).collect();
-        #[cfg(feature = "ish")]
+        #[cfg(ish_x86)]
         {
             let files: Vec<&[u8]> = due.iter().map(|e| &e.data[..]).collect();
             for (e, d) in due.iter().zip(crate::fast::files::digests(&files)) {
                 let _ = e.digests.set(d);
             }
         }
-        #[cfg(not(feature = "ish"))]
+        #[cfg(not(ish_x86))]
         for e in due {
             crate::rt::check_in();
             e.digests();

@@ -66,4 +66,4 @@ jobs:
             dist/sibootx-aarch64 dist/SHA256SUMS dist/install.sh \
             --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease \
             --title "Swipterm Alpine ARM64 $TAG" \
-            --notes "Unofficial experimental ARM64-musl build from $GITHUB_SHA. CI checks ELF architecture, static linkage, CLI version and iSH updater isolation. Physical iPhone, Safari, Apple Account, pairing and IPA installation have not been tested. Review the source before using credentials."
+            --notes "Unofficial ARM64-musl build from $GITHUB_SHA. Use a Swipterm sideload or debug build for device pairing. CI checks port mirroring, Loopback probes, static linkage, CLI version and updater isolation. Physical iPhone connectivity, Apple sign-in and IPA installation need device testing."

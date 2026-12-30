@@ -175,6 +175,9 @@ pub async fn run_with(events: mpsc::UnboundedSender<Event>, target: Option<[u8; 
         .map_err(|e| format!("cannot save the host identity: {e}"))?;
     let (addresses, from) = mdns::own_addresses();
     if addresses.is_empty() {
+        if cfg!(feature = "swipterm") {
+            return Err("Import a remote pairing file in Tools › Pairing, or restart siboot X with SIBOOTX_HOST_IP set to this iPhone’s Wi-Fi IPv4 address for Settings pairing.".into());
+        }
         return Err("siboot X can't find this iPhone's Wi-Fi address. Join Wi-Fi, then quit siboot X and open it \
                     again.".into());
     }
@@ -192,8 +195,8 @@ pub async fn run_with(events: mpsc::UnboundedSender<Event>, target: Option<[u8; 
         service: format!("{}.local", host::SERVICE_TYPE), instance: identity.identifier.clone(),
         host: format!("{label}.local"), addresses, port, txt: host::txt_records(&identity, DISPLAY_NAME),
     }, target, other).map_err(|e| if cfg!(feature = "ish") {
-        format!("Couldn't announce \"Pair with siboot X\" to Settings from iSH ({e}). Check Wi-Fi, or import a \
-                 pairing file instead: Tools › Pairing › Import pairing file.")
+        format!("Couldn't announce \"Pair with siboot X\" to Settings from {} ({e}). Check Wi-Fi, or import a \
+                 pairing file instead: Tools › Pairing › Import pairing file.", crate::rootshell::HOST)
     } else {
         format!("cannot announce the pairing host on the network: {e}")
     })?;

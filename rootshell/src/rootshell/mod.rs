@@ -129,8 +129,7 @@ impl std::fmt::Display for Errno {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let words = match self.0 {
             errno::EADDRINUSE => "address in use",
-            errno::EACCES => if cfg!(feature = "ish") { "not allowed (Local Network access for iSH?)" }
-                             else { "not allowed (Local Network access for rootshell?)" },
+            errno::EACCES => return write!(f, "not allowed (Local Network access for {HOST}?) ({HOST} errno {})", self.0),
             errno::EAGAIN => "nothing came in time",
             errno::EBADF => "no such socket",
             errno::ECONNREFUSED => "refused",

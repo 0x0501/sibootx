@@ -15,6 +15,8 @@
 
 </div>
 
+> This fork adds an experimental Alpine ARM64 build for **Swipterm**. See the [Swipterm setup and Loopback checks](swipterm/README.md) for the installer and device pairing requirements.
+
 ---
 
 **siboot X** ([iamgasgass/sibootX](https://github.com/iamgasgass/sibootX)) is a fork of

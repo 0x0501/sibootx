@@ -264,7 +264,7 @@ pub fn put_in_place(files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
 /// iSH's files under On My iPhone › iSH › root), and its Downloads.
 fn folders() -> Vec<(PathBuf, String)> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/root"));
-    let label = |p: &std::path::Path| format!("iSH › {}", p.display());
+    let label = |p: &std::path::Path| format!("{} › {}", crate::rootshell::HOST, p.display());
     vec![(home.clone(), label(&home)), (home.join("Downloads"), label(&home.join("Downloads"))),
          (state::home(), "siboot X's folder".into())]
 }

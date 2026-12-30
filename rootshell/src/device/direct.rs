@@ -45,6 +45,9 @@ const LOOK_WAIT: Duration = Duration::from_millis(1500);
 /// same addresses.
 pub const HOLD: Duration = Duration::from_secs(5 * 60);
 
+#[cfg(feature = "swipterm")]
+pub const NO_ADDRESS: &str = "For Direct Connection, start siboot X with SIBOOTX_HOST_IP set to this iPhone’s Wi-Fi IPv4 address.";
+#[cfg(not(feature = "swipterm"))]
 pub const NO_ADDRESS: &str = "This iPhone has no Wi-Fi or Personal Hotspot address. Join Wi-Fi, or, on mobile data, turn \
                               on Personal Hotspot with Wi-Fi left on.";
 pub const LOCKED: &str = "This iPhone is locked. Unlock it, then try again.";

@@ -98,9 +98,9 @@ fn pem(record: &Dictionary, key: &str) -> Result<Vec<u8>, LockdownError> {
 }
 
 fn provider() -> Arc<CryptoProvider> {
-    #[cfg(feature = "ish")]
+    #[cfg(ish_x86)]
     return crate::fast::gcm::provider();
-    #[cfg(not(feature = "ish"))]
+    #[cfg(not(ish_x86))]
     {
         static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
         PROVIDER.get_or_init(|| Arc::new(rustls_rustcrypto::provider())).clone()
@@ -144,7 +144,7 @@ impl ServerCertVerifier for AnyCertificate {
 }
 
 /// The verifier that takes any certificate, for the tests of the suites.
-#[cfg(all(test, feature = "ish"))]
+#[cfg(all(test, ish_x86))]
 pub fn any_certificate() -> Arc<dyn ServerCertVerifier> {
     Arc::new(AnyCertificate(provider()))
 }

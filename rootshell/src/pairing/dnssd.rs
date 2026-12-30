@@ -162,8 +162,8 @@ pub fn ensure_started(own: [u8; 4]) -> Result<Arc<Server>, String> {
         return Ok(s.clone());
     }
     let server = Server::start(own, 53, upstreams(own)).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AddrInUse => "port 53 is taken by another program in iSH".to_string(),
-        std::io::ErrorKind::PermissionDenied => "iOS didn't let iSH use port 53".to_string(),
+        std::io::ErrorKind::AddrInUse => format!("port 53 is taken by another program in {}", crate::rootshell::HOST),
+        std::io::ErrorKind::PermissionDenied => format!("{} couldn't get permission to use port 53", crate::rootshell::HOST),
         _ => e.to_string(),
     })?;
     logf!("dns: serving {DOMAIN} on {}:53, passing the rest to {:?}", Ipv4Addr::from(own), server.upstreams);

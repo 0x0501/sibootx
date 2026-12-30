@@ -21,7 +21,11 @@
 //! differs isn't used, and RustCrypto's takes its place.
 
 pub mod deflate;
+#[cfg(ish_x86)]
 pub mod files;
+#[cfg(ish_x86)]
 pub mod gcm;
+#[cfg(ish_x86)]
 pub mod sha1;
+#[cfg(ish_x86)]
 pub mod sha256;

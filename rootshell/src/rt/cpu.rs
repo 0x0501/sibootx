@@ -84,7 +84,7 @@ pub fn pace(main: bool) {
             static LAST: Mutex<Option<Instant>> = Mutex::new(None);
             let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
             if last.is_none_or(|t| t.elapsed() >= WINDOW) {
-                crate::logf!("cpu: {} s in the last minute: resting in between, for iOS to let iSH go on", MOST.as_secs());
+                crate::logf!("cpu: {} s in the last minute: resting in between, for iOS to let {} go on", MOST.as_secs(), crate::rootshell::HOST);
                 *last = Some(Instant::now());
             }
         }

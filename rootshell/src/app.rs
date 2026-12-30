@@ -71,6 +71,8 @@ const LOOPBACK_STEPS: &[&str] = &[
     "Turn on Loopback in WireGuard, then come back and tap Continue.",
 ];
 const LOOPBACK_NOTES: &[&str] = &[
+    #[cfg(feature = "swipterm")]
+    "Use Swipterm’s sideload or debug build for pairing. Allow Local Network access. For WireGuard, check that swipterm port list shows 51820/udp forwarded.",
     "WireGuard works only while siboot X runs.",
     "Still have LocalDevVPN? Connecting it works too.",
     "Or Clash Mi: add its Loopback profile (iamgasgass.github.io/iLoaderX/loopback.html) and Connect it.",
@@ -1249,7 +1251,7 @@ impl App {
         }
         if others == 0 {
             let last = crate::mdns::LAST.lock().ok().and_then(|l| l.clone()).unwrap_or_default();
-            return Ok(crate::mdns::why_none(&last, &own, if cfg!(feature = "ish") { "iSH" } else { "rootshell" }));
+            return Ok(crate::mdns::why_none(&last, &own, crate::rootshell::HOST));
         }
         let text = format!("{others} other iPhone{} on this Wi-Fi.", if others == 1 { "" } else { "s" });
         Ok(if moved.is_empty() { text } else { format!("{text} New address for {}.", moved.join(", ")) })
@@ -4568,7 +4570,7 @@ fn host_info() -> Json {
         let stopped = keepalive::last_hold().filter(|h| h.at.elapsed().is_ok_and(|d| d.as_secs() < 600))
             .filter(|h| h.secs >= 30 || !keepalive::working()) // short, and over: the log has it
             .map(|h| json!({"number": h.number, "secs": h.secs}));
-        json!({"name": crate::rootshell::HOST, "ish": true, "background": keepalive::working(),
+        json!({"name": crate::rootshell::HOST, "ish": !cfg!(feature = "swipterm"), "background": keepalive::working(),
                "missing": keepalive::missing(), "stopped": stopped})
     }
     #[cfg(not(feature = "ish"))]
@@ -4654,6 +4656,9 @@ fn pairing_question() -> Question {
             ],
             notes: vec![
                 "No Developer Mode in Settings? It appears once pairing starts.".into(),
+                #[cfg(feature = "swipterm")]
+                "For Settings pairing, start siboot X with SIBOOTX_HOST_IP set to this iPhone’s Wi-Fi IPv4 address.".into(),
+                #[cfg(not(feature = "swipterm"))]
                 "Keep Location for iSH on Always, or siboot X stops while you're in Settings.".into(),
                 "No Pair with siboot X after a minute? Import a pairing file instead (from LL Pair: Developer \
                  Mode, SideStore or StikDebug, or one a computer made).".into(),

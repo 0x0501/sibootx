@@ -7,12 +7,19 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(test, not(feature = "swipterm")))]
+use std::time::Instant;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::rootshell::{self as rs, Errno};
 use crate::rt::io::{Door, Sock};
+
+#[cfg(feature = "swipterm")]
+mod swipterm;
+#[cfg(feature = "swipterm")]
+pub use swipterm::{tcp_echo, udp_echo};
 
 /// A connected TCP stream (plain, or TLS by rootshell).
 pub struct TcpStream {
@@ -176,6 +183,7 @@ pub fn in_use(port: u16) -> bool {
 /// LocalDevVPN) hands every packet for its address back to the device with only the addresses swapped
 /// (device/session.rs `route`), so through it the datagram arrives at this
 /// very socket; without it nothing does. The other tasks run while it waits.
+#[cfg(not(feature = "swipterm"))]
 pub async fn udp_echo(host: &str, data: &[u8], wait: Duration) -> io::Result<bool> {
     let fd = rs::socket(rs::SOCK_DGRAM).map_err(Errno::io)?;
     let sock = Sock::new(fd);
@@ -219,7 +227,7 @@ pub async fn udp_echo(host: &str, data: &[u8], wait: Duration) -> io::Result<boo
 /// meanwhile, so the others run (WireGuard's server among them, which
 /// answers it in iSH). Not in rootshell's WebAssembly build, which has
 /// neither.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "swipterm")))]
 pub async fn tcp_echo(host: &str, wait: Duration) -> io::Result<bool> {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     let ip: IpAddr = match host.parse() {

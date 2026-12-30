@@ -1693,6 +1693,7 @@ function requirement() {
     : card(h('div', {class: 'req'}, icon('warn', 'negative'), h('div', {class: 'text'},
         h('div', {class: 'strong'}, why ? 'Couldn’t connect to this iPhone' : 'Turn on Loopback'),
         why && [meta(why), meta('Try the other network first: join Wi-Fi, or turn on Personal Hotspot. Loopback is the backup.')],
+        IN_SWIPTERM() && meta('Allow Local Network access for Swipterm. For WireGuard, check 51820/udp with swipterm port list.'),
         (!why || S.loopback.server === 'taken') && meta(S.loopback.server === 'taken' ? 'Another app holds WireGuard’s port: swipe SideStore and iLoader X away.'
                                            : 'siboot X reaches this iPhone through Loopback, a VPN in WireGuard.'),
         h('button', {class: 'linkish', type: 'button', onclick: () => localPopup({loopback: true})}, icon('link'), 'Set up Loopback'),
@@ -2604,6 +2605,7 @@ function directCard() {
   const state = !D.file ? 'Needs a Lockdown file' : !D.on ? 'Off' : d.direct ? 'Answers at ' + d.direct
     : D.held ? 'Didn’t open; tried again in a few minutes' : d.direct === '' ? 'Not available now' : 'Not checked';
   return card(sectionTitle('wifi', 'Direct Connection'),
+    IN_SWIPTERM() && meta('Start siboot X with SIBOOTX_HOST_IP set to the iPhone’s Wi-Fi IPv4 address.'),
     meta('Reaches this iPhone without a VPN, on Wi-Fi, or on mobile data with Personal Hotspot on and Wi-Fi left on. It takes ' +
          'a Lockdown pairing file, made once on a computer. Loopback is used when it isn’t available.'),
     !D.file && steps([
@@ -2631,6 +2633,7 @@ function pairingBody() {
   return [
     taskBox('pairing'),
     card(sectionTitle('phone', 'This iPhone'),
+      IN_SWIPTERM() && meta('Device pairing requires the sideload or debug build of Swipterm. Use a remote pairing file for Loopback.'),
       d.paired ? h('div', {class: 'rows'}, kv('Name', d.name || 'iPhone'), kv('Model', d.model), kv('iOS', d.ios), kv('UDID', d.udid),
                    kv('Pairing file', d.imported))
                : meta(own ? 'Not paired yet.' : 'iOS ' + S.this_ios + ' can’t pair with itself: that takes iOS 27. Import a pairing file made on a computer instead.'),
@@ -3865,11 +3868,11 @@ function aboutBody() {
   return [
     card(h('p', null, 'siboot X installs iLoader X, SideStore, LiveContainer, Madeira, AltStore or any IPA on this iPhone, ' +
                       'with no computer, and has iLoader X’s tools.'),
-      meta((IN_SWIPTERM() ? 'It runs in Swipterm. Run swipterm caffeinate to keep it running behind Safari.'
+      meta((IN_SWIPTERM() ? 'Keep Swipterm running behind Safari. Update this build with swipterm/install.sh.'
                      : IN_ISH() ? 'It runs in iSH and shows this page in Safari. Keep Location for iSH on Always so it keeps running.'
                      : 'It runs in rootshell and shows this page in Safari. Keep rootshell’s Location Diary Mode on so it keeps running.'))),
     card(sectionTitle('about', 'siboot X ' + S.version), taskBox('about'),
-      h('div', {class: 'btns'}, secondary('Check for updates', () => act('update'), {icon: 'refresh', disabled: busy()}))),
+      !IN_SWIPTERM() && h('div', {class: 'btns'}, secondary('Check for updates', () => act('update'), {icon: 'refresh', disabled: busy()}))),
     card(sectionTitle('heart', 'Thanks to'), h('div', {class: 'rows'},
       credit('iLoader X', 'The app siboot X installs first', 'https://github.com/iamgasgass/iLoaderX'),
       credit('siboot', 'What siboot X is a fork of, by FrizzleM (MIT)', 'https://github.com/FrizzleM/siboot'),
@@ -4403,6 +4406,8 @@ function loopbackPopup() {
       S.device.vpn === true && h('p', {class: 'msg'}, 'Loopback is on.'),
       L.server === 'taken' && h('p', {class: 'msg'}, 'Another app holds WireGuard’s port (SideStore or iLoader X), ' +
                                                      'so siboot X can’t answer it: swipe that app away in the App Switcher.'),
+      IN_SWIPTERM() && notes(['Allow Local Network access and keep Swipterm running. Use the sideload or debug build for device pairing.',
+                              'Run swipterm port list in a second terminal. If 51820/udp is off, run swipterm port forward 51820/udp.']),
       notes(['WireGuard works only while siboot X runs.', 'Still have LocalDevVPN? Connecting it works too.',
              'Or Clash Mi: add its Loopback profile (iamgasgass.github.io/iLoaderX/loopback.html) and Connect it.'])],
     actions: [primary('Check again', () => act('check')), secondary('Close', closeLocal)]});

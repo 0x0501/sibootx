@@ -572,13 +572,15 @@ fn run(shared: &Shared, address: SocketAddrV4) {
                         None
                     }
                 };
+                // The guest can finish a loopback probe as soon as the
+                // reply goes out. Publish the transport before that happens.
+                if let Some(seen) = noise.seen {
+                    shared.state.lock().unwrap_or_else(|e| e.into_inner()).seen = Some(seen);
+                }
                 if let Some(reply) = reply {
                     if let Err(e) = sock.send_to(&reply, from) {
                         logf!("WireGuard: couldn't answer {from}: {e}");
                     }
-                }
-                if let Some(seen) = noise.seen {
-                    shared.state.lock().unwrap_or_else(|e| e.into_inner()).seen = Some(seen);
                 }
             }
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}

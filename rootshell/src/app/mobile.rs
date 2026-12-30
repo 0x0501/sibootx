@@ -583,7 +583,10 @@ impl App {
         self.mobile_log(&format!("offered for {name} ({}{}).", links.summary(),
                                  if unknown { "; the pairing port refused" } else { "" }));
         self.set_mobile(|m| m.note = false);
-        let message = if unknown {
+        let message = if unknown && cfg!(feature = "swipterm") {
+            "The pairing port refused the connection. If you joined Wi-Fi, choose This iPhone Is on Wi-Fi. \
+             Device pairing requires a sideload or debug build of Swipterm."
+        } else if unknown {
             "The iPhone's pairing port refused siboot X. iOS does that on mobile data without Wi-Fi, and in iSH siboot X \
              can't always tell Wi-Fi from mobile data."
         } else {

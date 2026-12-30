@@ -595,7 +595,11 @@ pub fn page_hashes(body: &[u8], known: impl Fn(usize) -> Option<[u8; 32]>) -> Ve
     }
     let hashed = crate::rt::side_by_side(&runs, &|| {}, |&(from, to)| {
         crate::rt::check_in();
-        crate::fast::sha256::pages(&body[from * PAGE..(to * PAGE).min(body.len())])
+        let pages = &body[from * PAGE..(to * PAGE).min(body.len())];
+        #[cfg(ish_x86)]
+        return crate::fast::sha256::pages(pages);
+        #[cfg(not(ish_x86))]
+        pages.chunks(PAGE).map(|page| <[u8; 32]>::from(Sha256::digest(page))).collect::<Vec<_>>()
     });
     for (&(from, _), hashes) in runs.iter().zip(hashed) {
         for (i, h) in hashes.into_iter().enumerate() {

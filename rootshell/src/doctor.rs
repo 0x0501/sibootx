@@ -34,7 +34,20 @@ pub async fn report(checks: bool) -> String {
         ($k:expr, $v:expr) => {{ let v: String = $v; let _ = writeln!(out, "{:<11} {v}", $k); }};
     }
     add!(&format!("siboot X {}", env!("CARGO_PKG_VERSION")), if checks { "checks".into() } else { "log".into() });
-    add!("host", if cfg!(feature = "ish") { "iSH (i586)".to_string() } else { crate::rootshell::HOST.to_string() });
+    add!("host", host().to_string());
+    #[cfg(feature = "swipterm")]
+    {
+        use crate::device::wireguard;
+        let (status, seen) = wireguard::status();
+        let state = match status {
+            wireguard::STATUS_ANSWERING => "listening in Linux",
+            wireguard::STATUS_TAKEN => "port busy in Linux",
+            _ => "stopped",
+        };
+        let traffic = seen.map_or_else(|| "no packets yet".into(), |age| format!("last packet {} s ago", age.as_secs()));
+        add!("WireGuard", format!("{} {state}, {traffic}", wireguard::ADDRESS));
+        add!("guest", crate::netlinks::links().summary());
+    }
     add!("home", state::home().display().to_string());
     // iSH's Direct Connection needs neither Loopback nor a VPN: it's looked at first.
     #[cfg(feature = "ish")]
@@ -54,6 +67,7 @@ pub async fn report(checks: bool) -> String {
     let straight = false;
     let route = session::route().await;
     add!("connection", match route {
+        Ok(()) if cfg!(feature = "swipterm") => format!("Loopback verified at {}", session::loopback_ip()),
         Ok(()) => "Wi-Fi and Loopback".into(),
         Err(_) if straight => "Direct Connection (Loopback isn't on, nor needed)".into(),
         Err(e) => e.to_string(),
@@ -69,7 +83,8 @@ pub async fn report(checks: bool) -> String {
         Some(r) if !direct::enabled() => add!("direct", format!("off (Lockdown file {})", r.imported.unwrap_or_default())),
         Some(_) => {
             if direct.is_empty() {
-                add!("direct", "no Wi-Fi or Personal Hotspot address".into());
+                let why = if cfg!(feature = "swipterm") { direct::NO_ADDRESS } else { "no Wi-Fi or Personal Hotspot address" };
+                add!("direct", why.into());
             }
             for (host, said) in direct {
                 vpn |= said.is_ok(); // without the loopback
@@ -175,10 +190,19 @@ const ISSUES: &str = "https://github.com/iamgasgass/sibootX/issues/new";
 const URL_LIMIT: usize = 7800;
 const PASTE: &str = "Paste the report siboot X copied here.";
 
+fn host() -> &'static str {
+    if cfg!(feature = "swipterm") {
+        "Swipterm (ARM64)"
+    } else if cfg!(feature = "ish") {
+        "iSH (i586)"
+    } else {
+        crate::rootshell::HOST
+    }
+}
+
 /// siboot X and where it runs, in one line.
 fn environment() -> String {
-    format!("siboot X {} (iSH) · {}", env!("CARGO_PKG_VERSION"),
-            if cfg!(feature = "ish") { "iSH (i586)" } else { crate::rootshell::HOST })
+    format!("siboot X {} · {}", env!("CARGO_PKG_VERSION"), host())
 }
 
 /// The log's first line: siboot X's version, where it runs and this iPhone's

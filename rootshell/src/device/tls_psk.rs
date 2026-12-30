@@ -5,7 +5,7 @@
 
 use aes::cipher::generic_array::{typenum::U16, GenericArray};
 use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, InnerIvInit, KeyInit};
-#[cfg(any(not(feature = "ish"), test))]
+#[cfg(any(not(ish_x86), test))]
 use aes::cipher::BlockEncrypt;
 use hmac::{Hmac, Mac};
 use sha2::Digest;
@@ -145,7 +145,7 @@ pub struct Keys {
     mac: Vec<u8>,
     cipher: Cipher,
     /// The same key for iSH, where the tables are many times as fast.
-    #[cfg(feature = "ish")]
+    #[cfg(ish_x86)]
     tables: crate::fast::gcm::Aes,
     seq: u64,
 }
@@ -157,7 +157,7 @@ pub struct Keys {
 /// record at a time, most of that work was wasted, and it was most of an
 /// upload's time on a slow CPU. `records`:
 /// (offset of the IV in `buf`, length of the padded plaintext after it).
-#[cfg(any(not(feature = "ish"), test))]
+#[cfg(any(not(ish_x86), test))]
 fn cbc_lockstep<C: BlockEncrypt<BlockSize = U16>>(cipher: &C, buf: &mut [u8], records: &[(usize, usize)]) {
     const AT_ONCE: usize = 8;
     let mut blocks = [GenericArray::<u8, U16>::default(); AT_ONCE];
@@ -183,7 +183,7 @@ fn cbc_lockstep<C: BlockEncrypt<BlockSize = U16>>(cipher: &C, buf: &mut [u8], re
 }
 
 /// `cbc_lockstep` by tables, a record at a time: they gain nothing from more.
-#[cfg(feature = "ish")]
+#[cfg(ish_x86)]
 fn cbc_tables(aes: &crate::fast::gcm::Aes, buf: &mut [u8], records: &[(usize, usize)]) {
     let word = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("four bytes"));
     for &(iv, len) in records {
@@ -205,7 +205,7 @@ impl Keys {
             Suite::Aes128Sha => Cipher::Aes128(aes::Aes128::new_from_slice(key).expect("a 16-byte key")),
         };
         Keys { suite, mac: mac.to_vec(), cipher,
-               #[cfg(feature = "ish")]
+               #[cfg(ish_x86)]
                tables: crate::fast::gcm::Aes::new(key),
                seq: 0 }
     }
@@ -229,9 +229,9 @@ impl Keys {
             out.extend_from_slice(&mac);
             out.extend(std::iter::repeat_n((pad - 1) as u8, pad));
         }
-        #[cfg(feature = "ish")]
+        #[cfg(ish_x86)]
         cbc_tables(&self.tables, out, &records);
-        #[cfg(not(feature = "ish"))]
+        #[cfg(not(ish_x86))]
         match &self.cipher {
             Cipher::Aes256(c) => cbc_lockstep(c, out, &records),
             Cipher::Aes128(c) => cbc_lockstep(c, out, &records),

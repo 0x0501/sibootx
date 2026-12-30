@@ -107,9 +107,29 @@ pub fn forget_tunnel() {
     }
 }
 
-/// 198.18.0.0/15, which mihomo apps give their TUN: never a network's own.
+// SwiptermKit internal/netstack/stack.go. Linux sees the guest address
+// whether iOS uses Wi-Fi or cellular, including with no VPN at all.
+fn swipterm_guest(a: IpAddr) -> bool {
+    cfg!(feature = "swipterm") && match a {
+        IpAddr::V4(v) => v.octets() == [100, 115, 92, 2],
+        IpAddr::V6(v) => v.segments() == [0xfd53, 0x7769, 0x7074, 0, 0, 0, 0, 2],
+    }
+}
+
+const SWIPTERM_GATEWAY: Ipv4Addr = Ipv4Addr::new(100, 115, 92, 1);
+
+/// Only iOS knows its LAN address. Use the user's explicit address for
+/// Direct Connection and Bonjour, never the VM's address.
+pub fn swipterm_host() -> Option<Ipv4Addr> {
+    let ip = std::env::var("SIBOOTX_HOST_IP").ok()?;
+    let addr = ip.parse::<Ipv4Addr>().ok()?;
+    (crate::devices::valid_ipv4(&ip) && !tunnel_or_local(addr.into()) && !tunnel_range(addr.into())
+        && addr != SWIPTERM_GATEWAY).then_some(addr)
+}
+
+/// Virtual addresses that don't identify a physical network.
 fn tunnel_range(a: IpAddr) -> bool {
-    matches!(a, IpAddr::V4(v) if v.octets()[0] == 198 && (18..20).contains(&v.octets()[1]))
+    swipterm_guest(a) || matches!(a, IpAddr::V4(v) if v.octets()[0] == 198 && (18..20).contains(&v.octets()[1]))
 }
 
 /// The addresses the user said were Wi-Fi, in ~/.sibootx.
@@ -165,6 +185,9 @@ const HOTSPOT: Ipv4Addr = Ipv4Addr::new(172, 20, 10, 1);
 /// networks. A program can bind only an address the iPhone has.
 #[cfg(feature = "ish")]
 pub fn own_hosts() -> Vec<Ipv4Addr> {
+    if cfg!(feature = "swipterm") {
+        return swipterm_host().into_iter().collect();
+    }
     let mut found = Vec::new();
     for to in [[224, 0, 0, 251], [1, 1, 1, 1], [192, 168, 1, 1], [192, 168, 0, 1], [172, 16, 0, 1], [10, 0, 0, 1], [172, 20, 10, 2]] {
         if let Some(IpAddr::V4(a)) = source((Ipv4Addr::from(to), 5353).into()) {
@@ -207,6 +230,9 @@ pub fn guess(v4: Option<Ipv4Addr>, v6: Option<Ipv6Addr>) -> Option<bool> {
     if let Some(a) = addr {
         if let Some((_, wifi)) = told().iter().find(|(x, _)| *x == a) {
             return Some(*wifi);
+        }
+        if swipterm_guest(a) {
+            return None;
         }
         if !tunnel_range(a) && wifi_saved().contains(&a) {
             return Some(true);
@@ -410,7 +436,10 @@ fn unsure(l: &Links) -> bool {
 /// port refuses does. Only shown: no dial goes by it, as on Wi-Fi a port
 /// never seen (after a restart) looks the same.
 pub async fn seems_mobile() -> bool {
-    unsure(&links()) && sign().await == Sign::Online
+    let current = links();
+    // A missing pairing reply can also mean the host build restricts
+    // device connections. It says nothing about the iPhone's Wi-Fi.
+    !current.addr.is_some_and(swipterm_guest) && unsure(&current) && sign().await == Sign::Online
 }
 
 /// Whether the address leaves mobile data untold (`seems_mobile`).
@@ -535,6 +564,22 @@ pub fn fake_tunnel(answers: Option<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "swipterm")]
+    #[test]
+    fn vm_addresses_do_not_identify_the_iphone_or_its_network() {
+        let _home = crate::state::test_home();
+        let guest = Ipv4Addr::new(100, 115, 92, 2);
+        assert_eq!(guess(Some(guest), None), None);
+        assert_eq!(guess(None, Some("fd53:7769:7074::2".parse().unwrap())), None);
+        assert!(hosts_among(&[guest]).is_empty());
+        assert!(is_own("100.115.92.2"));
+        assert!(is_own("100.115.92.1"));
+        assert!(is_own("0.0.0.0"));
+        assert!(is_own("127.0.0.1"));
+        assert!(!is_own("10.7.0.1"));
+        assert_eq!(guess(Some(Ipv4Addr::new(100, 72, 1, 9)), None), Some(false));
+    }
 
     /// Direct Connection's addresses: Wi-Fi's, the hotspot's, then one that
     /// says nothing; never mobile data's or a loopback's.
@@ -671,9 +716,15 @@ mod tests {
     }
 }
 
-/// Whether `ip` is an address of this iPhone: only those can be bound.
+/// A probe to a local address can reach its own listener without a VPN.
+/// Swipterm also routes the gateway to the host's loopback interface.
 pub fn is_own(ip: &str) -> bool {
-    ip.parse::<Ipv4Addr>().is_ok_and(|a| UdpSocket::bind((a, 0)).is_ok())
+    let Ok(addr) = ip.parse::<Ipv4Addr>() else { return false };
+    if cfg!(feature = "swipterm") && (swipterm_guest(addr.into()) || addr == SWIPTERM_GATEWAY
+        || std::env::var("SIBOOTX_HOST_IP").as_deref() == Ok(ip)) {
+        return true;
+    }
+    UdpSocket::bind((addr, 0)).is_ok()
 }
 
 /// Where the loopback finds this iPhone (session::loopback_ip).
@@ -689,6 +740,12 @@ pub fn loopback_kind() -> &'static str {
     #[cfg(test)]
     if let Some(k) = *FAKE_KIND.lock().unwrap_or_else(|e| e.into_inner()) {
         return k;
+    }
+    // A guest socket cannot see the host's WireGuard interface. Only
+    // count recently authenticated traffic, never just a bound server.
+    #[cfg(feature = "swipterm")]
+    if crate::device::wireguard::status().1.is_some_and(|age| age < Duration::from_secs(5)) {
+        return WIREGUARD;
     }
     let Ok(u) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return "Loopback" };
     if u.connect((loopback_v4(), 62078)).is_err() {
