@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import catalog, courier, der, state
+from . import catalog, courier, customize, der, state
 from .apple import portal as portal_mod
 from .device import services
 from .log import line as log
@@ -146,6 +146,24 @@ def apply_info(ipa, opts, status=None):
     log("install: Info.plist: %s" % ("; ".join(changes) or "nothing to change"))
 
 
+def customized(ipa, main, bundles, kept, status):
+    """Changes the app as the Customize page's choices `kept` say, before
+    signing: siboot X's and an enterprise certificate's alike. The app and its
+    bundles as they are now, and the entitlements to sign it with as well (or
+    None)."""
+    if kept is None:
+        return main, bundles, None
+    status("Changing %s" % main.name)
+    try:
+        changes, extra = customize.apply(ipa, kept)
+    except codesign.SignError as e:
+        raise InstallError("%s can't be changed as the Customize page says (%s)." % (main.name, e))
+    if changes:
+        log("install: customized: %s" % "; ".join(changes))
+        main, bundles = ipa.main_app(), ipa.bundles()
+    return main, bundles, extra
+
+
 def runs_on(minimum, ios):
     """Whether an app whose oldest iOS is `minimum` runs on `ios`; yes when
     either can't be told."""
@@ -195,7 +213,8 @@ def special_of(main, bundles):
         return STIKSTORE
     if any(b.kind == bundle.FRAMEWORK and b.id == "com.SideStore.SideStore" for b in bundles):
         return SIDESTORE_LC
-    return LIVECONTAINER if main.id == "com.kdt.livecontainer" else None
+    return LIVECONTAINER if main.id in ("com.kdt.livecontainer",) + tuple("com.kdt." + c for c in LIVECONTAINER_COPIES) \
+        else None
 
 
 class Shared:
@@ -280,13 +299,15 @@ class Prepared:
     Limit (`memory_refused`, Apple's words when it refused it), `special`
     which AltServer-like setup it got, `requests` the kinds of JIT request
     found in its code (codesign.jit_requests), `watch_apps` the Apple Watch
-    apps signing left out."""
+    apps signing left out; `shown_version` the version it says it is, which
+    the Customize page can change (`version` stays its IPA's)."""
 
     def __init__(self, **kw):
         self.increased_memory, self.special, self.requests = True, None, []
         self.memory_refused = ""
-        self.watch_apps, self.ext_ids, self.extensions = [], [], 0
-        self.opens_signed_in = self.takes_token = False     # it carries SignInCourier, and takes the token
+        self.watch_apps, self.ext_ids, self.extensions, self.shown_version = [], [], 0, ""
+        # It carries SignInCourier, opens signed in with it, and takes the token.
+        self.carries_library = self.opens_signed_in = self.takes_token = False
         self.__dict__.update(kw)
         self.requests = sorted(self.requests)
 
@@ -386,10 +407,10 @@ def _unix(v):
     return 0
 
 
-def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
+def sign(ctx, sh, ipa_path, build, record, opts=None, ios="", kept=None):
     """Signs the IPA at `ipa_path` for this iPhone, with the user's `opts`
     (Options). `ios`: the iPhone's, which has to be the app's minimum or newer. `record` is the pairing, which AltStore 2.3 takes sealed in its
-    bundle."""
+    bundle; `kept` what else the user changes in the app (customize.Kept)."""
     opts = opts or Options()
     team = ctx.team.id
     ctx.status("Reading the app")
@@ -406,12 +427,12 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
         if not ipa.main_app().id.startswith("com.kdt.livecontainer"):
             raise InstallError("Only LiveContainer can be made into %s." % opts.copy)
         ctx.status("Making %s" % opts.copy)
+        carried = special_of(ipa.main_app(), ipa.bundles()) == SIDESTORE_LC
         bundle.livecontainer_copy(ipa, opts.copy, team)
     if opts.remove_extensions:
         log("install: %d extension files left out" % ipa.drop_extensions())
     apply_info(ipa, opts, ctx.status)
     main = ipa.main_app()
-    check_ios(main, ios)
     bundles = ipa.bundles()
     if ipa.watch_apps:
         log("install: %s's Apple Watch app left out (%s)" % (main.name, ", ".join(ipa.watch_apps)))
@@ -419,6 +440,10 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
         log("install: %d file(s) macOS added to the IPA left out (__MACOSX, ._ files)" % ipa.leftovers)
     special = special_of(main, bundles)
     build = build or catalog.recognize(main.id, special == SIDESTORE_LC)
+    # What the app is was read before: another identifier doesn't change how it's set up.
+    original = main
+    main, bundles, extra = customized(ipa, main, bundles, kept, ctx.status)
+    check_ios(main, ios)
     madeira = build == catalog.MADEIRA
     if madeira:
         memory = REQUIRED
@@ -475,8 +500,10 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
             # Judged by the profile below: the App ID may have it already.
             memory_refused = str(e)
             log("install: Apple refused Increased Memory Limit: %s" % e)
+    # A copy of LiveContainer shares apps with it through LiveContainer's own group: SideStore's when it carries it.
     group = None if madeira else (
-        "group.com.SideStore.SideStore.%s" % team if special == SIDESTORE_LC else "group.%s" % main_new)
+        "group.com.SideStore.SideStore.%s" % team if special == SIDESTORE_LC or (opts.copy and carried) else
+        "group.%s" % (new_identifier("com.kdt.livecontainer", team) if opts.copy else main_new))
     grouped = False
     if group:
         ctx.status("Setting up the app group")
@@ -532,6 +559,8 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
         if special in (SIDESTORE_LC, LIVECONTAINER):
             entitlements["keychain-access-groups"] = ["%s.com.kdt.livecontainer.shared" % team] + [
                 "%s.com.kdt.livecontainer.shared.%d" % (team, n) for n in range(1, 128)]
+        if extra:
+            entitlements = customize.merge_entitlements(entitlements, extra, team)
         planned[b.dir] = bundle.Signing(ids[b.dir], profile, entitlements)
 
     # What AltServer gives AltStore-family apps.
@@ -557,22 +586,8 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
             add_files.append(("%s/ALTPairingFile.dat" % main.dir, seal_pairing(record.handed_over(),
                                                                                 cert.machine_id)))
 
-    loads, takes_token = {}, False
-    if ctx.courier is not None and ctx.courier.on and build in courier.BUILDS and \
-            special in (SIDESTORE, SIDESTORE_LC, ALTSTORE):
-        store = main if special != SIDESTORE_LC else next(
-            (b for b in bundles if b.kind == bundle.FRAMEWORK and b.id == "com.SideStore.SideStore"), None)
-        if store is not None:
-            room, has_token = ipa.can_load("%s/%s" % (store.dir, store.executable), courier.LOAD_PATH,
-                                           courier.TOKEN_MARKER)
-            add, takes_token = ctx.courier.takes(build, has_token)
-            if add and room:
-                loads[store.dir] = courier.LOAD_PATH
-                add_files.append(("%s/Frameworks/%s" % (main.dir, courier.LIBRARY), courier.library()))
-                log("install: the store gets SignInCourier, to open signed in")
-            else:
-                log("install: the store asks for the Apple ID itself (%s)" % (
-                    "no room for the library" if add else "it takes no token, and it isn't given the password"))
+    loads, library, opens_signed_in, takes_token = store_library(ipa, bundles, main, build, special, ctx.courier)
+    add_files += library
 
     if opts.icon:
         from . import icons
@@ -599,14 +614,42 @@ def sign(ctx, sh, ipa_path, build, record, opts=None, ios=""):
     log("install: signed and packed in %.1f s (%.1f MB%s)" % (time.monotonic() - started, size / 1e6,
                                                              ", Increased Memory Limit" if increased_memory else ""))
     framework = next((b for b in bundles if b.kind == bundle.FRAMEWORK and b.id == "com.SideStore.SideStore"), None)
-    return Prepared(ipa=out, source=ipa_path, bundle_id=main_new, original_id=main.id, name=main.name,
-                    version=main.version, build=build, expires=expires, cert_serial=cert.serial,
+    return Prepared(ipa=out, source=ipa_path, bundle_id=main_new, original_id=original.id, name=main.name,
+                    version=original.version, shown_version=main.version, build=build, expires=expires, cert_serial=cert.serial,
                     increased_memory=increased_memory, memory_refused=memory_refused, special=special,
                     info=dict(main.info), executable="%s/%s" % (main.dir, main.executable),
                     sidestore_executable="%s/%s" % (framework.dir, framework.executable) if framework else None,
                     requests=packing.requests, watch_apps=list(ipa.watch_apps),
                     ext_ids=[ids[b.dir] for b in own if b.dir != main.dir],
-                    extensions=len(apps) - 1, opens_signed_in=bool(loads), takes_token=takes_token)
+                    extensions=len(apps) - 1, carries_library=bool(loads),
+                    opens_signed_in=opens_signed_in, takes_token=takes_token)
+
+
+def store_library(ipa, bundles, main, build, special, choice):
+    """SignInCourier for the store being signed (courier.py), when `choice`
+    has it open signed in or its first launch resets the settings it's given:
+    (loads, files to add, it opens signed in, it takes the token)."""
+    none = {}, [], False, False
+    if choice is None or not choice.on or build not in courier.BUILDS or \
+            special not in (SIDESTORE, SIDESTORE_LC, ALTSTORE):
+        return none
+    store = main if special != SIDESTORE_LC else next(
+        (b for b in bundles if b.kind == bundle.FRAMEWORK and b.id == "com.SideStore.SideStore"), None)
+    if store is None:
+        return none
+    room, has_token, resets = ipa.can_load("%s/%s" % (store.dir, store.executable), courier.LOAD_PATH,
+                                           courier.TOKEN_MARKER, courier.RESET_MARKER)
+    opens, takes_token = choice.takes(build, has_token) if room else (False, False)
+    if opens:
+        log("install: the store gets SignInCourier, to open signed in")
+    else:
+        log("install: the store asks for the Apple ID itself (%s)" % (
+            "no room for the library" if not room else "it has no sign-in to go on with" if takes_token else
+            "it takes the password only, and isn't given it"))
+        if not room or not resets or build == catalog.ALTSTORE:
+            return {}, [], False, takes_token
+        log("install: the store gets SignInCourier, to keep its anisette settings through its first launch")
+    return ({store.dir: courier.LOAD_PATH}, [(courier.library_path(store.dir), courier.library())], opens, takes_token)
 
 
 def signed_path():
@@ -636,13 +679,25 @@ class Unconfirmed(InstallError):
     """The install was sent, but iOS's answer was lost: only the iPhone knows whether the app is on it (`landed`)."""
 
 
-def install(session, prepared, status):
-    """Installs the signed IPA, and removes it."""
+def install(session, prepared, status, reopen=None):
+    """Installs the signed IPA, and removes it. `reopen`: services.install's."""
+    ours = []
+
+    def again(tries):
+        try:
+            return reopen(tries)
+        except Exception as e:      # a Cancel, or no tunnel: said as it is, iOS refused nothing
+            ours.append(e)
+            raise
     try:
-        services.install(session, prepared.ipa, status)
+        services.install(session, prepared.ipa, status, again if reopen else None)
     except services.InstallUnconfirmed as e:
         raise Unconfirmed(str(e))
+    except (services.TcpError, TimeoutError) as e:
+        raise InstallError("The connection to the iPhone stopped while the app was being sent (%s). Try again." % e)
     except (services.ServiceError, OSError, Exception) as e:
+        if ours and ours[-1] is e:
+            raise
         m = str(e).lower()
         if "maximum number of installed apps" in m or "maximum number of apps for free" in m:
             raise InstallError(THREE_APPS)
@@ -661,7 +716,7 @@ def install(session, prepared, status):
 # another app), `ipa` the IPA it was signed from, kept for signing it again.
 FIELDS = {"bundle_id": "", "original_id": "", "name": "", "version": "", "build": "", "channel": "", "ipa": "",
           "team": "", "cert_serial": "", "expires": 0, "installed_at": 0, "source_url": "", "origin": "",
-          "store_key": ""}
+          "store_key": "", "path": "", "shown_version": ""}
 
 
 class Installed:
@@ -728,6 +783,29 @@ ANOTHER_CERTIFICATE = "it was signed with another certificate"
 APP_ID_EXPIRED = "its App ID had expired"
 NO_NEW_PROFILE = "its new profile could not be installed"
 QUICK_OFF = "Quick refresh is off"
+REPLACED = "another tool had installed it"
+
+
+def replaced(entry, app):
+    """Whether another tool installed `entry` again since siboot X did (BariStore's issue 127): its folder on the
+    iPhone (`app`, as installation_proxy lists it) is another. New profiles alone may not keep that copy running, so
+    it's signed again, where siboot X has the IPA of the version that is there."""
+    at = app.get("Path")
+    if not entry.path or not isinstance(at, str) or not at or at == entry.path:
+        return False
+    log("refresh: %s: its folder on the iPhone changed: another tool installed it again" % entry.name)
+    return os.path.isfile(entry.ipa) and app.get("CFBundleShortVersionString") == (entry.shown_version or entry.version)
+
+
+def note_places(apps):
+    """Keeps the folder of each app siboot X installed since it last looked (`path`)."""
+    at = {a.get("CFBundleIdentifier"): a["Path"] for a in apps if isinstance(a.get("Path"), str)}
+    entries = installed()
+    new = [e for e in entries if not e.path and at.get(e.bundle_id)]
+    for e in new:
+        e.path = at[e.bundle_id]
+    if new:
+        save(entries)
 
 
 class Quick:

@@ -41,7 +41,7 @@ test('SideStore gets its certificate and its anisette', () => {
   assert.ok(Buffer.from(j.anisetteIdentifier, 'base64').equals(Buffer.alloc(16, 7)));
   assert.ok(!('password' in j));
   const prefs = { menuAnisetteURL: 'https://ani.sidestore.io', customAnisetteClientInfo: '<MacBookPro18,3> <macOS;26.6;25F84>' };
-  assert.strictEqual(handoff.sidestoreAnisette(prefs).length, 4);
+  assert.strictEqual(handoff.sidestoreAnisette(prefs).length, 5);
   assert.strictEqual(prefs.menuAnisetteURL, handoff.SIDESTORE_SERVER);
   assert.deepStrictEqual(handoff.sidestoreAnisette(prefs), []);
   assert.ok(handoff.keepsClientInfo('<MacBookPro16,1> <Mac OS X;10.15.7;19H2>'));
@@ -80,6 +80,47 @@ test('SideStore hand-over', async () => {
   assert.strictEqual(prefs.menuAnisetteURL, handoff.SIDESTORE_SERVER);
   assert.strictEqual(JSON.parse(f.get('/Documents/Account.sideconf')).email, 'a@b.c');
   assert.ok(handed.pairing && handed.certificate);
+});
+
+test('SideStore says the serial number its identity was made with', () => {
+  const key = 'customAnisetteSerialNumber', own = handoff.SIDESTORE_SERIAL, other = 'C02ABCDEFGHJ';
+  const opened = { firstLaunch: new Date('2026-12-01') }, server = 'https://new.ani.sidestore.io';
+  for (const [before, at, serial, after] of [
+    [{}, '', null, own], [{ [key]: '' }, '', null, own], [{ [key]: other }, '', null, other],
+    [opened, '', null, undefined],                          // it may be signed in already
+    [opened, '', own, own], [{}, '', '', undefined],        // with it, and without one or not known
+    [{ [key]: other }, server, own, own], [{ [key]: other }, '', own, other]]) {
+    const prefs = { ...before };
+    const said = handoff.sidestoreAnisette(prefs, at, serial).filter(c => c.includes('serial'));
+    assert.strictEqual(prefs[key], after);
+    assert.deepStrictEqual(said, prefs[key] === before[key] ? [] : ['serial number ' + own]);
+  }
+});
+
+test('a SideStore that asks keeps its settings', async () => {
+  const note = '/Library/Preferences/signin-courier.plist';
+  const serialOf = bid => plist.loads(files(bid).get(`/Library/Preferences/${bid}.plist`)).customAnisetteSerialNumber;
+  const s = signIn();
+  s.anisetteSerial = 'C02ABCDEFGHJ';
+  const give = (bid, signed, given = null) => handoff.handOver(null, catalog.SIDESTORE, bid, h.record(), new handoff.Signed({}, null, null, ...signed), given);
+  await give('S1', [false, false, '', true], s);
+  let left = plist.loads(files('S1').get(note));
+  assert.deepStrictEqual([left.keeps, Object.keys(left).sort()], [true, ['format', 'keeps', 'until']]);
+  assert.strictEqual(Number(left.format), 1);
+  assert.ok(left.until > Date.now() + 300 * 86400e3);
+  assert.strictEqual(serialOf('S1'), 'C02ABCDEFGHJ');      // Account.sideconf's identity
+  assert.ok(files('S1').has('/Documents/Account.sideconf'));
+  // Without the library there's no note; handed nothing, it makes an identity of its own.
+  await give('S2', []);
+  assert.ok(!files('S2').has(note));
+  assert.strictEqual(serialOf('S2'), handoff.SIDESTORE_SERIAL);
+  // Its own sign-in's note, or, when that can't be made, the other.
+  for (const token of ['tok', '']) {
+    s.token = token;
+    const handed = await give('S3', [true, true], s);
+    left = plist.loads(files('S3').get(note));
+    assert.deepStrictEqual([handed.signIn, left.keeps, 'keychain' in left], [Boolean(token), token ? undefined : true, Boolean(token)]);
+  }
 });
 
 test('LiveContainer and a prompting SideStore', async () => {

@@ -31,6 +31,7 @@ import socket
 import threading
 import time
 
+from . import state
 from .ashell import app_name
 from .device import session as session_mod
 from .log import line as log
@@ -47,6 +48,7 @@ NEEDS = {
     "download": ("Next, siboot X downloads the app, which needs the internet.", "the download"),
     "disk image": ("Next, siboot X downloads the developer disk image and has Apple sign it for this iPhone, which "
                    "needs the internet.", "the disk image"),
+    "route": ("Next, siboot X asks a server on the internet for the route.", "the route"),
 }
 
 # What a popup waits for, shown under its steps.
@@ -124,7 +126,7 @@ def full_tunnel():
     back. The address has to be a utun's or ipsec's: without any VPN both
     routes go out from Wi-Fi or mobile data."""
     out = _route_source("1.1.1.1", 53)
-    if out is None or out != _route_source(netinfo.VPN_PEER, 62078):
+    if out is None or out != _route_source(state.settings()["device_ip"] or netinfo.VPN_PEER, 62078):
         return False
     ifaces = netinfo.parse_ifconfig(netinfo.run_ifconfig()[0])
     return any(i["name"].startswith(("utun", "ipsec")) and any(e["addr"] == out for e in i["inet"])

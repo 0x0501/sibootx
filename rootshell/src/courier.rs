@@ -10,23 +10,43 @@
 //! active in its database and deletes it.
 //!
 //! SideStore takes the developer-portal token of this sign-in in place of the
-//! password. AltStore, and SideStore builds from before it kept tokens, sign
-//! in with the password only: they get it when the user turned that on and
-//! signed in while siboot X was open, since siboot X never saves it.
+//! password, with an identity it can show (apple/storelogin.rs). AltStore, and
+//! SideStore builds from before it kept tokens, sign in with the password
+//! only: they get it when the user says so, since siboot X never saves it.
+//!
+//! A SideStore that asks for the Apple ID itself may still carry the library.
+//! SideStore 0.7.0 cleans up at its first launch, and with it goes what
+//! `handoff::sidestore_anisette` has just set for its sign-in. The note then
+//! holds no account, only that those settings are to be put back
+//! (`settings_note`).
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use plist::{Dictionary, Value};
 
+use crate::apple::gsa::{Account, GrandSlam};
 use crate::catalog::{version_numbers, Build};
 use crate::handoff::SignIn;
 
 pub const LIBRARY: &str = "SignInCourier.dylib";
-pub const LOAD_PATH: &str = "@executable_path/Frameworks/SignInCourier.dylib";
+/// From the store's own binary: LiveContainer has dyld take SideStore's for the app's executable before it opens it, so
+/// `@executable_path` isn't the app's folder there.
+pub const LOAD_PATH: &str = "@loader_path/Frameworks/SignInCourier.dylib";
+/// Where `LOAD_PATH` looks for it, for the store whose binary is in `store_dir`.
+pub fn library_path(store_dir: &str) -> String {
+    format!("{store_dir}/Frameworks/{LIBRARY}")
+}
 /// The library, as iLoader X builds it.
 pub const BINARY: &[u8] = include_bytes!("../assets/SignInCourier.bin");
 /// In every SideStore build that signs in with a token: the Keychain name it
 /// keeps it under.
 pub const TOKEN_MARKER: &[u8] = b"appleIDXcodeToken";
+/// In every SideStore build that resets its anisette settings at its first
+/// launch: the file that says it has.
+pub const RESET_MARKER: &[u8] = b".maintenance_counter";
 /// How long a store that isn't opened keeps its note: the library throws away
 /// an older one unread.
 const LIFETIME: u64 = 7 * 86400;
@@ -125,22 +145,66 @@ pub fn note(build: Build, takes_token: bool, s: &SignIn, udid: &str, ios: &str, 
     ]))
 }
 
-/// What an install may do to a store: add the library (`on`), rely on a token
-/// (`token`: not one made with this iPhone's own anisette, which no other app
-/// can use) or on the password (`password`: it may be handed over and is at
-/// hand).
-#[derive(Clone, Copy, Debug)]
+/// The note for a store that isn't handed a sign-in: its settings are kept,
+/// and it asks for the Apple ID. It holds nothing secret, so it may wait for
+/// long.
+pub fn settings_note(now: u64) -> Dictionary {
+    dictionary([("format", Value::Integer(1.into())), ("keeps", Value::Boolean(true)),
+                ("until", Value::Date((std::time::UNIX_EPOCH + std::time::Duration::from_secs(now + 365 * 86400)).into()))])
+}
+
+/// What a store asks for to open signed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    Token,
+    /// The password, and what to call the store.
+    Password(&'static str),
+}
+
+/// What it's given; nothing when it's to ask for the Apple ID itself.
+#[derive(Clone, Default)]
+pub struct Given {
+    /// The sign-in its token comes from.
+    pub sign_in: Option<Arc<(GrandSlam, Account)>>,
+    pub password: String,
+}
+
+pub type Giver = dyn Fn(Needs) -> Pin<Box<dyn Future<Output = Given>>>;
+
+/// What a store being signed is given to open signed in. `on`: Settings has
+/// it so. `giver` asks the user where it has to, once, though an app may be
+/// signed again.
 pub struct Choice {
-    pub on: bool,
-    pub token: bool,
-    pub password: bool,
+    on: bool,
+    giver: Box<Giver>,
+    given: Mutex<Option<Given>>,
 }
 
 impl Choice {
-    /// (Add the library, the store takes the token.)
-    pub fn takes(self, build: Build, binary_has_token: bool) -> (bool, bool) {
-        let takes_token = self.token && build != Build::AltStore && binary_has_token;
-        (self.on && (takes_token || self.password), takes_token)
+    pub fn new(on: bool, giver: Box<Giver>) -> Choice {
+        Choice { on, giver, given: Mutex::new(None) }
+    }
+
+    pub fn given(&self) -> Given {
+        self.given.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    /// Whether Settings has stores carry the library.
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    /// (It opens signed in, the store takes the token.)
+    pub async fn takes(&self, build: Build, binary_has_token: bool) -> (bool, bool) {
+        let takes_token = build != Build::AltStore && binary_has_token;
+        if self.on && self.given.lock().unwrap().is_none() {
+            let needs = if takes_token { Needs::Token }
+                        else { Needs::Password(if build == Build::AltStore { "AltStore" } else { "This SideStore" }) };
+            let given = (self.giver)(needs).await;
+            *self.given.lock().unwrap() = Some(given);
+        }
+        let given = self.given();
+        (self.on && if takes_token { given.sign_in.is_some() } else { !given.password.is_empty() }, takes_token)
     }
 }
 
@@ -154,12 +218,19 @@ pub mod tests {
         SignIn { email: "a@b.c".into(), adsid: "000123".into(), team: "ABCDE12345".into(), token: "tok".into(),
                  token_expires: 1_900_000_000, p12: vec![1, 2], p12_password: "MACHINE-ID".into(),
                  anisette_identifier: [7; 16], anisette_adi_pb: vec![9; 40],
-                 anisette_servers: vec!["https://ani.example".into()], password: password.into(), team_name: "Ann".into(),
+                 anisette_servers: vec!["https://ani.example".into()], anisette_serial: String::new(), password: password.into(), team_name: "Ann".into(),
                  team_type: 1, developer: ("42".into(), "Ann".into(), "Bee".into()) }
     }
 
     fn part<'a>(d: &'a Dictionary, k: &str) -> &'a Dictionary {
         d[k].as_dictionary().unwrap()
+    }
+
+    #[test]
+    fn the_library_is_where_the_store_looks() {
+        for dir in ["Payload/SideStore.app", "Payload/LiveContainer.app/Frameworks/SideStoreApp.framework"] {
+            assert_eq!(LOAD_PATH.replace("@loader_path", dir), library_path(dir));
+        }
     }
 
     #[test]
@@ -205,12 +276,30 @@ pub mod tests {
 
     #[test]
     fn what_an_install_may_do() {
-        let choice = |on, token, password| Choice { on, token, password };
-        assert_eq!(choice(true, true, false).takes(Build::SideStore, true), (true, true));
-        assert_eq!(choice(true, true, false).takes(Build::SideStore, false), (false, false));
-        assert_eq!(choice(true, false, false).takes(Build::SideStore, true), (false, false));
-        assert_eq!(choice(true, true, true).takes(Build::AltStore, true), (true, false));
-        assert!(!choice(false, true, true).takes(Build::SideStore, true).0);
+        let _home = crate::state::test_home();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let choice = |on, token: bool, password: &'static str| {
+            let asked = asked.clone();
+            Choice::new(on, Box::new(move |needs| {
+                asked.borrow_mut().push(needs);
+                Box::pin(async move {
+                    let sign_in = (token && needs == Needs::Token).then(|| Arc::new((GrandSlam::for_tests(), Account::default())));
+                    Given { sign_in, password: if needs == Needs::Token { "" } else { password }.into() }
+                })
+            }))
+        };
+        crate::rt::block_on(async {
+            let c = choice(true, true, "");
+            for _ in 0..2 {
+                assert_eq!(c.takes(Build::SideStore, true).await, (true, true), "signed again: not asked again");
+            }
+            assert_eq!(*asked.borrow(), [Needs::Token]);
+            assert_eq!(choice(true, true, "").takes(Build::SideStore, false).await, (false, false));
+            assert_eq!(choice(true, false, "pw").takes(Build::SideStore, true).await, (false, true));
+            assert_eq!(choice(true, true, "pw").takes(Build::AltStore, true).await, (true, false));
+            asked.borrow_mut().clear();
+            assert!(!choice(false, true, "pw").takes(Build::SideStore, true).await.0 && asked.borrow().is_empty());
+        });
         assert_eq!(note_path(Build::LiveContainer), "Documents/SideStore/Library/Preferences/signin-courier.plist");
         assert!(crate::sign::codesign::is_macho(BINARY) && services(Build::Madeira).is_empty());
     }

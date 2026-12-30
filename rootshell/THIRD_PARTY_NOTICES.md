@@ -132,6 +132,20 @@ Any violation of this license automatically terminates the rights granted in Sec
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## ElleKit
+
+`assets/CydiaSubstrate` is [ElleKit](https://github.com/tealbathingsuit/ellekit),
+built from the source SideInstaller vendors (its `scripts/build-ellekit.sh`).
+It goes into an app only when a tweak added in Customize needs it. BSD
+3-Clause; the licence is in `assets/ElleKit-LICENSE.txt`.
+
+## The map in Tools › Location
+
+Map pictures, streets and speed limits are © OpenStreetMap contributors
+(ODbL). siboot X asks three free public servers for them as they're needed:
+OpenStreetMap's own for the pictures, FOSSGIS's Valhalla for routes and
+komoot's Photon for searches.
+
 ## Libraries in the program
 
 All permissive. From `cargo tree -e normal --target wasm32-wasip1 --prefix none
@@ -145,6 +159,9 @@ All permissive. From `cargo tree -e normal --target wasm32-wasip1 --prefix none
 | Zlib (`zlib-rs`, flate2's deflate) | 1 |
 | MIT OR Apache-2.0, AND Unicode-3.0 (`unicode-ident`, at build time) | 1 |
 | Apache-2.0 WITH LLVM-exception alternatives (`wasi`) | 1 |
+
+Since 1.10.2 also `regex-lite` (MIT OR Apache-2.0), `quick-xml`, `ruzstd` and `lzma-rs` (MIT) and `bzip2-rs` (MIT OR
+Apache-2.0), for Tools › Location and Customize.
 
 Each crate's licence text is in its source package on crates.io. TLS is
 rootshell's (Network.framework); the program carries none.

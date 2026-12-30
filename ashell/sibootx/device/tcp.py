@@ -5,10 +5,19 @@ a ticker retransmits.
 
 Scope: active open, in-order delivery with an out-of-order queue, our window
 fixed at 64 KiB (window scale option with shift 0), the peer's window scaled
-as its SYN-ACK says (RFC 7323), at most 1 MiB in flight, MSS from the tunnel
-MTU (at most 8192 - 60, as idevice's jktcp sets it) and the SYN-ACK,
-timer-based retransmission of the oldest unacknowledged segment with
-exponential back-off."""
+as its SYN-ACK says (RFC 7323), MSS from the tunnel MTU (at most 8192 - 60,
+as idevice's jktcp sets it) and the SYN-ACK.
+
+On iOS 28 a tunnel can stop for good after a megabyte sent at once: it stays
+open, and nothing comes back, whatever is sent again (most
+installs, December 2026; the same stack against a kernel's TCP never stopped). So
+at most 64 KiB are in flight, and a tunnel that says nothing for 10 s while
+something is awaited is given up: the next one sends less, in the smallest
+packets (`PACES`).
+
+Lost segments go again at the third duplicate acknowledgment, or when the
+timer runs out, and then each at the acknowledgment that shows it missing
+(NewReno, RFC 6582); what's in flight halves then (RFC 5681)."""
 
 import os
 import random
@@ -16,16 +25,28 @@ import struct
 import threading
 import time
 
+from ..log import line as log
+
 FIN, SYN, RST, PSH, ACK = 0x01, 0x02, 0x04, 0x08, 0x10
 OUR_WINDOW = 65535
 SEND_BUFFER = 1 << 20
-SEND_WINDOW = 1 << 20       # bytes in flight at most, whatever the peer's window says
+# (bytes in flight at most, whatever the peer's window says; bytes a packet at most): the first until a tunnel
+# falls silent, then the next.
+PACES = ((64 << 10, 8192), (32 << 10, 1280), (16 << 10, 1280))
+FIRST_RTO = 0.2             # seconds: the iPhone is this one, or on the same Wi-Fi
+SILENCE = 10                # seconds
+FELL_SILENT = "the tunnel fell silent"
 DEFAULT_MSS = 1220          # before the SYN-ACK names one: IPv6's minimum MTU minus headers
 TICK = 0.05
 
 
 class TcpError(Exception):
     pass
+
+
+class _Pace:
+    """Which of PACES new tunnels take, for as long as siboot X runs."""
+    step = 0
 
 
 def _lt(a, b):
@@ -101,10 +122,15 @@ class _Conn:
         self.established, self.iss = False, iss
         self.snd_una, self.snd_nxt, self.rcv_nxt = iss, (iss + 1) & 0xFFFFFFFF, 0
         self.peer_window, self.peer_shift, self.mss = 65535, 0, DEFAULT_MSS
+        # In flight at most now, where its growth slows down, and what had been sent when a segment was missing.
+        self.pace, self.enough, self.recover = stack.window, stack.window, None
+        self.repeats = self.resent = 0
+        # When something came last, and how often the oldest segment went again since.
+        self.heard, self.unanswered = time.monotonic(), 0
         self.out = _SendBuf()
         self.ooo = {}
         now = time.monotonic()
-        self.rto, self.retransmit_at, self.syn_deadline = 0.4, now + 1, now + 10
+        self.rto, self.retransmit_at, self.syn_deadline = FIRST_RTO, now + 1, now + 10
         self.fin_sent = self.fin_received = False
         self.closing = None
         self.incoming = bytearray()
@@ -114,6 +140,11 @@ class _Conn:
 
     def in_flight(self):
         return min((self.snd_nxt - self.snd_una) & 0xFFFFFFFF, len(self.out))
+
+    def missing(self):
+        """A segment didn't arrive: half as much in flight from now on."""
+        self.enough = max(self.in_flight() // 2, 4 * self.mss)
+        self.recover = self.snd_nxt
 
 
 class TcpConn:
@@ -153,6 +184,9 @@ class TcpConn:
                 raise TcpError("the device closed the connection")
             left = end - time.monotonic()
             if left <= 0:
+                log("device: port %d said nothing for %d s: %d bytes on their way, %d waiting; it takes %d, %d at once, "
+                    "%d segments sent again" % (c.remote_port, timeout, c.in_flight(), len(c.out) - c.in_flight(),
+                                                c.peer_window, c.pace, c.resent))
                 raise TimeoutError("the device did not answer in time")
             c.changed.wait(min(left, 1))
 
@@ -163,6 +197,11 @@ class TcpConn:
             out = bytes(self.c.incoming[:n])
             del self.c.incoming[:n]
             return out
+
+    @property
+    def resent(self):
+        """How many segments had to go again."""
+        return self.c.resent
 
     def close(self):
         with self.stack.lock:
@@ -176,8 +215,11 @@ class Stack:
 
     def __init__(self, local, remote, mtu, send):
         self.local, self.remote = local, remote     # 16-byte addresses
-        self.max_mss = min(max(mtu, 1280), 8192) - 60
+        self.window, packet = PACES[_Pace.step]
+        self.max_mss = min(max(mtu, 1280), packet) - 60
         self.send = send
+        self.heard = time.monotonic()
+        self.sending = lambda: ""       # what the link says of its sending side, for the log
         self.lock = threading.RLock()
         # The ticker sleeps here while no connection is open: an idle tunnel
         # wakes nothing 20 times a second.
@@ -210,13 +252,15 @@ class Stack:
             return
         sent = c.in_flight()
         seq = c.snd_nxt
-        window = min(c.peer_window, SEND_WINDOW)
+        window = min(c.peer_window, c.pace)
         moved = False
         while sent < len(c.out):
             room = window - sent
             if room <= 0:
                 break
             n = min(len(c.out) - sent, c.mss, room)
+            if n < min(len(c.out) - sent, c.mss) and sent:
+                break           # no small segments: the rest once there's room for a whole one
             self._segment(c, ACK | PSH, seq, c.out.range(sent, sent + n))
             seq = (seq + n) & 0xFFFFFFFF
             sent += n
@@ -224,6 +268,32 @@ class Stack:
         if moved:
             c.snd_nxt = seq
             c.retransmit_at = time.monotonic() + c.rto
+
+    def _resend(self, c):
+        """The oldest segment that isn't acknowledged, again."""
+        self._segment(c, ACK | PSH, c.snd_una, c.out.range(0, min(c.in_flight(), c.mss)))
+        c.resent += 1
+        c.retransmit_at = time.monotonic() + c.rto
+
+    def _acknowledged(self, c, acked, plain):
+        """Paces what follows, once `acked` more bytes arrived; none, in a `plain` acknowledgment: a segment came
+        after one that's missing."""
+        if acked:
+            c.repeats, c.rto = 0, FIRST_RTO
+            c.retransmit_at = time.monotonic() + c.rto
+            if c.recover is None:
+                c.pace += acked if c.pace < c.enough else max(c.mss * acked // c.pace, 1)
+                c.pace = min(c.pace, self.window)
+            elif _lt(c.snd_una, c.recover) and c.in_flight():
+                self._resend(c)
+            else:
+                c.recover, c.pace = None, c.enough
+        elif plain and c.in_flight():
+            c.repeats += 1
+            if c.repeats == 3 and c.recover is None:
+                c.missing()
+                c.pace = c.enough
+                self._resend(c)
 
     def _fail(self, c, why):
         if self.conns.get(c.local_port) is c:
@@ -275,6 +345,8 @@ class Stack:
             c = self.conns.get(dst)
             if c is None or c.remote_port != src:
                 return
+            c.heard = self.heard = time.monotonic()
+            c.unanswered = 0
             if flags & RST:
                 self._fail(c, "the device reset the connection")
                 return
@@ -294,9 +366,9 @@ class Stack:
                 acked = (ack - c.snd_una) & 0xFFFFFFFF
                 c.out.consume(acked)
                 c.snd_una = ack
-                if acked:
-                    c.rto = 0.4
-                    c.retransmit_at = time.monotonic() + c.rto
+                # A window that grew is news of its own: the service read what it had.
+                self._acknowledged(c, acked, not payload and not flags & (SYN | FIN)
+                                   and window << c.peer_shift <= c.peer_window)
                 c.peer_window = window << c.peer_shift
                 if len(c.out) < SEND_BUFFER:
                     c.changed.notify_all()
@@ -358,11 +430,34 @@ class Stack:
                 continue
             in_flight = c.in_flight()
             if in_flight and now >= c.retransmit_at:
-                self._segment(c, ACK | PSH, c.snd_una, c.out.range(0, min(in_flight, c.mss)))
-                c.rto = min(c.rto * 2, 4.0)
-                c.retransmit_at = now + c.rto
+                if c.recover is None:
+                    c.missing()
+                c.pace, c.rto = 2 * c.mss, min(c.rto * 2, 4.0)
+                self._resend(c)
+                c.unanswered += 1
+                if c.unanswered >= 3 and now - c.heard >= SILENCE:
+                    self._silent(c, now)
+                    if self.stopped:
+                        return
+            elif not in_flight and len(c.out) and not c.peer_window:
+                # The iPhone takes nothing now. One byte asks again: the word that it does would be lost for good.
+                if now >= c.retransmit_at:
+                    self._segment(c, ACK | PSH, c.snd_nxt, c.out.range(0, 1))
+                    c.snd_nxt = (c.snd_nxt + 1) & 0xFFFFFFFF
+                    c.retransmit_at = now + c.rto
             elif in_flight < len(c.out):
                 self._pump(c)
+
+    def _silent(self, c, now):
+        """Gives up on a connection that answers nothing, and on the tunnel when nothing else came either."""
+        log("device: port %d: nothing for %d s, %d bytes on their way, %d waiting; packets of %d, %d at once; the "
+            "tunnel's last packet %d s ago%s" % (c.remote_port, now - c.heard, c.in_flight(), len(c.out) - c.in_flight(),
+                                                 c.mss + 60, self.window, now - self.heard, self.sending()))
+        _Pace.step = min(_Pace.step + 1, len(PACES) - 1)
+        if now - self.heard >= SILENCE:
+            self.link_down(FELL_SILENT)
+        else:
+            self._fail(c, "the device stopped answering")
 
     def _close(self, c):
         """FIN once everything written has been acknowledged (or after 15 s)."""
@@ -374,6 +469,9 @@ class Stack:
         if c.closing is None:
             c.closing = time.monotonic()
         if not len(c.out) or time.monotonic() - c.closing > 15:
+            if c.resent:
+                log("device: port %d: %d segments sent again, %d bytes not taken; it takes %d, %d at once" % (
+                    c.remote_port, c.resent, len(c.out), c.peer_window, c.pace))
             if not c.fin_sent:
                 c.fin_sent = True
                 self._segment(c, FIN | ACK, c.snd_nxt)

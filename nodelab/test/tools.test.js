@@ -53,7 +53,7 @@ test('each anisette engine keeps its own sign-in, and Auto never picks this iPho
   app.working = true;
   await assert.rejects(app.anisetteOnDevice(false), Failure);
   app.working = false;
-  app.signOut();
+  await app.signOut();
   await app.anisetteOnDevice(false);
   assert.strictEqual(read(), null, 'signing out forgets both');
 });
@@ -191,18 +191,18 @@ test('the note for AltStore', () => {
   assert.deepStrictEqual(n.defaults, { activeAppsLimit: 3 });
 });
 
-test('the iOS that limits a free Apple ID, and what an install may do', () => {
+test('the iOS that limits a free Apple ID, and what an install may do', async () => {
   for (const [ios, limited] of [['17.7', false], ['18.7.1', false], ['18.7.2', true], ['26.0', false], ['26.0.1', false], ['26.0.2', true],
     ['27.0', true], ['', false]]) assert.strictEqual(courier.limitsActiveApps(ios), limited, ios);
-  const takes = (on, token, password, build, has) => new courier.Choice(on, token, password).takes(build, has);
-  assert.deepStrictEqual(takes(true, true, false, catalog.SIDESTORE, true), [true, true]);
-  assert.deepStrictEqual(takes(true, true, false, catalog.SIDESTORE, false), [false, false]);
-  assert.deepStrictEqual(takes(true, false, false, catalog.SIDESTORE, true), [false, false]);
-  assert.deepStrictEqual(takes(true, true, true, catalog.ALTSTORE, true), [true, false]);
-  assert.strictEqual(takes(false, true, true, catalog.SIDESTORE, true)[0], false);
+  const takes = (on, token, password, build, has) => new courier.Choice(on, async () => token || null, async () => (password ? 'pw' : '')).takes(build, has);
+  assert.deepStrictEqual(await takes(true, true, false, catalog.SIDESTORE, true), [true, true]);
+  assert.deepStrictEqual(await takes(true, true, false, catalog.SIDESTORE, false), [false, false]);
+  assert.deepStrictEqual(await takes(true, false, true, catalog.SIDESTORE, true), [false, true]);
+  assert.deepStrictEqual(await takes(true, true, true, catalog.ALTSTORE, true), [true, false]);
+  assert.strictEqual((await takes(false, true, true, catalog.SIDESTORE, true))[0], false);
 });
 
-test('the password goes nowhere unless asked', () => {
+test('the password goes nowhere unless asked', async () => {
   const app = new App();
   app.typed = ['a@b.c', 'secret'];
   assert.strictEqual(app.storePassword({ email: 'a@b.c' }), '');
@@ -210,7 +210,7 @@ test('the password goes nowhere unless asked', () => {
   assert.strictEqual(app.storePassword({ email: 'a@b.c' }), 'secret');
   assert.strictEqual(app.storePassword({ email: 'other' }), '');
   assert.ok(!JSON.stringify(app.snapshot()).includes('secret'));
-  app.signOut();
+  await app.signOut();
   assert.strictEqual(app.storePassword({ email: 'a@b.c' }), '');
 });
 
@@ -250,6 +250,7 @@ test('the library is loaded weakly and sealed', async t => {
   const ipa = await bundle.Ipa.open(src);
   assert.deepStrictEqual(await ipa.canLoad('Payload/S.app/S', courier.LOAD_PATH, courier.TOKEN_MARKER), [true, true]);
   assert.deepStrictEqual(await ipa.canLoad('Payload/S.app/S', '@executable_path/' + 'x'.repeat(900), Buffer.from('nowhere')), [true, false]);
+  assert.deepStrictEqual(await ipa.canLoad('Payload/S.app/S', courier.LOAD_PATH, Buffer.from('nowhere'), courier.TOKEN_MARKER), [true, false, true]);
   const plan = new bundle.Plan(new codesign.Identity(leaf, [], key, 'TEAM123456', 'siboot X'),
     { 'Payload/S.app': new bundle.Signing('com.x', Buffer.from('profile'), {}) }, {},
     [['Payload/S.app/Frameworks/' + courier.LIBRARY, courier.library()]], { 'Payload/S.app': courier.LOAD_PATH });

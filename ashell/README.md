@@ -97,6 +97,11 @@ Ctrl-C.
 | `sibootx openjit lc APP` | Opens an app inside LiveContainer with JIT at once (APP: its identifier, as Tools › JIT › In LiveContainer shows it); a script name after it picks the script. |
 | `sibootx install IPA` | Signs and installs an IPA, by its https link or a file, as the Install tab's Custom with the install options kept; through the running siboot X when there is one, else in this window without the page ([more](#whats-new-in-2100)). |
 | `sibootx install IPA --lc` | Hands the IPA to LiveContainer instead: a link LiveContainer downloads itself; a file needs siboot X running (type `sibootx` first, then this in another window). |
+| `sibootx location PLACE` | Sets this iPhone's location: a saved place's name, an address, or coordinates; `sibootx location` says where it's set, `sibootx location reset` gives its own back. With no siboot X running, the command holds it until then. |
+| `sibootx places` | The saved places; `places add NAME PLACE`, `places remove NAME`. |
+| `sibootx route from PLACE to PLACE` | Moves along streets, `walk`, `cycle` or `drive` after it; `route FILE [SPEED]` goes along a GPX, KML, GeoJSON or CSV file, `route stop` stops. |
+| `sibootx pairing save [FOLDER]` | Saves the pairing file; `pairing import FILE` takes one, `pairing apps` puts it into the apps that use it. |
+| `sibootx devmode`, `sibootx loopback` | Shows Developer Mode in Settings; says whether Loopback is on. |
 | `sibootx log` | Prints siboot X's log, to share when something goes wrong. |
 | `sibootx --version` | Its version. |
 
@@ -226,8 +231,8 @@ Everything BariStore 1.3.2 has for a store that fits siboot X's tabs:
   stay behind. siboot X's iSH, Minis and rootshell builds don't make this file
   yet.
 - **Install options** on the Install tab, for the next install: extensions,
-  Increased Memory Limit, a picture of yours as the app's icon, an App ID typed
-  or reused, a LiveContainer copy (LiveContainer2, LiveContainer3…) to keep
+  Increased Memory Limit, every device, an App ID of your team to reuse, a
+  LiveContainer copy (LiveContainer2, LiveContainer3…) to keep
   next to the first.
 - **My Apps**: per app, Increased Memory Limit and its icon, kept for every
   later signing, and **Sign again** over itself (its data stays); **Updates**
@@ -277,6 +282,97 @@ uses, and LiveContainer2/3 copies from it).
   is never sent back to the page, and the log never holds an email, a password,
   a code or the page's key.
 
+## What's new in 2.11.2
+
+What siboot 2.6.0 has that siboot X hadn't, a sign-in Apple takes the first time, installs over Direct Connection that no
+longer stop on iOS 28, and signing fixes. The [iSH version](../ish/README.md#whats-new-in-1102) (1.10.2) and the
+[Node.js Lab version](../nodelab/README.md#whats-new-in-2112-nodelab1) (2.11.2) have the same. What has run on an iPhone
+and what hasn't is [below](#whats-been-tested).
+
+### Sign-in, installs and signing
+
+- **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
+  as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
+  21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
+  Xcode, before the password is sent. Sign-ins that work go on as they are. Everyone's identities say that same number:
+  the day Apple refuses it, the next ones are made without it, after two refused in a sign-in or at once when Apple
+  won't make one with it (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1 and SideInstaller). What Apple says
+  while an identity is made is now in the message.
+- **SideStore's own sign-in passes too**, for the day it needs one: after **Not now**, or signed out. The install saves in
+  SideStore the serial number of the identity it's given, or `C02000000000` when it's given none: without one Apple
+  refuses (-29004) nearly every identity it makes (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1). SideStore
+  0.7.0 throws such settings away at its first launch; SignInCourier puts them back ([more](#sidestore-and-altstore-open-signed-in)).
+- **Very large sources**: a source with thousands of apps (11,000 in SideInstaller's #280) froze the page. It now shows 60
+  apps at first, with **Show more** and a search, and asks for the list only when it changed, no longer every second (ten
+  megabytes each time with that source; now a few kilobytes).
+- **Installs over Direct Connection on iOS 28**, which stopped with "the device did not answer in time": the whole tunnel
+  fell silent after a few megabytes.
+  - Each packet goes in a TLS record of its own, as idevice (iLoader X, SideInstaller) sends them. siboot X joined up to
+    256 KB of packets, and TLS cut them every 16 KB, in the middle of a packet. On an iPhone with iOS 28, 28 MB were then
+    sent in 0.4 seconds.
+  - At most 64 KB are on their way at once, not up to a megabyte, and a lost packet goes again at once, or after 0.2
+    seconds.
+  - A silent tunnel is noticed after 10 seconds, not 60. The upload goes on over a new one, up to 8 times, from what the
+    iPhone has, more carefully each time.
+  - The message says that the connection stopped, not that iOS refused the app, and the log how the upload went.
+- **Universal files with the 64-bit header** (`fat64`) in an app are signed; before, they stopped the install. Their
+  32-bit slices are left out, as no iOS since 11 runs them, and a file with `armv7` code only is kept as it is.
+- **From [BariStore](https://github.com/barismd/BariStore) 1.7.2**: a library whose signature is damaged is signed, not
+  left out; a refresh signs an app again when another tool installed it since; an anisette server that doesn't answer in
+  time is asked once more.
+- **LiveContainer2 and LiveContainer3 share apps with LiveContainer.** Made under Install options, they were signed into
+  an app group of their own and without LiveContainer's keychain groups, so its shared apps didn't show in them. One made
+  before this version needs installing again from Install options: it keeps its data.
+- **Downloads go on from where they stopped** when the connection drops, and Cancel ends one at once. A file that isn't an
+  app no longer takes the last imported IPA's place.
+
+### Stores that open signed in
+
+SideStore 0.7.0, alone or inside LiveContainer, now opens signed in: it gets a sign-in made for it, as it can't use
+siboot X's. AltStore's password is asked about before it's handed over, and the old `Account.sideconf` that had
+SideStore ask for a “File Password” at every launch is deleted ([how](#sidestore-and-altstore-open-signed-in)). On an
+iPhone, SideStore inside LiveContainer opened signed in on 28 December 2026; SideStore alone and AltStore not tried yet.
+
+### New in the app
+
+- **Customize** (Install tab, a build › Customize): another name, icon or version, tweaks (.deb, .dylib, a framework or a
+  bundle), and switches for what an app declares, before it's signed. The choices are kept with the installed app, so a
+  refresh, an update and Sign again use them. A tweak that hooks with Substrate gets
+  [ElleKit](THIRD_PARTY_NOTICES.md#ellekit).
+- **Side by Side** (Tools): sets up someone else's iPhone from yours, step by step, as iLoader X's does. It pairs with
+  their iPhone on the same Wi-Fi, signs with their Apple ID or yours, installs iLoader X, SideStore, LiveContainer +
+  SideStore, AltStore or an `.ipa`, hands over the pairing file, and says what's left to do on their iPhone. Tools ›
+  Devices stays, for the iPhones siboot X keeps.
+- **Location** (Tools › Location): sets this iPhone's location on a map, by a search or by coordinates; saves places; plans
+  a route along streets through several stops, or plays a file's, at the pace you pick. It needs Developer Mode, and lasts
+  while siboot X runs. The map, the search and the routes come from [public servers](THIRD_PARTY_NOTICES.md#the-map-in-tools--location), which
+  see what's asked of them.
+- **Several Apple IDs** (Settings › Apple IDs): each with its own sign-in, team, signing key and anisette identities.
+  Installs and the tools use the one with the check mark; a refresh, an update and Sign again use the one that signed the
+  app.
+- **Crash logs** (Settings › Crash logs): those iOS keeps of the apps siboot X installs, read over the tunnel, to look at,
+  save, or add to a problem you report. Names and addresses are left out of what's sent.
+- **Sounds** (Settings › Sound effects, on to begin with): iLoader X's, for taps and when something is done or needs you.
+  Silent Mode mutes them.
+- **Commands** for Shortcuts and the terminal: `location`, `places`, `route`, `pairing`, `devmode` and `loopback`
+  ([all of them](#running-it)).
+- **The log leaves out** UDIDs, Apple IDs and the names in teams and certificates.
+- **Settings › Backup connection › Device IP**, for a LocalDevVPN whose addresses were changed.
+
+### Install options and Customize
+
+Each choice is in one place: what's changed in the app itself is in **Customize**, kept for that app; how it's signed and
+registered is in **Install options**.
+
+- **In Customize:** the icon, the name, the identifier (until 2.11.1 Install options' App ID › Type one), the minimum iOS
+  and the app's files in Files. Any minimum iOS can be typed (16.4, not only five of them), and the app's extensions are
+  lowered with it; a picture with transparency goes on white, not black.
+- **In Install options:** Remove extensions (all at once; Customize takes them out one by one), Use main profile,
+  Increased Memory Limit, Every device, an App ID of your team to reuse, and LiveContainer's copies.
+- **My Apps** shows the icon picked in Customize, and **App's own icon** takes it off again.
+
+An app installed with one of the options that moved keeps it: every refresh and **Sign again** still apply it.
+
 ## What's new in 2.11.1
 
 A developer portal, stores that open signed in, anisette made on this iPhone, and a sign-in that gets past Apple's
@@ -296,10 +392,34 @@ A SideStore, LiveContainer + SideStore or AltStore that siboot X installs with y
 SignInCourier, and leaves a note in the store's container; at its first opening the library moves the note into the
 store's Keychain and deletes it. A note nobody opens isn't used after 7 days.
 
-- **SideStore builds that sign in with a token** get the developer-portal token, the anisette identity it belongs to and
-  the signing certificate: **never the password**.
-- **AltStore, and older SideStore builds, take only the password.** They get it only with **Hand over the password too**
-  on (off by default) and when you typed it since siboot X opened, as siboot X never saves it. Else they ask for it.
+- **SideStore builds that sign in with a token**, inside LiveContainer too, get a developer-portal token, the anisette
+  identity it was issued to and the signing certificate: **never the password**.
+- **The token comes from a sign-in made for the store** (in 2.11.2; before, SideStore 0.7.0 still asked for the Apple
+  ID). A token works only with the anisette identity it was issued to, one made on this iPhone works in no other app,
+  and SideStore shows a server's identity in another form, which makes it another device to Apple. So where siboot X's
+  own sign-in doesn't fit, the install asks **Sign in for SideStore?**: it takes your password, if you haven't typed
+  it since siboot X opened, and one code. It's kept beside your own, so the next installs ask for nothing, and
+  SideStore is set to the server it was made with. After **Not now**, or if it fails, the app is installed all the
+  same and asks for the Apple ID. On an iPhone it worked for SideStore inside LiveContainer (28 December 2026);
+  **SideStore alone and AltStore haven't been tried there yet.**
+- **When it asks for the Apple ID itself**, a sign-in there still passes: siboot X saves a serial number in SideStore's
+  settings (Settings › User Customizations), as it does the server and the kind of Mac. One you saved stays, unless
+  SideStore gets a sign-in made for it, which goes with its own number; a SideStore opened before that's given nothing
+  is left alone. SideStore 0.7.0 resets these settings in a clean-up at its first launch, so it carries SignInCourier
+  then too, with a note that holds no account, and the library puts them back; with an enterprise certificate as well,
+  and not with the setting off. A sign-out in SideStore that clears the header customizations still clears them.
+  **Not yet run on an iPhone.**
+- **AltStore, and older SideStore builds, take only the password.** The install asks **Open it signed in?** and checks
+  the password with Apple before the store gets it; siboot X never saves it. With **Hand over the password without
+  asking** on (off by default), one typed since siboot X opened goes without the question.
+- **Inside LiveContainer the library wasn't loaded at all** until 28 December 2026: LiveContainer has iOS take SideStore
+  for the app before it opens it, so a library in the app's folder isn't found, and nothing says so. It's now beside
+  SideStore itself. SideStore also signs itself out at its first launch and in the clean-up after an update: the library
+  passes over that where it can, and for half a minute puts back a sign-in that went. To see whether it ran: once
+  SideStore has been opened, `signin-courier.plist` is gone from LiveContainer › SideStore › Library › Preferences in
+  the Files app.
+- **The “File Password” at every launch** comes from an old, plain `Account.sideconf` that newer SideStore builds can't
+  import, and no password opens it: the install deletes it. One you exported from SideStore, encrypted, stays.
 - Until the store is opened, the note is a file in its container. In LiveContainer that's inside Documents, which the
   Files app shows: open it right after the install.
 
@@ -313,8 +433,8 @@ nothing of Apple's is in this repository, and no server but Apple's is asked. Th
 next about one.
 
 - **Each engine keeps its own sign-in**: switching puts the other's aside, and switching back finds it again.
-- **Its identity works in no other app.** With it, a token can't be handed to SideStore, AltStore or Madeira: they sign
-  in by themselves, or with the password if you allowed it.
+- **Its identity works in no other app.** With it, SideStore and Madeira get
+  [a sign-in of their own](#sidestore-and-altstore-open-signed-in).
 
 ### Client configuration
 
@@ -608,7 +728,8 @@ tab, My Apps and Tools work on, and a chip at the top of every tab says which on
   An app installed on another iPhone opens there, so **Open** is left out for it; on this one, Open,
   LiveContainer and the page's Host check are as they were.
 
-**More install options** (Install › Install options, and Settings › Install options for every install),
+**More install options** (in Install › Install options; since [2.11.2](#install-options-and-customize) all but Every device are in
+Customize),
 applied to the app's Info.plist before it's signed, by siboot X's signing and an enterprise certificate's
 alike:
 
@@ -1045,6 +1166,16 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from sibootx impor
 
 ## What's been tested
 
+- **siboot X 2.11.2** (28 December 2026): on an iPhone with iOS 28, builds made on the way to this version start, sign in
+  and sign, and iLoader X went over Direct Connection, 28 MB in 0.4 seconds; the first of them still stopped there.
+  LiveContainer + SideStore was installed with the pairing file, which an earlier build couldn't hand over, and SideStore
+  opened in it signed in. On Linux: every test; the new pages in Chromium, Side by Side among them, with stand-ins for the iPhone and for the map's
+  servers, which couldn't be reached from there; LiveContainer2 made from LiveContainer's own IPAs; the new sign-in up to
+  the password, against Apple, with made-up accounts. **Not yet run on an iPhone:** Side by Side, Customize, Location,
+  crash logs, several Apple IDs, LiveContainer's copies, and SideStore alone or AltStore opened signed in.
+  The Sources page with 11,000 made-up apps in Chromium; making identities without the serial number, on a made-up Apple
+  that refuses it (the real one takes it); what SideStore is set to and the library it carries, read back from a signed
+  IPA and a made-up container. None has run on an iPhone yet.
 - **siboot X 2.11.1** (26 December 2026): on Linux, every test, and the page in Chromium. With this iPhone's own
   anisette, a sign-in against Apple with a made-up address: Apple took the 37th identity and went on to the account, in
   two minutes. Then confirmed working on an iPhone by its owner ([more](#how-it-was-tested)).

@@ -40,13 +40,13 @@ class Mismatch(Patched):
         test = self
 
         class Gs:
-            def __init__(self, server, adv, claim):
+            def __init__(self, server, adv, claim, identity=None):
                 import threading
                 self.server, self.anisette_lock = server, threading.Lock()
                 self.anisette, self.info = self, anisette.claim_info(claim, adv)
                 self.identity = 0
 
-            def forget(self):
+            def refuse(self):
                 self.identity += 1
 
         def login_on(gs, email, password, ask):
@@ -108,7 +108,7 @@ class Mismatch(Patched):
     def test_apple_out_of_reach_says_why_after_two_servers(self):
         asked = []
 
-        def unreachable(server, adv, claim):
+        def unreachable(server, adv, claim, identity=None):
             asked.append(server)
             raise gsa.AppleUnreachable("gsa.apple.com: DNS lookup failed")
         self.patch(gsa, "GrandSlam", unreachable)
@@ -137,6 +137,16 @@ class Log(unittest.TestCase):
                 ("open: sidestore://install?url=https://h/a.ipa?a=b", "open: sidestore://install"),
                 ("why? because a=b", "why? because a=b"),
                 ("https://h.example/a.ipa: HTTP 404", "https://h.example/a.ipa: HTTP 404")):
+            self.assertEqual(log.scrub(text), shown)
+
+    def test_who_someone_is_stays_out_of_the_log(self):
+        for text, shown in (
+                ("paired, udid 00008120-000A1B2C3D4E5F60.", "paired, udid 00008120-…5F60."),
+                ("signed in as john.doe@example.com.", "signed in as j***e@example.com."),
+                ("already j***e@example.com", "already j***e@example.com"),
+                ("team John Doe (AB12CD34EF)", "team [name] (AB12CD34EF)"),
+                ("Apple Development: John Doe (XY)", "Apple Development: [name] (XY)"),
+                ("com.example.app 12345678-1234-1234-1234-123456789012", "com.example.app 12345678-1234-1234-1234-123456789012")):
             self.assertEqual(log.scrub(text), shown)
 
     def test_an_imported_files_name_is_left_out(self):

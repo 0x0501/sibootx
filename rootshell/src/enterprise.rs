@@ -42,6 +42,9 @@ pub struct Enterprise {
     pub app_id: String,
     pub name: String,
     pub serial: String,
+    /// Whether a SideStore signed with it is to keep the settings it's given
+    /// (courier.rs): an install that Settings has so. A refresh gives none.
+    pub stores_keep_settings: bool,
     not_after: u64,
 }
 
@@ -73,7 +76,7 @@ impl Enterprise {
         let serial = hex::encode(info.serial);
         let not_after = info.not_after;
         let id = hex::encode(Sha256::new().chain_update(&cert_der).chain_update(format!("{team}.{app_id}")).finalize())[..16].to_string();
-        Ok(Enterprise { id, cert_der, key, profile, plist, team, team_name, expires, entitlements, app_id, name, serial, not_after })
+        Ok(Enterprise { id, cert_der, key, profile, plist, team, team_name, expires, entitlements, app_id, name, serial, stores_keep_settings: false, not_after })
     }
 
     /// A profile for one App ID (not `TEAM.*` or `TEAM.prefix.*`): every app
@@ -371,13 +374,33 @@ mod tests {
         let opts = crate::install::Options { increased_memory: true, ..Default::default() };
         let quiet = |_: String| {};
         let quiet2 = |_: String, _: u32| {};
-        let p = crate::install::sign_enterprise(&back, &ipa, None, &opts, "", &quiet, &quiet2).unwrap();
+        let p = crate::install::sign_enterprise(&back, &ipa, None, &opts, "", &quiet, &quiet2, None).unwrap();
         assert_eq!((p.bundle_id.as_str(), p.original_id.as_str(), p.cert_serial.as_str()), ("com.demo.T1", "com.demo", ent.serial.as_str()));
         let prefixed = save(&p12, "pw", &profile(None, "com.one.*", vec![cert.clone()]), "U").unwrap();
-        let p = crate::install::sign_enterprise(&prefixed, &ipa, None, &opts, "", &quiet, &quiet2).unwrap();
+        let p = crate::install::sign_enterprise(&prefixed, &ipa, None, &opts, "", &quiet, &quiet2, None).unwrap();
         assert_eq!(p.bundle_id, "com.one.com.demo.T1");
         let typed = crate::install::Options { app_id: "com.one.mine".into(), ..opts.clone() };
-        assert_eq!(crate::install::sign_enterprise(&prefixed, &ipa, None, &typed, "", &quiet, &quiet2).unwrap().bundle_id, "com.one.mine");
+        assert_eq!(crate::install::sign_enterprise(&prefixed, &ipa, None, &typed, "", &quiet, &quiet2, None).unwrap().bundle_id, "com.one.mine");
+        let _ = std::fs::remove_file(ipa);
+        // A SideStore whose first launch resets the settings it's given carries the library, at an install.
+        let mut code = macho(0x8000);
+        for (at, marker) in [(0x1800, crate::courier::TOKEN_MARKER), (0x1900, crate::courier::RESET_MARKER)] {
+            code[at..at + marker.len()].copy_from_slice(marker);
+        }
+        let ipa = zipped_as("enterprise-store.ipa", &[
+            ("Payload/S.app/Info.plist", info("com.SideStore.SideStore", "S", &[]), 0o644),
+            ("Payload/S.app/S", code, 0o755),
+        ]);
+        let mut store = load().unwrap();
+        store.entitlements.insert("com.apple.security.application-groups".into(),
+                                  Value::Array(vec![Value::String("group.com.SideStore.SideStore".into())]));
+        for keep in [true, false] {
+            store.stores_keep_settings = keep;
+            let p = crate::install::sign_enterprise(&store, &ipa, None, &opts, "", &quiet, &quiet2, None).unwrap();
+            assert_eq!((p.carries_library, p.opens_signed_in), (keep, false));
+            let path = crate::courier::LOAD_PATH.as_bytes();
+            assert_eq!(p.executable.windows(path.len()).any(|w| w == path), keep);
+        }
         let _ = std::fs::remove_file(ipa);
         // Both are kept, one signs; the same certificate and App ID again takes the old one's place.
         assert_eq!(kept().iter().map(|e| (e.app_id.clone(), e.json()["in_use"] == true)).collect::<Vec<_>>(),

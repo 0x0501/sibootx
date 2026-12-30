@@ -11,8 +11,16 @@ pub const AFC: &[&str] = &["com.apple.afc.shim.remote"];
 pub const INSTALL: &[&str] = &["com.apple.mobile.installation_proxy.shim.remote"];
 pub const HOUSE_ARREST: &[&str] = &["com.apple.mobile.house_arrest.shim.remote"];
 pub const MISAGENT: &[&str] = &["com.apple.misagent.shim.remote"];
+pub const CRASHES: &[&str] = &["com.apple.crashreportcopymobile.shim.remote"];
 pub const AMFI: &[&str] = &["com.apple.amfi.lockdown.shim.remote"];
 pub const HEARTBEAT: &[&str] = &["com.apple.mobile.heartbeat.shim.remote"];
+
+/// What AFC does, in the minute it has: a connection that falls silent is a
+/// lost one, which a new tunnel takes up again.
+async fn in_time<T>(work: impl std::future::Future<Output = std::io::Result<T>>) -> Result<T, String> {
+    crate::rt::time::timeout(std::time::Duration::from_secs(60), work).await
+        .map_err(|_| "the device did not answer in time".to_string())?.map_err(io)
+}
 
 fn io(e: std::io::Error) -> String {
     e.to_string()
@@ -184,12 +192,12 @@ impl Afc {
         out.extend_from_slice(header_payload);
         out.extend_from_slice(data);
         self.packet += 1;
-        self.s.conn.write_all(&out).await.map_err(io)
+        in_time(self.s.conn.write_all(&out)).await
     }
 
     /// The answer to the oldest request sent (AFC answers in order).
     async fn answer(&mut self, op: u64) -> Result<Vec<u8>, String> {
-        let head = self.s.conn.read_exact(40).await.map_err(io)?;
+        let head = in_time(self.s.conn.read_exact(40)).await?;
         if &head[..8] != AFC_MAGIC {
             return Err("bad AFC reply".into());
         }
@@ -198,7 +206,7 @@ impl Afc {
         if !(40..=(64 << 20)).contains(&entire) {
             return Err(format!("bad AFC length {entire}"));
         }
-        let body = if entire > 40 { self.s.conn.read_exact((entire - 40) as usize).await.map_err(io)? } else { Vec::new() };
+        let body = if entire > 40 { in_time(self.s.conn.read_exact((entire - 40) as usize)).await? } else { Vec::new() };
         match rop {
             OP_STATUS => {
                 let code = body.get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
@@ -325,6 +333,23 @@ impl Afc {
     }
 }
 
+/// The crash reports iOS keeps for Analytics Data that `pick` chooses from
+/// their paths, `most` bytes of each. Nothing is removed from the iPhone.
+pub async fn crash_reports(session: &Session, pick: impl FnOnce(Vec<String>) -> Vec<String>, most: usize)
+                           -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut afc = Afc::from_service(ServiceConn::open(session, CRASHES).await?);
+    let mut paths = afc.read_dir("/").await?;
+    // Nothing retired yet, maybe.
+    paths.extend(afc.read_dir("/Retired").await.unwrap_or_default().into_iter().map(|n| format!("Retired/{n}")));
+    let mut out = Vec::new();
+    for path in pick(paths) {
+        let mut data = afc.read_file(&format!("/{path}"), most).await?;
+        data.truncate(most);
+        out.push((path, data));
+    }
+    Ok(out)
+}
+
 // --- installation_proxy ----------------------------------------------------
 
 /// Where an IPA is staged on the device for installation_proxy.
@@ -370,7 +395,7 @@ pub async fn upload(session: &Session, ipa: &std::path::Path, remote: &str, prog
     -> Result<(), Fault>
 {
     use std::io::{Seek, SeekFrom};
-    let started = std::time::Instant::now();
+    let (started, used) = (std::time::Instant::now(), crate::rt::Used::now());
     let mut file = std::fs::File::open(ipa).map_err(|e| Fault::Refused(e.to_string()))?;
     let size = file.metadata().map_err(|e| Fault::Refused(e.to_string()))?.len();
     let mut afc = Afc::open(session).await.map_err(fault)?;
@@ -384,12 +409,18 @@ pub async fn upload(session: &Session, ipa: &std::path::Path, remote: &str, prog
     } else {
         WRITE_TRUNCATE
     };
+    let mut told = started;
     afc.write_from(remote, mode, &mut file, there, size, &mut |done, total| {
+        if told.elapsed().as_secs() >= 10 {
+            told = std::time::Instant::now();
+            crate::logf!("install: {} of {} MB there after {} s", done / 1_000_000, total / 1_000_000,
+                         started.elapsed().as_secs());
+        }
         progress("Sending", (done * 100 / total.max(1)) as u32);
     }).await.map_err(fault)?;
     let secs = started.elapsed().as_secs_f64();
-    crate::logf!("install: sent {} MB in {secs:.1} s ({:.1} MB/s)", (size - there) / 1_000_000,
-                 (size - there) as f64 / 1e6 / secs.max(0.001));
+    crate::logf!("install: sent {} MB in {secs:.1} s ({:.1} MB/s{})", (size - there) / 1_000_000,
+                 (size - there) as f64 / 1e6 / secs.max(0.001), used.said());
     Ok(())
 }
 
@@ -443,6 +474,11 @@ pub async fn install_staged(session: &Session, remote: &str, progress: &mut dyn 
         Err(Fault::Lost(why)) if sent => Err(Fault::Unconfirmed(why)),
         Err(Fault::Lost(why)) => Err(Fault::Lost(why)),
         done => {
+            // What iOS refused may have come of what was known of the IPA: the next try hashes all of it.
+            #[cfg(feature = "ish")]
+            if done.is_err() {
+                crate::sign::known::forget();
+            }
             clear_staging(session).await;
             done
         }
@@ -703,6 +739,10 @@ pub mod fake_afc {
                             }
                             out.extend(reply(packet, OP_DATA, &body));
                         }
+                    }
+                    OP_REMOVE => {
+                        self.files.remove(&name(&header));
+                        out.extend(reply(packet, OP_STATUS, &0u64.to_le_bytes()));
                     }
                     OP_MKDIR => {
                         let dir = name(&header);

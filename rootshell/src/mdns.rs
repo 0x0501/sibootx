@@ -408,7 +408,7 @@ pub fn own_addresses() -> (Vec<[u8; 4]>, &'static str) {
     #[cfg(feature = "ish")]
     for (ip, port) in [([224, 0, 0, 251], PORT), ([1, 1, 1, 1], 53)] {
         if let Some(own) = crate::rootshell::local_address_toward(ip, port)
-            .filter(|a| a[0] != 127 && !(a[0] == 10 && a[1] == 7)) {
+            .filter(|a| a[0] != 127 && !(a[0] == 10 && a[1] == 7) && a[..3] != crate::netlinks::loopback_v4().octets()[..3]) {
             return (vec![own], "the route iOS takes");
         }
     }

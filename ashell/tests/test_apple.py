@@ -145,6 +145,24 @@ class SignIn(unittest.TestCase):
         with self.assertRaises(gsa.WrongPassword):
             self.login(Apple("right"), "wrong")
 
+    def test_20970_is_asked_again_as_xcode(self):
+        """As iloader 2.4.8 names itself, should Apple stop taking siboot X's own name."""
+        apple, names = Apple("right"), []
+        answer = apple.plist_post
+
+        def plist_post(url, body, extra=None):
+            names.append((extra["X-Apple-Client-App-Name"], body["Request"]["cpd"].get("capp"), body["Request"]["o"]))
+            return answer(url, body, extra if extra["X-Apple-Client-App-Name"] == "Xcode" else None)
+
+        apple.plist_post = plist_post
+        self.assertEqual(self.login(apple)[0], "logged_in")
+        self.assertEqual(names, [("siboot X", None, "init"), ("Xcode", "Xcode", "init"), ("Xcode", "Xcode", "complete")])
+        names.clear()
+        apple.plist_post = lambda url, body, extra=None: names.append(extra["X-Apple-Client-App-Name"]) or answer(url, body)
+        with self.assertRaises(gsa.WrongPassword):      # a typo in the address: twice, and no more
+            self.login(apple)
+        self.assertEqual(names, ["siboot X", "Xcode"])
+
     def test_what_comes_next(self):
         self.assertEqual(self.login(Apple("right", {"au": "trustedDeviceSecondaryAuth"}))[::2],
                          ("devices", False))

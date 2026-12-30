@@ -10,11 +10,14 @@ const fs = require('fs');
 const nodeCrypto = require('crypto');
 const catalog = require('./catalog');
 const courier = require('./courier');
+const customize = require('./customize');
 const der = require('./der');
 const state = require('./state');
 const resources = require('./resources');
 const portalMod = require('./apple/portal');
 const services = require('./device/services');
+const { TcpError } = require('./device/tcp');
+const { TimeoutError } = require('./util');
 const { line: log } = require('./log');
 const bundle = require('./sign/bundle');
 const codesign = require('./sign/codesign');
@@ -107,6 +110,21 @@ function runsOn(minimum, ios) {
   return true;
 }
 
+/** Changes the app as the Customize page's choices `kept` say, before signing: siboot X's and an enterprise
+ *  certificate's alike. The app and its bundles as they are now, and the entitlements to sign it with as well (or null). */
+async function customized(ipa, main, bundles, kept, status) {
+  if (kept === null) return [main, bundles, null];
+  status('Changing ' + main.name);
+  let changes, extra;
+  try { [changes, extra] = await customize.apply(ipa, kept); } catch (e) {
+    if (!(e instanceof codesign.SignError)) throw e;
+    throw new InstallError(`${main.name} can't be changed as the Customize page says (${e.message}).`);
+  }
+  if (!changes.length) return [main, bundles, extra];
+  log('install: customized: ' + changes.join('; '));
+  return [ipa.mainApp(), ipa.bundles(), extra];
+}
+
 /** Stops an app that needs a newer iOS before it's signed: iOS would refuse it only at the end. */
 function checkIos(main, ios) {
   const need = main.info.MinimumOSVersion;
@@ -130,7 +148,7 @@ function specialOf(main, bundles) {
   if (main.id === 'com.SideStore.SideStore') return SIDESTORE;
   if (main.id === 'app.stik.store') return STIKSTORE;
   if (bundles.some(b => b.kind === bundle.FRAMEWORK && b.id === 'com.SideStore.SideStore')) return SIDESTORE_LC;
-  return main.id === 'com.kdt.livecontainer' ? LIVECONTAINER : null;
+  return main.id === 'com.kdt.livecontainer' || LIVECONTAINER_COPIES.some(c => main.id === 'com.kdt.' + c) ? LIVECONTAINER : null;
 }
 
 /** What one install, or one refresh pass, asks Apple once for every app. */
@@ -193,8 +211,9 @@ async function shared(ctx) {
 /** A signed IPA ready to install, and what it is (`memoryRefused`: Apple's words when it refused Increased Memory Limit). */
 class Prepared {
   constructor(kw) {
-    this.increasedMemory = true; this.memoryRefused = ''; this.special = null; this.requests = []; this.watchApps = []; this.extIds = []; this.extensions = 0;
-    this.opensSignedIn = this.takesToken = false;     // it carries SignInCourier, and takes the token
+    this.increasedMemory = true; this.memoryRefused = ''; this.special = null; this.requests = []; this.watchApps = []; this.extIds = []; this.extensions = 0; this.shownVersion = '';
+    // It carries SignInCourier, opens signed in with it, and takes the token.
+    this.carriesLibrary = this.opensSignedIn = this.takesToken = false;
     Object.assign(this, kw);
     this.requests = [...this.requests].sort();
   }
@@ -276,7 +295,7 @@ const soonest = (a, b) => (a && b ? Math.min(a, b) : a || b);
 
 /** Signs the IPA at `ipaPath` for this iPhone, with the user's `opts`. `record`
  * is the pairing, which AltStore 2.3 takes sealed in its bundle. */
-async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '') {
+async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '', kept = null) {
   opts = opts || new Options();
   const team = ctx.team.id;
   ctx.status('Reading the app');
@@ -285,20 +304,24 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '') {
     const pct = Math.floor(done * 100 / Math.max(total, 1));
     if (pct !== shown) { shown = pct; ctx.progress('Reading the app', pct); }
   });
+  let carried = false;
   if (opts.copy) {
     if (!ipa.mainApp().id.startsWith('com.kdt.livecontainer')) throw new InstallError(`Only LiveContainer can be made into ${opts.copy}.`);
     ctx.status('Making ' + opts.copy);
+    carried = specialOf(ipa.mainApp(), ipa.bundles()) === SIDESTORE_LC;
     bundle.livecontainerCopy(ipa, opts.copy, team);
   }
   if (opts.removeExtensions) log(`install: ${ipa.dropExtensions()} extension files left out`);
   applyInfo(ipa, opts, t => ctx.status(t));
-  const main = ipa.mainApp();
-  checkIos(main, ios);
-  const bundles = ipa.bundles();
+  let main = ipa.mainApp(), bundles = ipa.bundles(), extra;
   if (ipa.watchApps.length) log(`install: ${main.name}'s Apple Watch app left out (${ipa.watchApps.join(', ')})`);
   if (ipa.leftovers) log(`install: ${ipa.leftovers} file(s) macOS added to the IPA left out (__MACOSX, ._ files)`);
   const special = specialOf(main, bundles);
   build = build || catalog.recognize(main.id, special === SIDESTORE_LC);
+  // What the app is was read before: another identifier doesn't change how it's set up.
+  const original = main;
+  [main, bundles, extra] = await customized(ipa, main, bundles, kept, t => ctx.status(t));
+  checkIos(main, ios);
   const madeira = build === catalog.MADEIRA;
   let memory;
   if (madeira) memory = REQUIRED;
@@ -355,7 +378,9 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '') {
       log('install: Apple refused Increased Memory Limit: ' + e.message);
     }
   }
-  const group = madeira ? null : special === SIDESTORE_LC ? `group.com.SideStore.SideStore.${team}` : `group.${mainNew}`;
+  // A copy of LiveContainer shares apps with it through LiveContainer's own group: SideStore's when it carries it.
+  const group = madeira ? null : special === SIDESTORE_LC || carried ? `group.com.SideStore.SideStore.${team}`
+    : `group.${opts.copy ? newIdentifier('com.kdt.livecontainer', team) : mainNew}`;
   let grouped = false;
   if (group) {
     ctx.status('Setting up the app group');
@@ -404,7 +429,7 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '') {
   const planned = {};
   for (const b of apps) {
     const [profile, ent, signedAs] = profiles[b.dir] || profiles[main.dir];
-    const entitlements = { ...ent };
+    let entitlements = { ...ent };
     if (b.dir !== main.dir) delete entitlements[INCREASED_MEMORY_ENTITLEMENT]; // the app's
     entitlements['application-identifier'] = `${team}.${signedAs}`;
     entitlements['com.apple.developer.team-identifier'] = team;
@@ -412,6 +437,7 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '') {
       entitlements['keychain-access-groups'] = [`${team}.com.kdt.livecontainer.shared`];
       for (let n = 1; n < 128; n++) entitlements['keychain-access-groups'].push(`${team}.com.kdt.livecontainer.shared.${n}`);
     }
+    if (extra) entitlements = customize.mergeEntitlements(entitlements, extra, team);
     planned[b.dir] = new bundle.Signing(ids[b.dir], profile, entitlements);
   }
 
@@ -447,25 +473,8 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '') {
     }
   }
 
-  const loads = {};
-  let takesToken = false;
-  if (ctx.courier && ctx.courier.on && courier.BUILDS.includes(build) && [SIDESTORE, SIDESTORE_LC, ALTSTORE].includes(special)) {
-    const store = special !== SIDESTORE_LC ? main
-      : bundles.find(b => b.kind === bundle.FRAMEWORK && b.id === 'com.SideStore.SideStore');
-    if (store) {
-      const [room, hasToken] = await ipa.canLoad(`${store.dir}/${store.executable}`, courier.LOAD_PATH, courier.TOKEN_MARKER);
-      let add;
-      [add, takesToken] = ctx.courier.takes(build, hasToken);
-      if (add && room) {
-        loads[store.dir] = courier.LOAD_PATH;
-        addFiles.push([`${main.dir}/Frameworks/${courier.LIBRARY}`, courier.library()]);
-        log('install: the store gets SignInCourier, to open signed in');
-      } else {
-        log(`install: the store asks for the Apple ID itself (${add ? 'no room for the library'
-          : "it takes no token, and it isn't given the password"})`);
-      }
-    }
-  }
+  const { loads, library, opensSignedIn, takesToken } = await storeLibrary(ipa, bundles, main, build, special, ctx.courier);
+  addFiles.push(...library);
 
   const commonName = der.nameValue(der.certInfo(cert.der).subject, '2.5.4.3') || '';
   const plan = new bundle.Plan(new codesign.Identity(cert.der, module.exports.chain(cert.der), cert.key, team, commonName), planned, infoEdits, addFiles, loads);
@@ -477,11 +486,34 @@ async function sign(ctx, sh, ipaPath, build, record, opts = null, ios = '') {
   const size = await ipa.write(packing);
   log(`install: signed and packed in ${((Date.now() - started) / 1000).toFixed(1)} s (${(size / 1e6).toFixed(1)} MB${increasedMemory ? ', Increased Memory Limit' : ''})`);
   const framework = bundles.find(b => b.kind === bundle.FRAMEWORK && b.id === 'com.SideStore.SideStore');
-  return new Prepared({ ipa: out, source: ipaPath, bundleId: mainNew, originalId: main.id, name: main.name, version: main.version,
+  return new Prepared({ ipa: out, source: ipaPath, bundleId: mainNew, originalId: original.id, name: main.name, version: original.version, shownVersion: main.version,
     build, expires, certSerial: cert.serial, increasedMemory, memoryRefused, special, info: { ...main.info }, executable: `${main.dir}/${main.executable}`,
     sidestoreExecutable: framework ? `${framework.dir}/${framework.executable}` : null, requests: [...packing.requests],
     watchApps: [...ipa.watchApps], extIds: own.filter(b => b.dir !== main.dir).map(b => ids[b.dir]), extensions: apps.length - 1,
-    opensSignedIn: Object.keys(loads).length > 0, takesToken });
+    carriesLibrary: library.length > 0, opensSignedIn, takesToken });
+}
+
+/** SignInCourier for the store being signed (courier.js), when `choice` has it open signed in or its first launch
+ *  resets the settings it's given: { loads, library: files to add, opensSignedIn, takesToken }. */
+async function storeLibrary(ipa, bundles, main, build, special, choice) {
+  const out = { loads: {}, library: [], opensSignedIn: false, takesToken: false };
+  if (!choice || !choice.on || !courier.BUILDS.includes(build) || ![SIDESTORE, SIDESTORE_LC, ALTSTORE].includes(special)) return out;
+  const store = special !== SIDESTORE_LC ? main
+    : bundles.find(b => b.kind === bundle.FRAMEWORK && b.id === 'com.SideStore.SideStore');
+  if (!store) return out;
+  const [room, hasToken, resets] = await ipa.canLoad(`${store.dir}/${store.executable}`, courier.LOAD_PATH,
+    courier.TOKEN_MARKER, courier.RESET_MARKER);
+  if (room) [out.opensSignedIn, out.takesToken] = await choice.takes(build, hasToken);
+  if (out.opensSignedIn) log('install: the store gets SignInCourier, to open signed in');
+  else {
+    log(`install: the store asks for the Apple ID itself (${!room ? 'no room for the library'
+      : out.takesToken ? 'it has no sign-in to go on with' : "it takes the password only, and isn't given it"})`);
+    if (!room || !resets || build === catalog.ALTSTORE) return out;
+    log('install: the store gets SignInCourier, to keep its anisette settings through its first launch');
+  }
+  out.loads[store.dir] = courier.LOAD_PATH;
+  out.library.push([courier.libraryPath(store.dir), courier.library()]);
+  return out;
 }
 
 /** Where a task's signed IPA is written (one task at a time), removed once it's installed. */
@@ -499,11 +531,17 @@ function landed(prepared, before, apps) {
 }
 
 /** Installs the signed IPA, and removes it. */
-async function install(session, prepared, status) {
+async function install(session, prepared, status, reopen = null) {
+  let ours = null;      // a Cancel, or no tunnel: said as it is, iOS refused nothing
+  const again = reopen && (async n => { try { return await reopen(n); } catch (e) { ours = e; throw e; } });
   try {
-    await services.install(session, prepared.ipa, status);
+    await services.install(session, prepared.ipa, status, again);
   } catch (e) {
     if (e instanceof services.InstallUnconfirmed) throw new Unconfirmed(e.message);
+    if (ours !== null && ours === e) throw e;
+    if (e instanceof TcpError || e instanceof TimeoutError) {
+      throw new InstallError(`The connection to the iPhone stopped while the app was being sent (${e.message}). Try again.`);
+    }
     const m = String(e.message).toLowerCase();
     if (m.includes('maximum number of installed apps') || m.includes('maximum number of apps for free')) {
       throw new InstallError(THREE_APPS);
@@ -517,7 +555,7 @@ async function install(session, prepared, status) {
 
 // What siboot X remembers about an app it installed (installed.json).
 const FIELDS = { bundle_id: '', original_id: '', name: '', version: '', build: '', channel: '', ipa: '', team: '', cert_serial: '',
-  expires: 0, installed_at: 0, source_url: '', origin: '', store_key: '' };
+  expires: 0, installed_at: 0, source_url: '', origin: '', store_key: '', path: '', shown_version: '' };
 
 class Installed {
   constructor(kw = {}) {
@@ -567,6 +605,26 @@ const QUICK_AT_ONCE = 8;      // profiles asked of Apple at the same time (BariS
 const ANOTHER_CERTIFICATE = 'it was signed with another certificate';
 const APP_ID_EXPIRED = 'its App ID had expired';
 const NO_NEW_PROFILE = 'its new profile could not be installed';
+const REPLACED = 'another tool had installed it';
+
+/** Whether another tool installed `entry` again since siboot X did (BariStore's issue 127): its folder on the iPhone
+ *  (`app`, as installation_proxy lists it) is another. New profiles alone may not keep that copy running, so it's
+ *  signed again, where siboot X has the IPA of the version that is there. */
+function replaced(entry, app) {
+  if (!entry.path || typeof app.Path !== 'string' || !app.Path || app.Path === entry.path) return false;
+  log(`refresh: ${entry.name}: its folder on the iPhone changed: another tool installed it again`);
+  let there = false;
+  try { there = fs.statSync(entry.ipa).isFile(); } catch (e) { /* gone */ }
+  return there && app.CFBundleShortVersionString === entry.version;
+}
+
+/** Keeps the folder of each app siboot X installed since it last looked (`path`). */
+function notePlaces(apps) {
+  const at = new Map(apps.filter(a => typeof a.Path === 'string').map(a => [a.CFBundleIdentifier, a.Path]));
+  const entries = installed(), fresh = entries.filter(e => !e.path && at.get(e.bundle_id));
+  for (const e of fresh) e.path = at.get(e.bundle_id);
+  if (fresh.length) save(entries);
+}
 
 /** One app's quick refresh: the App IDs whose new profiles it needs (`appIds`: [appId, groups, caps], what each
  *  profile must grant), or why it can't have one (`why`, for the log; `short`, for the answer). */
@@ -700,7 +758,7 @@ async function installQuick(session, plans, fetched, status) {
 }
 
 module.exports = { INCREASED_MEMORY, INCREASED_MEMORY_ENTITLEMENT, OFF, REQUIRED, PREFERRED, SIDESTORE, SIDESTORE_LC, LIVECONTAINER,
-  ALTSTORE, STIKSTORE, STORES, KEEP_IT, LIVECONTAINER_COPIES, InstallError, Options, applyInfo, runsOn, checkIos, THREE_APPS, customIdentifier, specialOf, Shared, Context,
+  ALTSTORE, STIKSTORE, STORES, KEEP_IT, LIVECONTAINER_COPIES, InstallError, Options, applyInfo, runsOn, checkIos, customized, THREE_APPS, customIdentifier, specialOf, Shared, Context,
   date, leftOut, certificate, shared, Prepared, newIdentifier, identifiers, landed, Unconfirmed, appIdName, fewer, INTERMEDIATES, ROOTS, chain, sealPairing,
-  appIdCost, sign, signedPath, install, FIELDS, Installed, installed, remember, save, now, APP_GROUPS, QUICK_AT_ONCE,
-  ANOTHER_CERTIFICATE, APP_ID_EXPIRED, NO_NEW_PROFILE, Quick, wantedBy, quickPlans, fetchQuick, installQuick };
+  appIdCost, sign, storeLibrary, signedPath, install, FIELDS, Installed, installed, remember, save, now, APP_GROUPS, QUICK_AT_ONCE,
+  ANOTHER_CERTIFICATE, APP_ID_EXPIRED, NO_NEW_PROFILE, REPLACED, replaced, notePlaces, Quick, wantedBy, quickPlans, fetchQuick, installQuick };

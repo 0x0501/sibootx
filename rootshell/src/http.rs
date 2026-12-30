@@ -479,7 +479,7 @@ async fn on(mut stream: TcpStream, request: &[u8], client: &Client, url: &Url, m
     };
     let keep = client.inner.keep && !close && !matches!(framing, Framing::Close);
     let body = Body { stream: Some(stream), pending: buf[end..].to_vec(), framing, decoder, keep,
-                      client: client.clone(), url: url.clone(), deadline, done: false };
+                      client: client.clone(), url: url.clone(), deadline, patience: None, done: false };
     Ok(Response { status, headers, body, url: url.origin() + &url.path })
 }
 
@@ -536,6 +536,7 @@ struct Body {
     client: Client,
     url: Url,
     deadline: Instant,
+    patience: Option<Duration>,
     done: bool,
 }
 
@@ -543,7 +544,7 @@ impl Body {
     async fn more(&mut self) -> Result<usize> {
         let Some(stream) = self.stream.as_mut() else { return Ok(0) };
         let mut chunk = vec![0u8; 32 * 1024];
-        let left = self.deadline.saturating_duration_since(Instant::now());
+        let left = self.patience.unwrap_or_else(|| self.deadline.saturating_duration_since(Instant::now()));
         let n = match time::timeout(left, stream.read(&mut chunk)).await {
             Ok(Ok(n)) => n,
             Ok(Err(e)) => return Err(Error::new(ErrorKind::Body, format!("{}: the download broke: {e}", self.url.origin()))),
@@ -667,6 +668,17 @@ impl Response {
 
     pub fn headers(&self) -> &HeaderMap {
         &self.headers
+    }
+
+    /// Where the answer came from, after any redirect.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// The body may take as long as it needs, while something comes at least
+    /// this often.
+    pub fn patience(&mut self, d: Duration) {
+        self.body.patience = Some(d);
     }
 
     /// The body's length as sent (None when packed or not said).

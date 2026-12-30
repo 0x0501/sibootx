@@ -64,7 +64,43 @@ pub fn scrub(text: &str) -> String {
     if text.contains("://") {
         text = without_link_secrets(&text);
     }
-    if text.contains('?') { without_queries(&text) } else { text }
+    if text.contains('?') {
+        text = without_queries(&text);
+    }
+    without_names(text)
+}
+
+/// `a***z@example.com`.
+pub fn mask_apple_id(text: &str) -> String {
+    let (local, domain) = text.rsplit_once('@').unwrap_or((text, ""));
+    let (first, last) = (local.chars().next(), local.chars().last().filter(|_| local.chars().count() > 2));
+    format!("{}***{}@{domain}", first.map(String::from).unwrap_or_default(), last.map(String::from).unwrap_or_default())
+}
+
+/// What nobody debugging needs and a shared log shouldn't carry (iLoader X's
+/// LogRedactor): UDIDs, Apple IDs, and the names in a team or a certificate. A
+/// UDID keeps its chip's prefix and its last four, so two logs can still be
+/// matched to one device; a team its ID, which bundle identifiers carry too.
+fn without_names(mut text: String) -> String {
+    use regex_lite::{Captures, Regex};
+    static FORMS: std::sync::OnceLock<[Regex; 4]> = std::sync::OnceLock::new();
+    let [udid, mail, team, cert] = FORMS.get_or_init(|| [
+        Regex::new(r"\b([0-9A-Fa-f]{8}-)[0-9A-Fa-f]{12}([0-9A-Fa-f]{4})\b").unwrap(),
+        Regex::new(r"(^|[^A-Za-z0-9._%+*-])([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})").unwrap(),
+        Regex::new(r"\b(team:? )[^\n]+ (\([A-Z0-9]{10}\))").unwrap(),
+        Regex::new(r"\b((?:Apple|iPhone|Mac) (?:Develop\w+|Distribution): )[^\n(]+( \()").unwrap(),
+    ]);
+    if text.contains('-') {
+        text = udid.replace_all(&text, "$1…$2").into_owned();
+    }
+    if text.contains('@') {
+        text = mail.replace_all(&text, |c: &Captures| format!("{}{}", &c[1], mask_apple_id(&c[2]))).into_owned();
+    }
+    if text.contains('(') {
+        text = team.replace_all(&text, "$1[name] $2").into_owned();
+        text = cert.replace_all(&text, "$1[name]$2").into_owned();
+    }
+    text
 }
 
 /// How much of `s` is before the first character `stop` says.
@@ -176,6 +212,20 @@ mod tests {
         assert_eq!(super::scrub("pairing: imported Jane Appleseed's iPhone.plist (12 bytes)"),
                    "pairing: imported the pairing file (12 bytes)");
         assert_eq!(super::scrub("a pairing file"), "a pairing file");
+    }
+
+    /// As iLoader X's LogRedactor does.
+    #[test]
+    fn names_are_masked() {
+        for (text, shown) in [
+            ("paired, udid 00008120-000A1B2C3D4E5F60.", "paired, udid 00008120-…5F60."),
+            ("signed in as john.doe@example.com.", "signed in as j***e@example.com."),
+            ("already j***e@example.com", "already j***e@example.com"),
+            ("team John Doe (AB12CD34EF)", "team [name] (AB12CD34EF)"),
+            ("Apple Development: John Doe (XY)", "Apple Development: [name] (XY)"),
+            ("com.example.app 12345678-1234-1234-1234-123456789012", "com.example.app 12345678-1234-1234-1234-123456789012")] {
+            assert_eq!(super::scrub(text), shown);
+        }
     }
 
     #[test]

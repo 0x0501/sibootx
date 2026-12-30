@@ -28,8 +28,19 @@ pub const DIM: &str = "2";
 pub const GREEN: &str = "32";
 pub const CYAN: &str = "36";
 
+#[cfg(test)]
+thread_local! { static SAID: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
+
+/// Tests: what was said since the last time it was asked.
+#[cfg(test)]
+pub fn said() -> String {
+    SAID.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
 /// A line on the terminal. Never panics (the tab may be gone).
 pub fn say(text: &str) {
+    #[cfg(test)]
+    SAID.with(|s| s.borrow_mut().push_str(&format!("{text}\n")));
     let mut out = std::io::stdout();
     let _ = out.write_all(format!("{text}\n").as_bytes());
     let _ = out.flush();

@@ -378,44 +378,147 @@ function keepInfo(ipa, info) {
 
 function remove(p) { try { fs.unlinkSync(p); } catch (e) { /* gone */ } }
 
-/** `url` into `dest`, written 4 MB at a time; [size, SHA-256]. */
-async function fetch(url, dest, progress) {
-  let r;
-  try { r = await client().get(url, { timeout: 20 * 60 * 1000 }); } catch (e) {
-    throw new CatalogError(`Couldn't download from ${hostOf(url)}: ${e.message}`);
+/** How far a download is, in MB: how much has arrived when the server doesn't say how much there is (`total` 0). */
+function amount(done, total) {
+  const mb = Math.floor(done / 1e6);
+  return total > 0 ? `${mb} of ${Math.max(Math.floor(total / 1e6), mb)} MB` : mb + ' MB';
+}
+
+// How long a download waits for its server's answer, and then for more of the file; and the pauses before one that
+// broke off is asked for again, while nothing new comes: before the file has started to arrive, and after (ms).
+const waits = { answer: 60000, stalled: 30000, first: [1000, 3000], later: [2000, 4000, 8000, 15000], again: 1000 };
+const IDENTITY = { 'Accept-Encoding': 'identity' };      // its bytes as they are, so the rest can be asked for
+
+/** What has arrived of a download, in `dest`: `etag`, `total` the file's, null and 0 when the server doesn't say. */
+class Part {
+  constructor(dest) {
+    this.fd = fs.openSync(dest, 'w');
+    this.etag = this.changed = null;
+    this.startOver();
   }
-  if (!r.ok) { await r.read().catch(() => {}); throw new CatalogError(`${hostOf(url)} answered HTTP ${r.status}`); }
-  const total = r.contentLength() || 0;
-  const digest = nodeCrypto.createHash('sha256');
-  let received = 0, fd = null;
-  try {
-    fd = fs.openSync(dest, 'w');
-    let pending = [], held = 0;
-    for (;;) {
-      const piece = await r.chunk(1 << 20, 120000);
-      if (!piece.length) break;
-      digest.update(piece);
-      received += piece.length;
-      pending.push(piece);
-      held += piece.length;
-      if (held >= 4 << 20) { fs.writeSync(fd, Buffer.concat(pending, held)); pending = []; held = 0; }
-      progress(received, Math.max(total, received));
+
+  startOver() {
+    fs.ftruncateSync(this.fd, 0);
+    this.digest = nodeCrypto.createHash('sha256');
+    this.size = this.total = this.held = this.written = 0; this.pending = [];
+  }
+
+  add(piece) {
+    this.digest.update(piece);
+    this.size += piece.length;
+    this.pending.push(piece);
+    this.held += piece.length;
+    if (this.held >= 4 << 20) this.flush();
+  }
+
+  flush() {
+    const data = Buffer.concat(this.pending, this.held);
+    this.pending = []; this.held = 0;
+    for (let at = 0; at < data.length;) at += fs.writeSync(this.fd, data, at, data.length - at, this.written + at);
+    this.written += data.length;
+  }
+
+  close() { if (this.fd !== null) { fs.closeSync(this.fd); this.fd = null; } }
+
+  /** The headers that ask for what's missing, of the same file. */
+  request() {
+    if (!this.size) return IDENTITY;
+    const same = (this.etag || 'W/').startsWith('W/') ? this.changed : this.etag;      // a weak ETag can't be used here
+    return { ...IDENTITY, Range: `bytes=${this.size}-`, ...(same ? { 'If-Range': same } : {}) };
+  }
+
+  /** Whether an answer's body goes on from here, or starts the file. */
+  takes(r) {
+    const etag = r.headers.get('ETag');
+    if (r.status === 200) {
+      this.startOver();
+      this.total = r.contentLength() || 0; this.etag = etag; this.changed = r.headers.get('Last-Modified');
+      return true;
     }
-    if (held) fs.writeSync(fd, Buffer.concat(pending, held));
-    fs.closeSync(fd);
-    fd = null;
+    // "bytes <first>-<last>/<size>". GitHub's storage takes no notice of If-Range: the ETag tells another file.
+    const said = /^bytes (\d+)-\d+\//.exec(r.headers.get('Content-Range') || '');
+    return said !== null && Number(said[1]) === this.size && (!this.etag || etag === null || etag === this.etag);
+  }
+}
+
+/** `url` into `dest`, written 4 MB at a time; [size, SHA-256]. `progress` gets the bytes done and the total, 0 when the
+ *  server doesn't say it. A download that drops or stalls goes on from where it stopped, as iLoader X's does
+ *  (ResumingDownload): the rest is asked of the storage link `url` redirects to, and of `url` again once that has
+ *  expired. What ends it early, a cancel thrown by `progress` included, leaves no part of a file behind. */
+async function fetch(url, dest, progress) {
+  let part = null;
+  try {
+    part = new Part(dest);
+    await fetchInto(url, part, progress);
+    part.flush();
+    part.close();
   } catch (e) {
-    if (fd !== null) try { fs.closeSync(fd); } catch (e2) { /* closed */ }
-    r.close();
+    if (part) { try { part.close(); } catch (e2) { /* closed */ } }
     remove(dest);
-    if (e instanceof http.HttpError) throw new CatalogError('The download broke off: ' + e.message);
-    throw new CatalogError("Couldn't write the download: " + e.message);
+    if (e && e.syscall && !(e instanceof CatalogError)) throw new CatalogError("Couldn't write the download: " + e.message);
+    throw e;
   }
-  if (total && received !== total) {
-    remove(dest);
-    throw new CatalogError(`The download stopped at ${received} of ${total} bytes.`);
+  return [part.size, part.digest.digest('hex')];
+}
+
+async function fetchInto(url, part, progress) {
+  let begun = false, tries = 0, storage = null;
+  const { job, sleep } = require('./util'), its = job.getStore();
+  for (;;) {
+    const before = part.size, link = storage || url;
+    let r = null, why;
+    try {
+      const asked = client().get(link, { headers: part.request(), timeout: begun ? waits.stalled : waits.answer });
+      if (its && its.cancel) {
+        asked.then(late => { if (its.cancel.isSet()) late.close(); }, () => {});
+        await Promise.race([asked, its.cancel.wait()]);
+        progress(part.size, part.total);
+      }
+      r = await asked;
+      if (r.status === 416 && part.total && part.size === part.total) return;
+      if (r.status === 200 || r.status === 206) {
+        if (part.takes(r)) {
+          begun = true; storage = r.url;
+          r.stoppable();
+          progress(part.size, part.total);
+          for (;;) {
+            const piece = await r.chunk(1 << 20, waits.stalled);
+            if (!piece.length) break;
+            part.add(piece);
+            progress(part.size, part.total);
+          }
+          progress(part.size, part.total);       // a cancel looks like the end when the size isn't known
+          if (part.size >= part.total) return;
+          why = `The download stopped at ${part.size} of ${part.total} bytes.`;
+        } else {
+          part.startOver();
+          storage = null; why = `${hostOf(link)} sent another part, or another file, than the one asked for.`;
+        }
+      } else {
+        const refusal = new CatalogError(`${hostOf(link)} answered HTTP ${r.status}`), later = r.headers.get('Retry-After');
+        await r.read().catch(() => {});
+        if (link === storage && !later) { storage = null; continue; }     // expired, most likely: `url` leads to a new one, or gives the answer
+        if (later || r.status < 500 || r.status > 599) throw refusal;
+        why = refusal.message;
+      }
+    } catch (e) {
+      if (!(e instanceof http.HttpError)) throw e;
+      progress(part.size, part.total);           // a cancel closes it
+      const broke = new CatalogError(begun ? 'The download broke off: ' + e.message : `Couldn't download from ${hostOf(link)}: ${e.message}`);
+      // Waiting longer where nothing answers, or for a certificate that isn't trusted, only takes longer.
+      if (e.final || (e.timeout && !begun)) throw broke;
+      why = broke.message;
+    } finally { if (r !== null) r.close(); }
+    tries = part.size > before ? 0 : tries + 1;
+    const pauses = begun ? waits.later : waits.first;
+    if (tries > pauses.length) throw new CatalogError(why);
+    const pause = tries ? pauses[tries - 1] : waits.again;
+    log(`catalog: ${why} Asking for ${part.size ? 'the rest' : 'it again'} in ${Math.round(pause / 1000)} s`);
+    for (const until = Date.now() + pause; Date.now() < until;) {
+      await sleep(Math.min(200, pause));
+      progress(part.size, part.total);
+    }
   }
-  return [received, digest.digest('hex')];
 }
 
 /** A file's SHA-256, read in the background (native hashing, no blocking read of a big file). */
@@ -460,7 +563,7 @@ function isZip(p) {
   } catch (e) { return false; }
 }
 
-module.exports = { CatalogError, ILOADERX, SIDESTORE, LIVECONTAINER, MADEIRA, ALTSTORE, CUSTOM, ALL, STABLE, NIGHTLY, NAMES, SHORT,
+module.exports = { amount, waits, CatalogError, ILOADERX, SIDESTORE, LIVECONTAINER, MADEIRA, ALTSTORE, CUSTOM, ALL, STABLE, NIGHTLY, NAMES, SHORT,
   MADEIRA_REPO, ILOADERX_REPO, ILOADERX_ID, REPOS, ASSETS, BUNDLE_IDS, URL_SCHEMES, STEMS, LC_MIRROR, LC_MIRROR_SHA256,
   MADEIRA_ARTIFACT, ALTSTORE_SOURCE, fromKey, channels, minimumIos, recognize, Release, downloadsDir, keptPath, infoPath, kept,
   allKept, deleteKept, client, hostOf, redirectOf, tagOf, uploadId, versionNumbers, atLeast, madeiraStable, madeiraStableReleased,

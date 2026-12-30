@@ -1,6 +1,6 @@
 # siboot X for Node.js Lab
 
-siboot X 2.11.1 (`2.11.1-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
+siboot X 2.11.2 (`2.11.2-nodelab.1`) for [Node.js Lab](https://apps.apple.com/app/id1550710789),
 free on the App Store: siboot X for a-Shell ([`../ashell`](../ashell#readme)) written again in
 JavaScript for Node.js Lab's Node 18, module for module, with the same page (iLoader X's tabs) in
 Node.js Lab's browser. Nothing from npm: one file, `sibootx.js`, and Node's own modules.
@@ -17,7 +17,7 @@ and siboot 2.3.0's Loopback through WireGuard (siboot X is the WireGuard server 
 [how](../ashell/README.md#loopback-wireguard)), or Loopback in Clash Mi
 ([how](../ashell/README.md#loopback-clash-mi)) or Clash Meta
 ([how](../ashell/README.md#loopback-clash-meta)), Mobile Data Mode included, other iPhones on the same Wi-Fi in Tools › Devices,
-the Info.plist install options, Tools › Profiles, Import pairing file (as in iSH) and
+install options, Customize, Side by Side, Location, Tools › Profiles, Import pairing file (as in iSH) and
 `node sibootx.js install IPA [--lc]`
 ([how](../ashell/README.md#whats-new-in-2100)), and siboot 2.4.0's Import pairing file for
 iOS 17 to 26: a RemotePairing or lockdown file made on a computer, the lockdown route through lockdownd's
@@ -124,6 +124,11 @@ the same from Node.js Lab's terminal.
 | `node sibootx.js openjit lc APP` | Opens an app inside LiveContainer with JIT at once (APP: its identifier, as Tools › JIT › In LiveContainer shows it); a script name after it picks the script. |
 | `node sibootx.js install IPA` | Signs and installs an IPA, by its https link or a file, as the Install tab's Custom with the install options kept; in the running siboot X if there is one, else without the page. |
 | `node sibootx.js install IPA --lc` | Hands the IPA to LiveContainer instead (a link or a file). LiveContainer opens from siboot X's page, so siboot X must be running: open it, then type this in its console. |
+| `node sibootx.js location PLACE` | Sets this iPhone's location: a saved place's name, an address, or coordinates; `location` alone says where it's set, `location reset` gives its own back. With no siboot X running, the command holds it until then. |
+| `node sibootx.js places` | The saved places; `places add NAME PLACE`, `places remove NAME`. |
+| `node sibootx.js route from PLACE to PLACE` | Moves along streets, `walk`, `cycle` or `drive` after it; `route FILE [SPEED]` goes along a GPX, KML, GeoJSON or CSV file, `route stop` stops. |
+| `node sibootx.js pairing save [FOLDER]` | Saves the pairing file; `pairing import FILE` takes one, `pairing apps` puts it into the apps that use it. |
+| `node sibootx.js devmode`, `node sibootx.js loopback` | Shows Developer Mode in Settings; says whether Loopback is on. |
 | `node sibootx.js update` | Puts the published build in place of this one. |
 | `node sibootx.js log` | Prints siboot X's log, to share when something goes wrong. |
 | `node sibootx.js --version` | Its version. |
@@ -137,10 +142,54 @@ As in a-Shell: siboot X's page is served on the iPhone's loopback (127.0.0.1) un
 only with the way to the page, and only for 10 minutes after siboot X starts (or `app.js` is run
 again) and until the page is opened. Port 80 answers only with the way to siboot X's port.
 
+## What's new in 2.11.2-nodelab.1
+
+As siboot X 2.11.2 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2112)), written again in JavaScript.
+Tested on Linux only: **not run on an iPhone in Node.js Lab yet**.
+
+- **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
+  as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
+  21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
+  Xcode, before the password is sent. Sign-ins that work go on as they are. Everyone's identities say that same number:
+  the day Apple refuses it, the next ones are made without it, after two refused in a sign-in or at once when Apple
+  won't make one with it (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1 and SideInstaller). What Apple says
+  while an identity is made is now in the message.
+- **SideStore's own sign-in passes too**, for the day it needs one: after **Not now**, or signed out. The install saves in
+  SideStore the serial number of the identity it's given, or `C02000000000` when it's given none: without one Apple
+  refuses (-29004) nearly every identity it makes (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1). SideStore
+  0.7.0 throws such settings away at its first launch; SignInCourier puts them back ([more](../ashell/README.md#sidestore-and-altstore-open-signed-in)).
+- **Very large sources**: a source with thousands of apps (11,000 in SideInstaller's #280) froze the page. It now shows 60
+  apps at first, with **Show more** and a search, and asks for the list only when it changed, no longer every second (ten
+  megabytes each time with that source; now a few kilobytes).
+- **Installs over Direct Connection on iOS 28** no longer stop: one packet in each TLS record, at most 64 KB on its way,
+  and a tunnel that falls silent is given up after 10 seconds, the upload going on over a new one from what the iPhone
+  has. Confirmed on an iPhone in the a-Shell version.
+- **Customize** (Install tab, a build › Customize): an app's name, icon, version, tweaks and what it declares, changed
+  before it's signed and kept for its refreshes. The icon, the name, the identifier, the minimum iOS and the app's files
+  in Files are only there now, no longer in Install options ([what moved](../ashell/README.md#install-options-and-customize)).
+- **Tools › Side by Side** sets up someone else's iPhone step by step.
+- **Tools › Location**: this iPhone's location on a map, saved places, and routes along streets or from a file. Keep the
+  Picture in Picture open meanwhile: when iOS stops Node.js Lab, the iPhone goes back to its own location.
+- **Several Apple IDs** (Settings › Apple IDs), each refreshing the apps it signed.
+- **Crash logs** (Settings): those of the apps siboot X installs, read over the tunnel, to look at, save or send with a report.
+- **Sounds** (Settings › Sound effects, on to begin with): played by the page, but while the Picture in Picture is open.
+- **Signing**: 64-bit universal files (`fat64`) are signed, LiveContainer2 and LiveContainer3 share apps with LiveContainer,
+  and [BariStore](https://github.com/barismd/BariStore) 1.7.2's fixes: a library whose signature is damaged is signed, not
+  left out; a refresh signs an app again when another tool installed it since; an anisette server that doesn't answer in
+  time is asked once more.
+- **Downloads that go on where they stopped**, the new commands above, a log without UDIDs, Apple IDs or names, and
+  **Settings › Backup connection › Device IP**.
+
+A .deb's data comes in gzip, bzip2, xz, lzma or zstd. Node 18 opens gzip alone, so the others are read in plain JavaScript
+([`src/bz2.js`](src/bz2.js), [`src/lzma.js`](src/lzma.js), [`src/zstd.js`](src/zstd.js)): a large one takes a few seconds.
+Tweaks that need it get [ElleKit](../ashell/THIRD_PARTY_NOTICES.md#ellekit); the map, the search and the routes come from
+[public servers](../ashell/THIRD_PARTY_NOTICES.md#the-map-in-tools--location).
+
 ## Developer portal, stores signed in, anisette on this iPhone (2.11.1-nodelab.1)
 
 As siboot X 2.11.1 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2111)): **Tools › Developer portal**;
-SideStore and AltStore that open signed in; anisette made on this iPhone by macOS's own ADI daemon, beside the servers
+SideStore and AltStore that open signed in (since 2.11.2 with a sign-in made for the store, which worked on an iPhone from a-Shell but hasn't been tried from Node.js Lab:
+[how](../ashell/README.md#sidestore-and-altstore-open-signed-in)); anisette made on this iPhone by macOS's own ADI daemon, beside the servers
 and only when chosen, with SideStore's **Client configuration** for it; **SideInstaller 2.7.1**'s sign-in, past error
 -20970, with up to 100 identities on this iPhone's own engine ([why](../ashell/README.md#sideinstaller-271));
 **My apps › Expiry in Calendar** and `node sibootx.js expiry [--json]`.

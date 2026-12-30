@@ -151,7 +151,6 @@ function wordChar(c) {
 /** `words` taken out where they stand as words ("Dev" stays in "Developer"), and what no log line shows
  *  (log.js's scrub). */
 function redact(text, words) {
-  text = scrub(text);
   for (const w of words) {
     if (!w) continue;
     let out = '', from = 0, at;
@@ -164,18 +163,21 @@ function redact(text, words) {
     }
     text = out + text.slice(from);
   }
-  return text;
+  return scrub(text);
 }
 
 /** Python's urllib.parse.quote(safe='/'): what encodeURIComponent leaves, but !'()* encoded and '/' kept. */
 const quote = s => encodeURIComponent(s).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%2F/g, '/');
 
 /** A GitHub issue to open: [its address, the whole report, whether the address holds less]. */
-async function issue(app, kind, title, text, logs, words = null) {
+async function issue(app, kind, title, text, logs, crashes = [], words = null) {
   words = words === null ? privateWords() : words;
   title = redact(title.split(/\s+/).filter(Boolean).join(' ') || text.split(/\s+/).filter(Boolean).join(' ').slice(0, 80), words);
   title = (kind === 'bug' ? '[Bug] ' : '[Feature Request] ') + title;
-  const head = `${redact(text.trim(), words)}\n\n${environment()}`;
+  const when = s => { const d = new Date(s * 1000), two = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
+  const head = `${redact(text.trim(), words)}\n\n${environment()}` + (kind === 'bug' ? crashes : []).map(c =>
+    `\n\n<details><summary>${c.app} crash, ${when(c.date)}</summary>\n\n\`\`\`\n${redact(c.brief, words)}\n\`\`\`\n</details>`).join('');
   const log = kind === 'bug' && logs ? redact(await module.exports.report(app, false), words).split('\n') : [];
   const body = lines => (lines.length ? `${head}\n\n<details><summary>Log</summary>\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n</details>` : head);
   const url = b => `${ISSUES}?title=${quote(title)}&body=${quote(b)}&labels=${kind === 'bug' ? 'bug' : 'enhancement'}`;

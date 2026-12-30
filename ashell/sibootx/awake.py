@@ -1,7 +1,9 @@
 """Silent audio that keeps a-Shell running behind an app whose JIT requests
 siboot X answers (device/jit.py): a request that comes while a-Shell is
 stopped is never answered, and on a device with TXM the app cannot go on
-without it (owner, 1.3.3-alpha.1: "yalnızca gerekliyse", only then). As
+without it (owner, 1.3.3-alpha.1: "yalnızca gerekliyse", only then).
+And behind the app a simulated location is for (location.py): iOS takes it
+back once siboot X stops sending it. As
 StikDebug's BackgroundAudioManager does: the playback category mixed with
 other apps' sound (the app's own plays on; a mixed sound has no Now Playing
 entry), an AVAudioEngine looping a second of silence, checked every 2 s (the
@@ -55,6 +57,10 @@ class ObjC:
 
     def string(self, text):
         return self.call(ID, self.cls("NSString"), "stringWithUTF8String:", (ctypes.c_char_p, text.encode()))
+
+    def text(self, string):
+        """An NSString's text."""
+        return (self.call(ctypes.c_char_p, string, "UTF8String") or b"").decode() if string else ""
 
     def pool(self):
         return self.lib.objc_autoreleasePoolPush()
@@ -146,7 +152,7 @@ def _keep(done):
     except Exception as e:
         log("awake: no silent audio: %s" % e)
         return
-    log("awake: silent audio on (siboot X JIT)")
+    log("awake: silent audio on")
     try:
         while not done.wait(2):
             try:

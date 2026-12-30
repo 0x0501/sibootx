@@ -13,13 +13,15 @@ const plist = require('../plist');
 
 const PAGE_SHIFT = 14;
 const PAGE = 1 << PAGE_SHIFT;
-const LC_SEGMENT_64 = 0x19, LC_CODE_SIGNATURE = 0x1D, LC_UUID = 0x1B, LC_LOAD_WEAK_DYLIB = 0x80000018, MH_EXECUTE = 2;
+const LC_SEGMENT_64 = 0x19, LC_CODE_SIGNATURE = 0x1D, LC_UUID = 0x1B, LC_SYMTAB = 0x2, LC_DYSYMTAB = 0xB, LC_DYLD_INFO = 0x22, LC_NOTE = 0x31, LC_LOAD_WEAK_DYLIB = 0x80000018, MH_EXECUTE = 2;
 const CSMAGIC_REQUIREMENT = 0xFADE0C00, CSMAGIC_REQUIREMENTS = 0xFADE0C01, CSMAGIC_CODEDIRECTORY = 0xFADE0C02;
 const CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0, CSMAGIC_ENTITLEMENTS = 0xFADE7171, CSMAGIC_DER_ENTITLEMENTS = 0xFADE7172;
 const CSMAGIC_BLOBWRAPPER = 0xFADE0B01;
 const SLOT_CODEDIRECTORY = 0, SLOT_INFO = 1, SLOT_REQUIREMENTS = 2, SLOT_RESOURCES = 3, SLOT_ENTITLEMENTS = 5;
 const SLOT_DER_ENTITLEMENTS = 7, SLOT_SIGNATURE = 0x10000;
 const MOST_COMMANDS = 4 << 20;
+const ROOM = 8 << 10;            // read after the load commands: where a signature's goes, and what macho.js adds
+const ZERO_FILL = [0x1, 0xC, 0x12];  // kinds of section that take no room in the file
 
 // `brk #0xf00d` (universal.js) and `brk #0x69` (legacy.js), as little-endian words.
 const JIT_REQUESTS = [[Buffer.from([0xa0, 0x01, 0x3e, 0xd4]), 'universal'], [Buffer.from([0x20, 0x0d, 0x20, 0xd4]), 'legacy']];
@@ -51,6 +53,8 @@ function jitRequests(page, found) {
   }
 }
 
+const CPU_64 = 0x01000000;    // CPU_ARCH_ABI64, in a slice's cpu type
+const is32bit = data => ['cefaedfe', 'feedface'].includes(data.subarray(0, 4).toString('hex'));
 const isThin = data => data.length >= 4 && data.subarray(0, 4).equals(THIN);
 /** Code iOS loads: a program, a library or a bundle, thin or fat, by its first 16 bytes. Not a Java class (it starts
  *  as a fat one does; its version stands where the count of slices would), an object file or a dSYM's: those are
@@ -66,12 +70,16 @@ const le32 = (d, o) => d.readUInt32LE(o);
 const le64 = (d, o) => Number(d.readBigUInt64LE(o));
 const sha256 = b => nodeCrypto.createHash('sha256').update(b).digest();
 
+/** The commands that name one piece of __LINKEDIT (linkedit_data_command), the signature's left out: split info,
+ *  function starts, data in code, the libraries' requirements, the linker's hints, exports, fixups, atoms. */
+const LINKEDIT_DATA = [0x1E, 0x26, 0x29, 0x2B, 0x2E, 0x33, 0x34, 0x36];
+
 /** A thin Mach-O's header: its first bytes (`readHead`) and its size. */
 class Thin {
   constructor(head, length) {
     if (head.length < 32) throw new SignError('truncated Mach-O');
     const magic = head.subarray(0, 4).toString('hex');
-    if (magic === 'cefaedfe' || magic === 'feedface') throw new SignError('this IPA contains a 32-bit binary; iOS 27 cannot run it');
+    if (is32bit(head)) throw new SignError('this IPA contains a 32-bit binary; iOS 27 cannot run it');
     if (!isThin(head)) throw new SignError('not a little-endian 64-bit Mach-O');
     this.head = head; this.len = length;
     this.filetype = le32(head, 12); this.ncmds = le32(head, 16); this.sizeofcmds = le32(head, 20);
@@ -79,6 +87,7 @@ class Thin {
     if (end > head.length) throw new SignError('Mach-O load commands run past the file');
     let text = null, linkedit = null, last = 0, firstSection = null;
     this.signature = null; this.uuid = null;
+    this.named = 0; // where the last piece of the file a command names ends, the signature left out
     let off = 32;
     for (let k = 0; k < this.ncmds; k++) {
       if (off + 8 > end) throw new SignError('truncated load command');
@@ -89,18 +98,21 @@ class Thin {
         const seg = { vmsize: le64(head, off + 32), fileoff: le64(head, off + 40), filesize: le64(head, off + 48), cmdOffset: off };
         if (seg.filesize > 0) last = Math.max(last, seg.fileoff);
         const nsects = le32(head, off + 64);
+        const starts = !nsects && seg.filesize ? [seg.fileoff] : [];
         for (let i = 0; i < nsects; i++) {
           const s = off + 72 + i * 80;
           if (s + 80 > off + size) break;
-          const o = le32(head, s + 48);
-          if (o) firstSection = firstSection === null ? o : Math.min(firstSection, o);
+          if (!ZERO_FILL.includes(le32(head, s + 64) & 0xFF)) starts.push(le32(head, s + 48));
         }
+        for (const o of starts) if (o) firstSection = firstSection === null ? o : Math.min(firstSection, o);
         if (name.subarray(0, 7).equals(Buffer.from('__TEXT\0', 'latin1'))) text = seg;
         else if (name.subarray(0, 11).equals(Buffer.from('__LINKEDIT\0', 'latin1'))) linkedit = seg;
       } else if (cmd === LC_CODE_SIGNATURE && size >= 16) {
         this.signature = [off, le32(head, off + 8), le32(head, off + 12)];
       } else if (cmd === LC_UUID && size >= 24) {
         this.uuid = head.subarray(off + 8, off + 24).toString('hex').toUpperCase();
+      } else {
+        for (const [at, n] of this.pieces(off, cmd, size)) if (at && n) this.named = Math.max(this.named, at + n);
       }
       off += size;
     }
@@ -109,16 +121,35 @@ class Thin {
     this.text = text; this.linkedit = linkedit; this.lastFileoff = last; this.firstSection = firstSection;
   }
 
+  /** [where, how long] of what a load command names in __LINKEDIT. */
+  pieces(off, cmd, size) {
+    const n = i => le32(this.head, off + i);
+    if (LINKEDIT_DATA.includes(cmd) && size >= 16) return [[n(8), n(12)]];
+    if (cmd === LC_SYMTAB && size >= 24) return [[n(8), n(12) * 16], [n(16), n(20)]];
+    if (cmd === LC_DYSYMTAB && size >= 80) {
+      // Contents, modules, references, indirect symbols, relocations.
+      return [[32, 8], [40, 56], [48, 4], [56, 4], [64, 8], [72, 8]].map(([at, each]) => [n(at), n(at + 4) * each]);
+    }
+    if ((cmd & 0x7FFFFFFF) === LC_DYLD_INFO && size >= 48) return [8, 16, 24, 32, 40].map(at => [n(at), n(at + 4)]);
+    if (cmd === LC_NOTE && size >= 40) return [[le64(this.head, off + 24), le64(this.head, off + 32)]];
+    return [];
+  }
+
+  /** Where the code to sign ends and its signature goes: over the one it has. Tools that change a library often leave
+   *  that one badly: with bytes after it, shorter than the file, empty, or cut off (BariStore's issue 133). It is
+   *  replaced all the same when nothing a load command names lies behind it, as ldid and SideStore do; bytes after
+   *  __LINKEDIT, which nothing loads, are left out. */
   codeEnd() {
     if (this.linkedit.fileoff !== this.lastFileoff) throw new SignError('__LINKEDIT is not the last segment; this binary cannot be re-signed safely');
     const linkeditEnd = this.linkedit.fileoff + this.linkedit.filesize;
     if (this.signature) {
       const [, dataoff, datasize] = this.signature;
-      if (dataoff + datasize !== this.len || linkeditEnd !== this.len) throw new SignError('the existing signature is not at the end of the binary');
-      return dataoff;
+      if (dataoff + datasize === this.len && linkeditEnd === this.len) return dataoff;
+      if (this.linkedit.fileoff <= dataoff && dataoff <= this.len && this.named <= dataoff) return dataoff;
     }
-    if (linkeditEnd !== this.len) throw new SignError('the binary has data after __LINKEDIT');
-    return this.len;
+    const end = Math.max(linkeditEnd, this.named);
+    if (end > this.len) throw new SignError('the binary ends early');
+    return end;
   }
 
   /** The head with the load commands announcing a signature of `datasize` bytes at `dataoff`. */
@@ -177,18 +208,48 @@ async function readExact(f, n) {
   return parts.length === 1 ? parts[0] : Buffer.concat(parts, got);
 }
 
-/** A thin Mach-O's first bytes: a page at least, and its load commands with room for one more, and for `more`
- *  bytes of others. */
-async function readHead(f, length, first = Buffer.alloc(0), more = 0) {
+/** A thin Mach-O's first bytes: a page at least, and its load commands with room for more. */
+async function readHead(f, length, first = Buffer.alloc(0)) {
   let head = Buffer.from(first);
   const want = Math.min(length, PAGE);
   if (head.length < want) head = Buffer.concat([head, await readExact(f, want - head.length)]);
   if (head.length >= 24) {
-    const commands = Math.min(32 + le32(head, 20) + 16 + more, length, MOST_COMMANDS);
+    const commands = Math.min(32 + le32(head, 20) + ROOM, length, MOST_COMMANDS);
     if (head.length < commands) head = Buffer.concat([head, await readExact(f, commands - head.length)]);
   }
   return head;
 }
+
+/** The same first bytes of a thin Mach-O that's whole in memory. */
+function headOf(data) {
+  const n = data.length < 24 ? data.length : Math.max(Math.min(data.length, PAGE), Math.min(32 + le32(data, 20) + ROOM, data.length, MOST_COMMANDS));
+  return Buffer.from(data.subarray(0, n));
+}
+
+/** A Mach-O's first architecture, from `f` at its start: its first bytes, as `readHead` gives them, and its size. */
+async function firstHead(f, length) {
+  let first = await readExact(f, 4);
+  const magic = first.toString('hex');
+  if (magic === 'cafebabe' || magic === 'cafebabf') {
+    const wide = magic === 'cafebabf', step = wide ? 32 : 20;
+    first = Buffer.concat([first, await readExact(f, 4)]);
+    const count = first.length === 8 ? first.readUInt32BE(4) : 0;
+    if (count < 1 || count > 16) throw new SignError('bad fat header');
+    const fat = Buffer.concat([first, await readExact(f, count * step)]);
+    if (fat.length < 8 + count * step) throw new SignError('the binary is cut short');
+    let b = 8;
+    for (let i = 0; i < count; i++) if (fat.readUInt32BE(8 + i * step) & CPU_64) { b = 8 + i * step; break; }
+    const at = wide ? Number(fat.readBigUInt64BE(b + 8)) : fat.readUInt32BE(b + 8);
+    length = wide ? Number(fat.readBigUInt64BE(b + 16)) : fat.readUInt32BE(b + 12);
+    if (at < fat.length) throw new SignError('bad fat header');
+    for (let skipped = fat.length; skipped < at; skipped += 1 << 20) await readExact(f, Math.min(1 << 20, at - skipped));
+    first = await readExact(f, 4);
+  }
+  return [await readHead(f, length, first), length];
+}
+
+/** The first bytes of a Mach-O's first architecture, from a whole file or from the first bytes of a thin one. */
+async function firstSlice(data) { return isThin(data) ? data : (await firstHead(new BytesReader(data), data.length))[0]; }
 
 function be(...values) {
   const b = Buffer.alloc(4 * values.length);
@@ -305,9 +366,11 @@ function cms(cd, identity, sign = true, now = Math.floor(Date.now() / 1000)) {
 /** Signs one architecture in one pass, as its `length` bytes come from `f`
  * (async read(n); `first` already read from it), writing the signed file to
  * `out` (async write(buf)) as it goes; resolves to the signature (SuperBlob).
- * Only the header and the page hashes are kept in memory. */
-async function signThin(f, length, target, identity, out, first = Buffer.alloc(0), now = undefined) {
-  let head = await readHead(f, length, first, target.load ? 1024 : 0);
+ * Only the header and the page hashes are kept in memory. `changed`: its first
+ * bytes with other load commands (macho.js), signed in place of its own. */
+async function signThin(f, length, target, identity, out, first = Buffer.alloc(0), now = undefined, changed = null) {
+  let head = await readHead(f, length, first);
+  if (changed) head = Buffer.concat([changed, head.subarray(changed.length)]);
   if (target.load) head = weakLoad(head, target.load);
   const mach = new Thin(head, length);
   const codeEnd = mach.codeEnd();
@@ -384,22 +447,47 @@ async function signInMemory(data, target, identity, now) {
   return Buffer.concat(parts);
 }
 
-/** Signs a thin or fat (32-bit header) Mach-O in memory. */
+/** [[cpu, subtype, offset, size, align]] of a fat Mach-O, with the 32-bit header or the 64-bit one (FAT_MAGIC_64:
+ *  offsets and sizes of 64 bits). */
+function fatSlices(data) {
+  const wide = data.readUInt32BE(0) === 0xCAFEBABF, step = wide ? 32 : 20;
+  const count = data.length >= 8 ? data.readUInt32BE(4) : 0;
+  if (count < 1 || count > 16 || data.length < 8 + count * step) throw new SignError('bad fat header');
+  const slices = [];
+  for (let i = 0; i < count; i++) {
+    const b = 8 + i * step, long = o => (wide ? Number(data.readBigUInt64BE(b + o)) : data.readUInt32BE(b + o));
+    const off = long(8), size = long(wide ? 16 : 12);
+    if (off + size > data.length) throw new SignError('fat slice runs past the file');
+    slices.push([data.readUInt32BE(b), data.readUInt32BE(b + 4), off, size, data.readUInt32BE(b + (wide ? 24 : 16))]);
+  }
+  return slices;
+}
+
+/** `isMacho` of a whole file that iOS can load: a fat one's slices are code too, one of 64 bits at least. A fat static
+ *  library, a broken header or 32-bit code alone is sealed as any other file. */
+function isLoadable(data) {
+  if (!isMacho(data) || data[0] !== 0xCA) return isMacho(data) && !is32bit(data);
+  try {
+    const heads = fatSlices(data).map(([, , off]) => data.subarray(off, off + 16));
+    return heads.every(isMacho) && !heads.every(is32bit);
+  } catch (e) {
+    if (e instanceof SignError) return false;
+    throw e;
+  }
+}
+
+/** Signs a thin or fat Mach-O in memory. A fat one gets the 32-bit header, which iOS reads everywhere; it had the
+ *  64-bit one only for room an IPA's binaries never need. Its 32-bit slices are left out: no iOS since 11 runs them. */
 async function signMacho(data, target, identity, now = undefined) {
   if (data.length < 4) throw new SignError('empty binary');
   const magic = data.readUInt32BE(0);
-  if (magic === 0xCAFEBABF) throw new SignError('64-bit fat binaries are not supported');
-  if (magic !== 0xCAFEBABE) return signInMemory(data, target, identity, now);
-  const count = data.readUInt32BE(4);
-  if (count > 16 || data.length < 8 + count * 20) throw new SignError('bad fat header');
-  const slices = [];
-  for (let i = 0; i < count; i++) {
-    const b = 8 + i * 20;
-    const cpu = data.readUInt32BE(b), sub = data.readUInt32BE(b + 4), off = data.readUInt32BE(b + 8), size = data.readUInt32BE(b + 12);
-    const align = data.readUInt32BE(b + 16);
-    if (off + size > data.length) throw new SignError('fat slice runs past the file');
+  if (magic !== 0xCAFEBABE && magic !== 0xCAFEBABF) return signInMemory(data, target, identity, now);
+  const slices = [], listed = fatSlices(data), runs = listed.filter(([, , off]) => !is32bit(data.subarray(off, off + 4)));
+  for (const [cpu, sub, off, size, align] of runs.length ? runs : listed) {
+    if (align > 24) throw new SignError('bad fat header');
     slices.push([cpu, sub, Math.max(align, 4), await signInMemory(data.subarray(off, off + size), target, identity, now)]);
   }
+  const count = slices.length;
   let pos = 8 + count * 20;
   const placed = [];
   for (const [, , align, d] of slices) {
@@ -408,6 +496,7 @@ async function signMacho(data, target, identity, now = undefined) {
     placed.push(pos);
     pos += d.length;
   }
+  if (pos > 0xFFFFFFFF) throw new SignError('the fat binary is larger than 4 GB');
   const out = Buffer.alloc(pos);
   out.writeUInt32BE(0xCAFEBABE, 0); out.writeUInt32BE(count, 4);
   slices.forEach(([cpu, sub, align, d], i) => {
@@ -420,5 +509,5 @@ async function signMacho(data, target, identity, now = undefined) {
 }
 
 module.exports = { PAGE_SHIFT, PAGE, LC_SEGMENT_64, LC_CODE_SIGNATURE, LC_UUID, LC_LOAD_WEAK_DYLIB, MH_EXECUTE, SLOT_INFO, SLOT_RESOURCES, JIT_REQUESTS,
-  THIN, SignError, Identity, Target, jitRequests, isThin, isMacho, Thin, weakLoad, machoUuid, readExact, readHead, requirements, plistXml,
+  THIN, SignError, Identity, Target, jitRequests, isThin, isMacho, isLoadable, Thin, weakLoad, machoUuid, readExact, readHead, headOf, firstHead, firstSlice, le32, requirements, plistXml,
   derEntitlements, codeDirectory, superblob, cms, signThin, signMacho, BytesReader };

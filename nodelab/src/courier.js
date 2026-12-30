@@ -7,7 +7,8 @@
 // once it's installed. The first time the store opens, the library moves the
 // note into the store's Keychain, marks the account active in its database and
 // deletes it. Port of ashell/sibootx/courier.py, which says who gets a token
-// and who the password.
+// and who the password, and when a store that asks for the Apple ID itself
+// carries the library all the same.
 
 const catalog = require('./catalog');
 const services = require('./device/services');
@@ -15,9 +16,15 @@ const resources = require('./resources');
 const { line: log } = require('./log');
 
 const LIBRARY = 'SignInCourier.dylib';
-const LOAD_PATH = '@executable_path/Frameworks/' + LIBRARY;
+// From the store's own binary: LiveContainer has dyld take SideStore's for the app's executable before it opens it, so
+// @executable_path isn't the app's folder there.
+const LOAD_PATH = '@loader_path/Frameworks/' + LIBRARY;
+/** Where LOAD_PATH looks for it, for the store whose binary is in `storeDir`. */
+const libraryPath = storeDir => `${storeDir}/Frameworks/${LIBRARY}`;
 // In every SideStore build that signs in with a token: the Keychain name it keeps it under.
 const TOKEN_MARKER = Buffer.from('appleIDXcodeToken');
+// In every SideStore build that resets its anisette settings at its first launch: the file that says it has.
+const RESET_MARKER = Buffer.from('.maintenance_counter');
 // How long a store that isn't opened keeps its note: the library throws away an older one unread.
 const LIFETIME = 7 * 86400;
 const BUILDS = [catalog.SIDESTORE, catalog.LIVECONTAINER, catalog.ALTSTORE];
@@ -67,15 +74,27 @@ function note(build, takesToken, signIn, udid, ios, now) {
     team: { identifier: signIn.team, name: signIn.teamName || signIn.email, type: signIn.teamType } };
 }
 
-/** What an install may do to a store: add the library (`on`), rely on a token (`token`: not one made with this
- *  iPhone's own anisette, which no other app can use) or on the password (`password`: it may be handed over and is at
- *  hand). */
+/** The note for a store that isn't handed a sign-in: its settings are kept, and it asks for the Apple ID. It holds
+ *  nothing secret, so it may wait for long. */
+const settingsNote = now => ({ format: 1, keeps: true, until: new Date((now + 365 * 86400) * 1000) });
+
+/** What a store being signed is given to open signed in. `on`: Settings has it so. `token()` gets the sign-in its token
+ *  comes from and `password(name)` the password, each asking the user where it has to; null or '' when the store is to
+ *  ask for the Apple ID itself. Each is asked once, though an app may be signed again. */
 class Choice {
-  constructor(on, token, password) { Object.assign(this, { on, token, password }); }
-  /** [add the library, the store takes the token]. */
-  takes(build, binaryHasToken) {
-    const takesToken = this.token && build !== catalog.ALTSTORE && binaryHasToken;
-    return [this.on && (takesToken || this.password), takesToken];
+  constructor(on, token, password) {
+    this.on = on; this.askToken = token; this.askPassword = password;
+    this.asked = false; this.signIn = null; this.password = '';
+  }
+  /** [it opens signed in, the store takes the token]. */
+  async takes(build, binaryHasToken) {
+    const takesToken = build !== catalog.ALTSTORE && binaryHasToken;
+    if (this.on && !this.asked) {
+      this.asked = true;
+      if (takesToken) this.signIn = await this.askToken();
+      else this.password = await this.askPassword(build === catalog.ALTSTORE ? 'AltStore' : 'This SideStore');
+    }
+    return [this.on && Boolean(takesToken ? this.signIn : this.password), takesToken];
   }
 }
 
@@ -92,4 +111,15 @@ async function leave(write, name, build, takesToken, signIn, udid, ios, now) {
   return '';
 }
 
-module.exports = { LIBRARY, LOAD_PATH, TOKEN_MARKER, LIFETIME, BUILDS, SERVICES, library, notePath, limitsActiveApps, note, Choice, leave };
+/** Leaves the note that has the store's first launch keep the settings it was just given. Failures only log. */
+async function leaveSettings(write, name, build, now) {
+  try {
+    await write(notePath(build), settingsNote(now));
+    log(`handoff: ${name} keeps these settings through its first launch, which would reset them`);
+  } catch (e) {
+    if (!(e instanceof services.ServiceError)) throw e;
+    log(`handoff: ${name} may reset its anisette settings at its first launch (${e.message})`);
+  }
+}
+
+module.exports = { LIBRARY, LOAD_PATH, libraryPath, TOKEN_MARKER, RESET_MARKER, LIFETIME, BUILDS, SERVICES, library, notePath, limitsActiveApps, note, settingsNote, Choice, leave, leaveSettings };

@@ -80,7 +80,10 @@ pub fn defaults() -> serde_json::Value {
                        // a reset of adi.pb leaves it when kept.
                        "anisette_client": {}, "keep_anisette_client": true,
                        // The page's main and secondary color, six hex digits ("" is garnet).
-                       "color": "", "color2": ""})
+                       "color": "", "color2": "",
+                       // The page's sound effects; where the loopback finds this iPhone ("" is 10.7.0.1), for a
+                       // LocalDevVPN whose addresses were changed.
+                       "sounds": true, "device_ip": ""})
 }
 
 static SETTINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -116,7 +119,13 @@ pub fn settings() -> serde_json::Value {
             s[key] = "".into();
         }
     }
+    s["device_ip"] = ipv4(s["device_ip"].as_str().unwrap_or("")).into();
     s
+}
+
+/// An IPv4 address as typed, or "".
+pub fn ipv4(text: &str) -> String {
+    text.trim().parse::<std::net::Ipv4Addr>().map(|ip| ip.to_string()).unwrap_or_default()
 }
 
 /// One setting, as text ("" when unset).

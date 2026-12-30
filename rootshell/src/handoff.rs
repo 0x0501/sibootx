@@ -63,6 +63,15 @@ const ILOADERX_PAIRING_NAME: &str = "siboot X.plist";
 const SIDESTORE_SERVER: &str = "https://new.ani.sidestore.io";
 const SIDESTORE_CLIENT_INFO: &str = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
 const SIDESTORE_USER_AGENT: &str = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)";
+/// The serial number an anisette identity has to be made with
+/// (apple/anisette.rs's `SERIAL`).
+const SIDESTORE_SERIAL: &str = "C02000000000";
+/// For the log. -22410 comes after a change of client info, and -29004 with an
+/// identity Apple has refused, until it's made again; unticking would put back
+/// the defaults, which Apple refuses.
+const IF_SIGN_IN_FAILS: &str = "if SideStore's own sign-in still fails (-22410, -29004, -45061), open its Settings › User \
+    Customizations: save C02000000000 as the serial number under Client Configuration if there's none, use Reset adi.pb \
+    with “Keep header customizations” ticked, then sign in again";
 /// Anisette hosts SideStore keeps when they're picked already: macOS-library
 /// servers, and lillq's pool.
 const KEPT_HOSTS: [&str; 7] = ["new.ani.sidestore.io", "mac-ani.jkcoxson.com", "ani.iloader.app", "ani3.stikstore.app",
@@ -106,8 +115,10 @@ pub struct Signed<'a> {
     pub main_executable: &'a [u8],
     pub sidestore_executable: Option<&'a [u8]>,
     pub info: &'a Dictionary,
-    /// It carries SignInCourier, and takes the token rather than the password
-    /// (courier.rs).
+    /// It carries SignInCourier (courier.rs), which it may to keep its
+    /// settings alone; opens signed in with it; and takes the token rather
+    /// than the password.
+    pub carries_library: bool,
     pub opens_signed_in: bool,
     pub takes_token: bool,
     /// The iPhone's iOS, "" when unknown.
@@ -131,6 +142,9 @@ pub struct SignIn {
     pub anisette_adi_pb: Vec<u8>,
     /// The server the identity is from first, then the others of its kind.
     pub anisette_servers: Vec<String>,
+    /// The serial number the identity was made with, "" for one made without
+    /// or that doesn't say.
+    pub anisette_serial: String,
     // What only a store opening signed in is told (courier.rs): the password,
     // when it may have it; the team's name and its type as AltSign numbers
     // them (1 free, 2 individual, 3 organization); and Apple's id for the
@@ -204,28 +218,51 @@ async fn update_plist(afc: &mut Afc, path: &str, edit: impl FnOnce(&mut Dictiona
     write_checked(afc, path, &plist_xml(&d)).await
 }
 
-/// Sets SideStore's anisette the way its users get past Apple's -80046 and
-/// 503s; what changed, for the log.
-fn sidestore_anisette(prefs: &mut Dictionary) -> Vec<&'static str> {
-    let mut changes = Vec::new();
+/// Sets SideStore's anisette the way its users get past Apple's -80046, -29004
+/// and 503s; what changed, for the log. `server`: the one that made the identity
+/// SideStore is handed with a token ("" without one), which goes with no
+/// other, nor with another Mac than the one it was made for. `serial`: the
+/// serial number of the identity it's handed, "" for one made without or that
+/// doesn't say, None when it's handed none: it then makes its own, which Apple
+/// refuses nearly always unless it's made with `SIDESTORE_SERIAL` (SideStore
+/// says "0" when none is saved; SideStore #1862). One opened before
+/// (`firstLaunch`) may be signed in already, so that's left alone.
+fn sidestore_anisette(prefs: &mut Dictionary, server: &str, serial: Option<&str>) -> Vec<String> {
+    let mut changes: Vec<String> = Vec::new();
+    if !server.is_empty() {
+        let fixed = [("menuAnisetteURL", server), ("customAnisetteClientInfo", SIDESTORE_CLIENT_INFO),
+                     ("customAnisetteUserAgent", SIDESTORE_USER_AGENT)];
+        if fixed.iter().any(|(k, v)| prefs.get(k).and_then(Value::as_string) != Some(v)) {
+            for (key, value) in fixed {
+                prefs.insert(key.into(), Value::String(value.into()));
+            }
+            changes.push(format!("its sign-in's server, {}", crate::catalog::host_of(server)));
+        }
+    }
     if prefs.get("useOnDeviceAnisette").and_then(Value::as_boolean) != Some(false) {
         prefs.insert("useOnDeviceAnisette".into(), Value::Boolean(false));
-        changes.push("on-device anisette off");
+        changes.push("on-device anisette off".into());
     }
     if prefs.get("disableAnisetteRotation").and_then(Value::as_boolean) != Some(true) {
         prefs.insert("disableAnisetteRotation".into(), Value::Boolean(true));
-        changes.push("auto-rotation off");
+        changes.push("auto-rotation off".into());
     }
     let picked = prefs.get("menuAnisetteURL").and_then(Value::as_string).unwrap_or("");
     if !KEPT_HOSTS.contains(&crate::catalog::host_of(picked).to_lowercase().as_str()) {
         prefs.insert("menuAnisetteURL".into(), Value::String(SIDESTORE_SERVER.into()));
-        changes.push("server “SideStore (New)”");
+        changes.push("server “SideStore (New)”".into());
     }
     let saved = prefs.get("customAnisetteClientInfo").and_then(Value::as_string).unwrap_or("");
     if !keeps_client_info(saved) {
         prefs.insert("customAnisetteClientInfo".into(), Value::String(SIDESTORE_CLIENT_INFO.into()));
         prefs.insert("customAnisetteUserAgent".into(), Value::String(SIDESTORE_USER_AGENT.into()));
-        changes.push("client info macOS 26.6, spelled “Mac OS X”");
+        changes.push("client info macOS 26.6, spelled “Mac OS X”".into());
+    }
+    let serial = serial.unwrap_or(if prefs.contains_key("firstLaunch") { "" } else { SIDESTORE_SERIAL });
+    let said = prefs.get("customAnisetteSerialNumber").and_then(Value::as_string).unwrap_or("");
+    if !serial.is_empty() && serial != said && (!server.is_empty() || said.is_empty()) {
+        prefs.insert("customAnisetteSerialNumber".into(), Value::String(serial.into()));
+        changes.push(format!("serial number {serial}"));
     }
     changes
 }
@@ -237,6 +274,22 @@ fn keeps_client_info(saved: &str) -> bool {
     let version: String = saved[at + 10..].chars().take_while(|c| *c != ';' && *c != '>').collect();
     let parts = crate::catalog::version_numbers(&version);
     parts.first().is_some_and(|major| (*major, parts.get(1).copied().unwrap_or(0)) >= (10, 13))
+}
+
+/// Deletes an `Account.sideconf` that SideStore can't import: a plain one, from
+/// another installer or an earlier SideStore. A build that asks for a file
+/// password asks for it at every launch, and no password opens it. One that is
+/// encrypted is the user's own export, and stays. Whether one stayed.
+async fn leftover_account(afc: &mut Afc, path: &str) -> bool {
+    let Ok(data) = afc.read_file(path, 4 << 20).await else { return false };
+    if !serde_json::from_slice::<serde_json::Value>(&data).is_ok_and(|v| v.is_object()) {
+        return !data.is_empty();
+    }
+    match afc.remove(path).await {
+        Ok(()) => logf!("handoff: an Account.sideconf this SideStore can't import is deleted"),
+        Err(e) => logf!("handoff: the old Account.sideconf couldn't be deleted: {e}"),
+    }
+    false
 }
 
 /// SideStore's `Account.sideconf` JSON: the certificate it then signs with
@@ -284,7 +337,7 @@ fn record_xml(record: &PairingRecord, session: &Session) -> Vec<u8> {
     record.handed_over(&session.udid)
 }
 
-/// Leaves the note a store carrying SignInCourier waits for. Only the kind of
+/// Leaves the note a store that opens signed in waits for. Only the kind of
 /// what is in it is logged.
 #[allow(clippy::too_many_arguments)]
 async fn leave_sign_in(afc: &mut Afc, whole: bool, name: &str, build: Build, signed: &Signed<'_>,
@@ -306,6 +359,19 @@ async fn leave_sign_in(afc: &mut Afc, whole: bool, name: &str, build: Build, sig
     handed.sign_in = true;
     handed.notes.push(format!("Open {name} now: it takes the sign-in the first time it opens{}.",
                               if signed.takes_token { "" } else { ", with your password, and then deletes the file it came in" }));
+}
+
+/// Leaves the note that has SideStore's first launch keep the settings it was
+/// just given. Failures only log.
+async fn leave_settings(afc: &mut Afc, whole: bool, build: Build) {
+    let left = match vended(courier::note_path(build), whole) {
+        Some(path) => write_checked(afc, &path, &plist_xml(&courier::settings_note(crate::install::now()))).await,
+        None => Err("its Library can't be reached".into()),
+    };
+    match left {
+        Ok(()) => logf!("handoff: SideStore keeps these settings through its first launch, which would reset them"),
+        Err(e) => logf!("handoff: SideStore may reset its anisette settings at its first launch ({e})"),
+    }
 }
 
 /// Gives `build`, just installed as `bundle_id`, what it reads. Failures
@@ -379,24 +445,36 @@ pub async fn hand_over(session: &Session, build: Build, bundle_id: &str, record:
             } else {
                 "rppairing"
             };
+            let prompting = contains(signed.sidestore_executable.unwrap_or(signed.main_executable), PROMPTING_IMPORTER);
             if let Some(prefs) = vended(&home.preferences(bundle_id), whole) {
+                // The identity it gets: its own sign-in's, or the one in Account.sideconf. A store given the password
+                // makes its own.
+                let own = sign_in.filter(|_| signed.opens_signed_in && signed.takes_token);
+                let given = own.or(sign_in.filter(|_| !signed.opens_signed_in && !prompting));
                 let mut changed = Vec::new();
                 match update_plist(&mut afc, &prefs, |p| {
                     p.insert("isPairingReset".into(), Value::Boolean(false));
                     p.insert("activePairingProtocol".into(), Value::String(protocol.into()));
-                    changed = sidestore_anisette(p);
+                    let server = own.and_then(|s| s.anisette_servers.first()).map(String::as_str).unwrap_or("");
+                    changed = sidestore_anisette(p, server, given.map(|s| s.anisette_serial.as_str()));
                 }).await {
-                    Ok(()) if !changed.is_empty() => logf!("handoff: SideStore's anisette: {}", changed.join(", ")),
+                    Ok(()) if !changed.is_empty() => {
+                        logf!("handoff: SideStore's anisette: {}", changed.join(", "));
+                        logf!("handoff: {IF_SIGN_IN_FAILS}");
+                    }
                     Ok(()) => {}
                     Err(e) => handed.notes.push(format!("Couldn't set SideStore's anisette server ({e}). If its sign-in \
                         fails, pick “SideStore (New)” in its settings.")),
                 }
             }
-            let executable = signed.sidestore_executable.unwrap_or(signed.main_executable);
+            if prompting && leftover_account(&mut afc, &vended(&format!("{docs}Account.sideconf"), whole).unwrap_or_default()).await {
+                handed.notes.push("SideStore has an Account.sideconf you exported, and asks for its file password. Delete it \
+                                   in the Files app to stop that.".into());
+            }
             match sign_in {
                 _ if signed.opens_signed_in =>
                     leave_sign_in(&mut afc, whole, "SideStore", build, signed, sign_in, &session.udid, &mut handed).await,
-                Some(s) if !contains(executable, PROMPTING_IMPORTER) => {
+                Some(s) if !prompting => {
                     let path = vended(&format!("{docs}Account.sideconf"), whole).unwrap_or_default();
                     match write_checked(&mut afc, &path, account_config(s).as_bytes()).await {
                         Ok(()) => handed.certificate = true,
@@ -406,6 +484,9 @@ pub async fn hand_over(session: &Session, build: Build, bundle_id: &str, record:
                 }
                 Some(_) => handed.notes.push("This SideStore signs itself at its first sign-in.".into()),
                 None => {}
+            }
+            if signed.carries_library && !handed.sign_in {
+                leave_settings(&mut afc, whole, build).await;
             }
         }
         Build::AltStore => {
@@ -517,7 +598,7 @@ pub async fn write_into(session: &Session, target: &Target, bundle_id: &str, rec
     if let Some(build) = build {
         let empty = Dictionary::new();
         let signed = Signed { main_executable: &[], sidestore_executable: None, info: &empty,
-                              opens_signed_in: false, takes_token: false, ios: "" };
+                              carries_library: false, opens_signed_in: false, takes_token: false, ios: "" };
         return hand_over(session, build, bundle_id, record, &signed, None).await.map(|_| ());
     }
     let (mut afc, whole) = container(session, bundle_id).await?;
@@ -546,11 +627,82 @@ mod tests {
         let mut prefs = Dictionary::new();
         prefs.insert("menuAnisetteURL".into(), Value::String("https://ani.sidestore.io".into()));
         prefs.insert("customAnisetteClientInfo".into(), Value::String("<MacBookPro18,3> <macOS;26.6;25F84>".into()));
-        assert_eq!(sidestore_anisette(&mut prefs).len(), 4);
+        assert_eq!(sidestore_anisette(&mut prefs, "", None).len(), 5);
         assert_eq!(prefs["menuAnisetteURL"].as_string(), Some(SIDESTORE_SERVER));
-        assert_eq!(sidestore_anisette(&mut prefs), Vec::<&str>::new(), "a second pass changes nothing");
+        assert_eq!(sidestore_anisette(&mut prefs, "", None), Vec::<String>::new(), "a second pass changes nothing");
+        // With a token: the server of its identity, as the Mac it was made for.
+        const MAC: &str = "https://mac-ani.jkcoxson.com";
+        prefs.insert("customAnisetteClientInfo".into(), Value::String("<iMac> <Mac OS X;12.0;1> <x>".into()));
+        assert_eq!(sidestore_anisette(&mut prefs, MAC, Some("")).len(), 1);
+        assert_eq!((prefs["menuAnisetteURL"].as_string(), prefs["customAnisetteClientInfo"].as_string()),
+                   (Some(MAC), Some(SIDESTORE_CLIENT_INFO)));
+        assert!(sidestore_anisette(&mut prefs, MAC, Some("")).is_empty());
         assert!(keeps_client_info("<MacBookPro16,1> <Mac OS X;10.15.7;19H2>"));
         assert!(!keeps_client_info("<MacBookPro13,3> <Mac OS X;10.12.6;16G29>"));
+    }
+
+    #[test]
+    fn sidestore_says_the_serial_number_its_identity_was_made_with() {
+        const KEY: &str = "customAnisetteSerialNumber";
+        const OTHER: &str = "C02ABCDEFGHJ";
+        assert_eq!(SIDESTORE_SERIAL, crate::apple::anisette::SERIAL);
+        assert!(IF_SIGN_IN_FAILS.contains(SIDESTORE_SERIAL));
+        let own = Some(SIDESTORE_SERIAL);
+        for (saved, opened, server, serial, after) in [
+            (None, false, "", None, own), (Some(""), false, "", None, own), (Some(OTHER), false, "", None, Some(OTHER)),
+            (None, true, "", None, None),                               // it may be signed in already
+            (None, true, "", own, own), (None, false, "", Some(""), None), // with it, and without one or not known
+            (Some(OTHER), false, "https://mac-ani.jkcoxson.com", own, own), (Some(OTHER), false, "", own, Some(OTHER)),
+        ] {
+            let mut prefs = Dictionary::new();
+            if let Some(saved) = saved {
+                prefs.insert(KEY.into(), Value::String(saved.into()));
+            }
+            if opened {
+                prefs.insert("firstLaunch".into(), Value::Date(std::time::SystemTime::now().into()));
+            }
+            let said: Vec<_> = sidestore_anisette(&mut prefs, server, serial).into_iter().filter(|c| c.contains("serial")).collect();
+            assert_eq!(prefs.get(KEY).and_then(Value::as_string), after, "{saved:?} {opened} {server} {serial:?}");
+            assert_eq!(said.len(), usize::from(after != saved));
+        }
+    }
+
+    /// The note SignInCourier.m reads as one that only keeps the settings.
+    #[test]
+    fn the_note_of_a_sidestore_that_asks() {
+        use crate::device::services::fake_afc::{afc, Fake};
+        crate::rt::block_on(async {
+            let fake = std::rc::Rc::new(std::cell::RefCell::new(Fake::default()));
+            let mut a = afc(fake.clone()).await;
+            leave_settings(&mut a, true, Build::SideStore).await;
+            let d: Dictionary = plist::from_bytes(&fake.borrow().files["/Library/Preferences/signin-courier.plist"]).unwrap();
+            let mut keys: Vec<_> = d.keys().cloned().collect();
+            keys.sort();
+            assert_eq!(keys, ["format", "keeps", "until"]);
+            assert_eq!((d["format"].as_signed_integer(), d["keeps"].as_boolean()), (Some(1), Some(true)));
+            let until: std::time::SystemTime = d["until"].as_date().unwrap().into();
+            assert!(until > std::time::SystemTime::now() + std::time::Duration::from_secs(300 * 86400));
+        });
+    }
+
+    /// An Account.sideconf no password opens is deleted; the user's own
+    /// export stays.
+    #[test]
+    fn a_leftover_account_file() {
+        use crate::device::services::fake_afc::{afc, Fake};
+        crate::rt::block_on(async {
+            let fake = std::rc::Rc::new(std::cell::RefCell::new(Fake::default()));
+            for (name, data) in [("/a", &b"{\"version\": \"2.0\"}"[..]), ("/b", &[200, 1, 2])] {
+                fake.borrow_mut().files.insert(name.into(), data.to_vec());
+            }
+            let mut a = afc(fake.clone()).await;
+            let mut stayed = Vec::new();
+            for path in ["/a", "/b", "/c"] {
+                stayed.push(leftover_account(&mut a, path).await);
+            }
+            assert_eq!(stayed, [false, true, false]);
+            assert_eq!(fake.borrow().files.keys().collect::<Vec<_>>(), ["/b"]);
+        });
     }
 
     #[test]

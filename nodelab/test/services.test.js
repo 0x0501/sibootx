@@ -110,6 +110,9 @@ class Phone {
       else if (op === 0x03) {
         const names = [...this.files.keys()].filter(p => p.startsWith(str(hp) + '/')).map(p => p.slice(p.lastIndexOf('/') + 1));
         await reply(2, Buffer.from(['.', '..', ...names, ''].join('\0')));
+      } else if (op === 0x0A) {
+        const f = this.files.get(str(hp));
+        if (f) await reply(2, Buffer.from(`st_size\0${f.length}\0st_blocks\x008\0`)); else await status(8);
       } else if (op === 0x08) { this.files.delete(str(hp)); await status(0); }
       else if (op === 0x0D) {
         const mode = Number(hp.readBigUInt64LE(0)), p = str(hp.subarray(8));
@@ -159,6 +162,34 @@ test('a lost answer to an install keeps the package, and a later clean-up takes 
   assert.ok(!left.includes('/PublicStaging/sibootx-old.ipa'));
   await services.clearStaging(phone.session());
   assert.deepStrictEqual([...phone.files.keys()], ['/PublicStaging/other.ipa']);
+});
+
+test('an upload whose connection goes is made again over a new tunnel, the install asked once', async t => {
+  const { TcpError } = require('../src/device/tcp');
+  const real = services.Afc.prototype.writeFile;
+  t.after(() => { services.Afc.prototype.writeFile = real; });
+  const ipa = path.join(process.env.SIBOOTX_HOME, 'again.ipa');
+  const run = async (fails, reopen = true) => {
+    const body = Buffer.from('an app sent in pieces');
+    fs.writeFileSync(ipa, body);
+    const phone = new Phone(), opened = [];
+    services.Afc.prototype.writeFile = async function (remote, file, size, progress, there) {
+      if (fails-- > 0) {       // five bytes more get there first
+        phone.files.set(remote, body.subarray(0, there + 5));
+        throw new TcpError('reset');
+      }
+      if (opened.length) assert.strictEqual(there, 5 * opened.length, 'it goes on from what the iPhone has');
+      await real.call(this, remote, file, size, progress, there);
+      assert.ok(phone.files.get(remote).equals(body));
+    };
+    const again = async n => { opened.push(n); return phone.session(); };
+    let error = null;
+    try { await services.install(phone.session(), ipa, () => {}, reopen ? again : null); } catch (e) { error = e; }
+    return [opened, phone.installed.length, error && error.message];
+  };
+  assert.deepStrictEqual(await run(2), [[1, 2], 1, null]);
+  assert.deepStrictEqual(await run(99), [[1, 2, 3, 4, 5, 6, 7, 8], 0, 'reset']);
+  assert.deepStrictEqual(await run(1, false), [[], 0, 'reset']);
 });
 
 test('AFC read, missing file is an AFC error', async () => {

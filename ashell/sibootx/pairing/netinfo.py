@@ -8,6 +8,8 @@ import re
 import socket
 import subprocess
 
+from .. import state
+
 VPN_PEER = "10.7.0.1"
 # Which app the tunnel is, by the address it gives this device:
 # SideStore.conf (siboot X's Loopback.conf is the same) and LocalDevVPN's
@@ -134,9 +136,11 @@ def route_address():
 
 def _is_vpn(iface, entry):
     """The loopback's tunnel: a utun with an 10.7.x.x address (its own, or
-    its peer's: LocalDevVPN's peer is 10.7.0.1)."""
+    its peer's: LocalDevVPN's peer is 10.7.0.1), or one near Settings'
+    Device IP."""
+    near = ("10.7.", ".".join((state.settings()["device_ip"] or VPN_PEER).split(".")[:2]) + ".")
     return iface.startswith(("utun", "ipsec")) and (
-        entry["addr"].startswith("10.7.") or (entry["peer"] or "").startswith("10.7."))
+        entry["addr"].startswith(near) or (entry["peer"] or "").startswith(near))
 
 
 def _lan(ifaces, route=None):

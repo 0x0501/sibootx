@@ -84,6 +84,7 @@ pub enum Need {
     Apple,
     Download,
     DiskImage,
+    Route,
 }
 
 impl Need {
@@ -97,6 +98,7 @@ impl Need {
             Need::Download => ("Next, siboot X downloads the app, which needs the internet.", "the download"),
             Need::DiskImage => ("Next, siboot X downloads the developer disk image and has Apple sign it for this \
                                  iPhone, which needs the internet.", "the disk image"),
+            Need::Route => ("Next, siboot X asks a server on the internet for the route.", "the route"),
         }
     }
 }
@@ -156,6 +158,11 @@ impl App {
     /// No page to answer on (`sibootx refresh`, `sibootx openjit`).
     pub fn set_headless(&self) {
         self.headless.store(true, Ordering::SeqCst);
+    }
+
+    /// There's a page after all (`sibootx location` while it holds one).
+    pub fn has_page(&self) {
+        self.headless.store(false, Ordering::SeqCst);
     }
 
     /// The next task is the page's own load, not a tap (web.rs, `auto`).

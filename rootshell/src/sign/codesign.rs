@@ -53,6 +53,25 @@ pub struct Target<'a> {
     pub code_resources: Option<&'a [u8]>,
     /// A library it's made to load as well (`weak_load`).
     pub load: Option<&'a str>,
+    /// What's known of its pages' hashes.
+    pub pages: Option<&'a Pages<'a>>,
+}
+
+/// The page hashes of the bytes a binary came with, for those that are still
+/// as they came, and the hashes of all its pages once it's signed.
+pub struct Pages<'a> {
+    /// By page; all zeros: not known.
+    pub came: &'a [[u8; 32]],
+    /// From where to where the bytes to sign are as they came.
+    pub same: (usize, usize),
+    pub signed: std::sync::OnceLock<Vec<[u8; 32]>>,
+}
+
+impl Pages<'_> {
+    fn known(&self, i: usize) -> Option<[u8; 32]> {
+        let inside = self.same.0 <= i * PAGE && (i + 1) * PAGE <= self.same.1;
+        self.came.get(i).copied().filter(|h| inside && *h != [0; 32])
+    }
 }
 
 /// Code iOS loads: a program, a library or a bundle, thin or fat, by its
@@ -89,6 +108,30 @@ struct Thin<'a> {
     first_section: Option<u32>,
     signature: Option<(usize, u32, u32)>, // (cmd offset, dataoff, datasize)
     uuid: Option<String>,
+    /// Where the last piece of the file a command names ends, the signature left out.
+    named: u64,
+}
+
+/// The commands that name one piece of __LINKEDIT (linkedit_data_command), the
+/// signature's left out: split info, function starts, data in code, the
+/// libraries' requirements, the linker's hints, exports, fixups, atoms.
+const LINKEDIT_DATA: [u32; 8] = [0x1E, 0x26, 0x29, 0x2B, 0x2E, 0x33, 0x34, 0x36];
+
+/// (where, how long) of what the load command at `off` names in __LINKEDIT.
+fn pieces(data: &[u8], off: usize, cmd: u32, size: usize) -> Vec<(u64, u64)> {
+    let n = |i: usize| u64::from(le32(data, off + i));
+    match cmd {
+        c if LINKEDIT_DATA.contains(&c) && size >= 16 => vec![(n(8), n(12))],
+        // LC_SYMTAB
+        0x2 if size >= 24 => vec![(n(8), n(12) * 16), (n(16), n(20))],
+        // LC_DYSYMTAB: contents, modules, references, indirect symbols, relocations
+        0xB if size >= 80 => [(32, 8), (40, 56), (48, 4), (56, 4), (64, 8), (72, 8)].iter().map(|&(at, each)| (n(at), n(at + 4) * each)).collect(),
+        // LC_DYLD_INFO, LC_DYLD_INFO_ONLY
+        0x22 | 0x8000_0022 if size >= 48 => (8..48).step_by(8).map(|at| (n(at), n(at + 4))).collect(),
+        // LC_NOTE
+        0x31 if size >= 40 => vec![(le64(data, off + 24), le64(data, off + 32))],
+        _ => vec![],
+    }
 }
 
 fn le32(d: &[u8], o: usize) -> u32 {
@@ -114,6 +157,7 @@ impl<'a> Thin<'a> {
             return Err("Mach-O load commands run past the file".into());
         }
         let (mut text, mut linkedit, mut last, mut first_section, mut signature, mut uuid) = (None, None, 0u64, None, None, None);
+        let mut named = 0u64;
         let mut off = 32;
         for _ in 0..ncmds {
             if off + 8 > end {
@@ -132,15 +176,21 @@ impl<'a> Thin<'a> {
                         last = last.max(seg.fileoff);
                     }
                     let nsects = le32(data, off + 64) as usize;
+                    let mut first = |o: u32| if o != 0 {
+                        first_section = Some(first_section.map_or(o, |f: u32| f.min(o)));
+                    };
                     for i in 0..nsects {
                         let s = off + 72 + i * 80;
                         if s + 80 > off + size {
                             break;
                         }
-                        let o = le32(data, s + 48);
-                        if o != 0 {
-                            first_section = Some(first_section.map_or(o, |f: u32| f.min(o)));
+                        // Zero-filled ones take no room in the file.
+                        if !matches!(le32(data, s + 64) & 0xFF, 0x1 | 0xC | 0x12) {
+                            first(le32(data, s + 48));
                         }
+                    }
+                    if nsects == 0 && seg.filesize > 0 {
+                        first(u32::try_from(seg.fileoff).unwrap_or(0));
                     }
                     if name.starts_with(b"__TEXT\0") {
                         text = Some(seg);
@@ -150,7 +200,13 @@ impl<'a> Thin<'a> {
                 }
                 LC_CODE_SIGNATURE if size >= 16 => signature = Some((off, le32(data, off + 8), le32(data, off + 12))),
                 LC_UUID if size >= 24 => uuid = Some(hex::encode_upper(&data[off + 8..off + 24])),
-                _ => {}
+                _ => {
+                    for (at, n) in pieces(data, off, cmd, size) {
+                        if at != 0 && n != 0 {
+                            named = named.max(at.saturating_add(n));
+                        }
+                    }
+                }
             }
             off += size;
         }
@@ -158,25 +214,36 @@ impl<'a> Thin<'a> {
             data, filetype, ncmds, sizeofcmds,
             text: text.ok_or("no __TEXT segment")?,
             linkedit: linkedit.ok_or("no __LINKEDIT segment")?,
-            last_fileoff: last, first_section, signature, uuid,
+            last_fileoff: last, first_section, signature, uuid, named,
         })
     }
 
+    /// Where the code to sign ends and its signature goes: over the one it has.
+    /// Tools that change a library often leave that one badly: with bytes after
+    /// it, shorter than the file, empty, or cut off (BariStore's issue 133). It
+    /// is replaced all the same when nothing a load command names lies behind
+    /// it, as ldid and SideStore do; bytes after __LINKEDIT, which nothing
+    /// loads, are left out.
     fn code_end(&self) -> Result<usize, String> {
         if self.linkedit.fileoff != self.last_fileoff {
             return Err("__LINKEDIT is not the last segment; this binary cannot be re-signed safely".into());
         }
-        let linkedit_end = (self.linkedit.fileoff + self.linkedit.filesize) as usize;
+        let len = self.data.len() as u64;
+        let linkedit_end = self.linkedit.fileoff.saturating_add(self.linkedit.filesize);
         if let Some((_, dataoff, datasize)) = self.signature {
-            if (dataoff + datasize) as usize != self.data.len() || linkedit_end != self.data.len() {
-                return Err("the existing signature is not at the end of the binary".into());
+            let dataoff = u64::from(dataoff);
+            if dataoff + u64::from(datasize) == len && linkedit_end == len {
+                return Ok(dataoff as usize);
             }
-            return Ok(dataoff as usize);
+            if self.linkedit.fileoff <= dataoff && dataoff <= len && self.named <= dataoff {
+                return Ok(dataoff as usize);
+            }
         }
-        if linkedit_end != self.data.len() {
-            return Err("the binary has data after __LINKEDIT".into());
+        let end = linkedit_end.max(self.named);
+        if end > len {
+            return Err("the binary ends early".into());
         }
-        Ok(self.data.len())
+        Ok(end as usize)
     }
 
     fn patched(&self, dataoff: usize, datasize: usize) -> Result<Vec<u8>, String> {
@@ -228,6 +295,13 @@ pub fn weak_load(data: &[u8], path: &str) -> Result<Vec<u8>, String> {
     }
     d[at + 24..at + 24 + path.len()].copy_from_slice(path.as_bytes());
     Ok(d)
+}
+
+/// (where its load commands end, where its first section's bytes start) of a
+/// thin Mach-O.
+pub fn commands_room(data: &[u8]) -> Result<(usize, Option<usize>), String> {
+    let m = Thin::parse(data)?;
+    Ok((32 + m.sizeofcmds as usize, m.first_section.map(|f| f as usize)))
 }
 
 pub fn macho_uuid(data: &[u8]) -> Option<String> {
@@ -437,6 +511,7 @@ pub fn cms(code_directory: &[u8], id: &Identity, sign: bool) -> Result<Vec<u8>, 
 /// header that announces it is written first, every page hashed once, and
 /// one RSA signature made (it took up to four rounds, each signed).
 fn sign_thin(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> {
+    let before = data;
     let loading;
     let data = match t.load {
         Some(path) => {
@@ -485,7 +560,14 @@ fn sign_thin(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> 
     let mut out = mach.patched(dataoff, size)?;
     out.truncate(code_end);
     out.resize(dataoff, 0);
-    let cd = directory(&page_hashes(&out));
+    let pages = page_hashes(&out, |i| {
+        let at = i * PAGE..(i + 1) * PAGE;
+        t.pages.and_then(|p| p.known(i)).filter(|_| out.get(at.clone()).is_some_and(|new| before.get(at) == Some(new)))
+    });
+    let cd = directory(&pages);
+    if let Some(p) = t.pages {
+        let _ = p.signed.set(pages);
+    }
     blobs.push((SLOT_SIGNATURE, blob(CSMAGIC_BLOBWRAPPER, &cms(&cd, id, true)?)));
     blobs.push((SLOT_CODEDIRECTORY, cd));
     let mut sb = superblob(blobs);
@@ -497,8 +579,34 @@ fn sign_thin(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> 
     Ok(out)
 }
 
-/// SHA-256 of each page of `body`, the page answering every 64 pages.
-fn page_hashes(body: &[u8]) -> Vec<[u8; 32]> {
+/// SHA-256 of each page of `body`, the page answering every 64 pages. In iSH
+/// four pages at a time (`crate::fast`), on several threads, and only those
+/// `known` has none for.
+#[cfg(feature = "ish")]
+pub fn page_hashes(body: &[u8], known: impl Fn(usize) -> Option<[u8; 32]>) -> Vec<[u8; 32]> {
+    let mut out: Vec<Option<[u8; 32]>> = (0..body.len().div_ceil(PAGE)).map(known).collect();
+    // The runs still to hash, 64 pages each at most.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in (0..out.len()).filter(|i| out[*i].is_none()) {
+        match runs.last_mut() {
+            Some(r) if r.1 == i && r.1 - r.0 < 64 => r.1 += 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    let hashed = crate::rt::side_by_side(&runs, &|| {}, |&(from, to)| {
+        crate::rt::check_in();
+        crate::fast::sha256::pages(&body[from * PAGE..(to * PAGE).min(body.len())])
+    });
+    for (&(from, _), hashes) in runs.iter().zip(hashed) {
+        for (i, h) in hashes.into_iter().enumerate() {
+            out[from + i] = Some(h);
+        }
+    }
+    out.into_iter().map(|h| h.expect("every page hashed")).collect()
+}
+
+#[cfg(not(feature = "ish"))]
+pub fn page_hashes(body: &[u8], _: impl Fn(usize) -> Option<[u8; 32]>) -> Vec<[u8; 32]> {
     (0..body.len().div_ceil(PAGE)).map(|i| {
         if i % 64 == 0 {
             crate::rt::check_in();
@@ -515,12 +623,10 @@ fn page_hashes(body: &[u8]) -> Vec<[u8; 32]> {
 pub const JIT_REQUESTS: [([u8; 4], &str); 2] = [([0xa0, 0x01, 0x3e, 0xd4], "universal"), ([0x20, 0x0d, 0x20, 0xd4], "legacy")];
 
 /// The kinds of JIT request in a Mach-O's code (its __TEXT; a fat one's
-/// first slice), sorted.
+/// first slice of 64 bits), sorted.
 pub fn jit_requests(data: &[u8]) -> Vec<String> {
-    let thin = if data.get(..4) == Some(&[0xCA, 0xFE, 0xBA, 0xBE]) && data.len() >= 28 {
-        let be = |o: usize| u32::from_be_bytes(data[o..o + 4].try_into().unwrap()) as usize;
-        let (off, size) = (be(16), be(20));
-        match data.get(off..off.saturating_add(size)) {
+    let thin = if data.starts_with(&[0xCA, 0xFE, 0xBA]) {
+        match fat_slices(data).ok().and_then(|s| s.iter().find(|s| !is_32bit(s.3)).map(|s| s.3)) {
             Some(slice) => slice,
             None => return Vec::new(),
         }
@@ -537,27 +643,61 @@ pub fn jit_requests(data: &[u8]) -> Vec<String> {
     found
 }
 
-/// Signs a thin or fat (32-bit header) Mach-O.
-pub fn sign_macho(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> {
-    let magic = u32::from_be_bytes(data.get(..4).ok_or("empty binary")?.try_into().unwrap());
-    if magic == 0xCAFEBABF {
-        return Err("64-bit fat binaries are not supported".into());
-    }
-    if magic != 0xCAFEBABE {
-        return sign_thin(data, t, id);
-    }
+/// (cpu, subtype, align, bytes) of each slice of a fat Mach-O, with the
+/// 32-bit header or the 64-bit one (FAT_MAGIC_64: offsets and sizes of 64
+/// bits).
+fn fat_slices(data: &[u8]) -> Result<Vec<(u32, u32, u32, &[u8])>, String> {
     let be = |o: usize| u32::from_be_bytes(data[o..o + 4].try_into().unwrap());
-    let count = be(4) as usize;
-    if count > 16 || data.len() < 8 + count * 20 {
+    let wide = data.starts_with(&[0xCA, 0xFE, 0xBA, 0xBF]);
+    let step = if wide { 32 } else { 20 };
+    let count = if data.len() >= 8 { be(4) as usize } else { 0 };
+    if !(1..=16).contains(&count) || data.len() < 8 + count * step {
         return Err("bad fat header".into());
     }
-    let mut slices = Vec::new();
-    for i in 0..count {
-        let b = 8 + i * 20;
-        let (cpu, sub, off, size, align) = (be(b), be(b + 4), be(b + 8) as usize, be(b + 12) as usize, be(b + 16).max(4));
-        let slice = data.get(off..off + size).ok_or("fat slice runs past the file")?;
-        slices.push((cpu, sub, align, sign_thin(slice, t, id)?));
+    (0..count).map(|i| {
+        let b = 8 + i * step;
+        let long = |o: usize| u64::from(be(b + o)) << 32 | u64::from(be(b + o + 4));
+        let (off, size, align) = if wide { (long(8), long(16), be(b + 24)) }
+                                 else { (be(b + 8).into(), be(b + 12).into(), be(b + 16)) };
+        let end = off.checked_add(size).filter(|e| *e <= data.len() as u64).ok_or("fat slice runs past the file")?;
+        Ok((be(b), be(b + 4), align, &data[off as usize..end as usize]))
+    }).collect()
+}
+
+fn is_32bit(data: &[u8]) -> bool {
+    data.starts_with(&[0xCE, 0xFA, 0xED, 0xFE]) || data.starts_with(&[0xFE, 0xED, 0xFA, 0xCE])
+}
+
+/// `is_macho` of a whole file that iOS can load: a fat one's slices are code
+/// too, one of 64 bits at least. A fat static library, a broken header or
+/// 32-bit code alone is sealed as any other file.
+pub fn is_loadable(data: &[u8]) -> bool {
+    if !is_macho(data) || data[0] != 0xCA {
+        return is_macho(data) && !is_32bit(data);
     }
+    fat_slices(data).is_ok_and(|all| all.iter().all(|s| is_macho(s.3)) && !all.iter().all(|s| is_32bit(s.3)))
+}
+
+/// Signs a thin or fat Mach-O. A fat one gets the 32-bit header, which iOS
+/// reads everywhere; it had the 64-bit one only for room an IPA's binaries
+/// never need. Its 32-bit slices are left out: no iOS since 11 runs them.
+pub fn sign_macho(data: &[u8], t: &Target, id: &Identity) -> Result<Vec<u8>, String> {
+    let magic = u32::from_be_bytes(data.get(..4).ok_or("empty binary")?.try_into().unwrap());
+    if magic != 0xCAFEBABE && magic != 0xCAFEBABF {
+        return sign_thin(data, t, id);
+    }
+    let mut slices = Vec::new();
+    let mut listed = fat_slices(data)?;
+    if !listed.iter().all(|s| is_32bit(s.3)) {
+        listed.retain(|s| !is_32bit(s.3));
+    }
+    for (cpu, sub, align, slice) in listed {
+        if align > 24 {
+            return Err("bad fat header".into());
+        }
+        slices.push((cpu, sub, align.max(4), sign_thin(slice, &Target { pages: None, ..*t }, id)?));
+    }
+    let count = slices.len();
     let mut out = (0xCAFEBABEu32).to_be_bytes().to_vec();
     out.extend_from_slice(&(count as u32).to_be_bytes());
     let mut pos = 8 + count * 20;
@@ -650,7 +790,7 @@ pub mod tests {
     /// page hashes of the final bytes, and a CMS OpenSSL verifies.
     #[test]
     fn a_library_is_loaded_weakly() {
-        const PATH: &str = "@executable_path/Frameworks/SignInCourier.dylib";
+        const PATH: &str = "@loader_path/Frameworks/SignInCourier.dylib";
         let exe = macho(0x8000);
         let d = weak_load(&exe, PATH).unwrap();
         assert_eq!(d.len(), exe.len());
@@ -666,13 +806,108 @@ pub mod tests {
         assert!(weak_load(&full, PATH).is_err());
     }
 
+    /// BariStore's issue 133: a signature with bytes after it, of a wrong length, empty or cut off is replaced, and
+    /// nothing a load command names is lost.
+    #[test]
+    fn a_signature_left_badly_is_replaced() {
+        let id = identity();
+        let target = Target { identifier: "WCDuoStyle.dylib", entitlements: None, info_plist: None, code_resources: None, load: None, pages: None };
+        let sign = |d: &[u8]| sign_macho(d, &target, &id);
+        let changed = |d: &[u8], values: &[(usize, u32)]| {
+            let mut d = d.to_vec();
+            for &(o, v) in values {
+                d[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            d
+        };
+        let longer = |d: &[u8]| [d, &[0u8; 16][..]].concat();
+        let good = sign(&macho(0x8000)).unwrap();
+        let (command, at, size) = Thin::parse(&good).unwrap().signature.unwrap();
+        let at = at as usize;
+        for bad in [longer(&good), changed(&good, &[(command + 12, size - 8)]), changed(&good, &[(command + 12, size + 8)]),
+                    good[..at + 100].to_vec(), good[..at].to_vec()] {
+            assert_eq!(sign(&bad).unwrap()[..at], good[..at]);
+        }
+        let empty = changed(&good, &[(command + 8, 0), (command + 12, 0)]);
+        for bad in [longer(&empty), empty, longer(&macho(0x8000))] {
+            let signed = sign(&bad).unwrap();
+            let (_, from, length) = Thin::parse(&signed).unwrap().signature.unwrap();
+            assert_eq!((from + length) as usize, signed.len());
+        }
+        // A symbol table behind the old signature stays.
+        let plain = macho(0x8000);
+        let n = le32(&plain, 20) as usize;
+        let symbols = changed(&plain, &[(16, 3), (20, n as u32 + 24), (32 + n, 2), (36 + n, 24), (40 + n, 0x8000), (44 + n, 4),
+                                        (48 + n, 0xBFF0), (52 + n, 16)]);
+        let signed = sign(&symbols).unwrap();
+        let (command, from, _) = Thin::parse(&signed).unwrap().signature.unwrap();
+        assert_eq!((Thin::parse(&signed).unwrap().named, from), (0xC000, 0xC000));
+        let early = sign(&changed(&signed, &[(command + 8, 0x9000)])).unwrap();
+        assert_eq!(early[0x8000..0xC000], signed[0x8000..0xC000]);
+        for cut in [&symbols[..0xBFF8], &signed[..0xBFF8], &macho(0x8000)[..0xB000]] {
+            assert!(sign(cut).unwrap_err().contains("ends early"));
+        }
+    }
+
+    /// A fat file, a slice each 0x4000: armv7 for a 32-bit one, else arm64.
+    pub fn fat(slices: &[Vec<u8>], wide: bool) -> Vec<u8> {
+        let (mut table, mut body, first) = (Vec::new(), Vec::new(), 0x4000usize);
+        for d in slices {
+            let (cpu, at) = (if is_32bit(d) { 12u32 } else { 0x0100_000C }, first + body.len());
+            table.extend([cpu, 0].iter().flat_map(|v| v.to_be_bytes()));
+            for v in [at, d.len()] {
+                if wide { table.extend((v as u64).to_be_bytes()) } else { table.extend((v as u32).to_be_bytes()) }
+            }
+            table.extend(14u32.to_be_bytes());
+            if wide { table.extend([0; 4]) }
+            body.extend(d);
+            body.resize(body.len().next_multiple_of(0x4000), 0);
+        }
+        let mut out = [if wide { 0xCAFEBABFu32 } else { 0xCAFEBABE }, slices.len() as u32].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>();
+        out.extend(table);
+        out.resize(first, 0);
+        out.extend(body);
+        out
+    }
+
+    /// The 64-bit fat header is signed as the 32-bit one is, an old file's
+    /// armv7 slice left out; what iOS can't load is sealed as it is.
+    #[test]
+    fn fat_kinds() {
+        let (id, m) = (identity(), macho(0x8000));
+        let armv7 = [vec![0xCE, 0xFA, 0xED, 0xFE, 12, 0, 0, 0, 9, 0, 0, 0, 6, 0, 0, 0], vec![0; 0x1000]].concat();
+        let target = Target { identifier: "x", entitlements: None, info_plist: None, code_resources: None, load: None, pages: None };
+        let sign = |d: &[u8]| sign_macho(d, &target, &id);
+        // The CMS has the time in it: up to the signature.
+        let same = |d: &[u8]| d[..0x4000 + 0x8000].to_vec();
+        let plain = sign(&fat(&[m.clone()], false)).unwrap();
+        for d in [fat(&[m.clone()], true), fat(&[armv7.clone(), m.clone()], false), fat(&[armv7.clone(), m.clone()], true),
+                  fat(&[m.clone(), armv7.clone()], true)] {
+            assert!(is_loadable(&d));
+            let signed = sign(&d).unwrap();
+            assert_eq!((signed.len(), same(&signed)), (plain.len(), same(&plain)));
+            assert_eq!(crate::sign::macho::first_slice(&d), m);
+            assert_eq!(crate::sign::macho::first_head(&mut &d[..], d.len()).unwrap()[..32], m[..32]);
+        }
+        let two = sign(&fat(&[m.clone(), macho(0xC000)], true)).unwrap();
+        let slices = fat_slices(&two).unwrap();
+        assert_eq!(slices.len(), 2);
+        assert!(slices.iter().all(|s| Thin::parse(s.3).unwrap().signature.is_some()));
+        let archive = b"!<arch>\n".repeat(200);
+        for d in [fat(&[archive], false), fat(&[armv7.clone()], false), armv7.clone(), fat(&[m.clone()], true)[..0x5000].to_vec(),
+                  [&[0xCA, 0xFE, 0xBA, 0xBF][..], &[0xFF; 60]].concat()] {
+            assert!(!is_loadable(&d));
+        }
+        assert!(sign(&fat(&[armv7], false)).unwrap_err().contains("32-bit"));
+    }
+
     #[test]
     fn signature_in_one_pass() {
         let id = identity();
         let mut ent = Dictionary::new();
         ent.insert("get-task-allow".into(), Value::Boolean(true));
         let target = Target { identifier: "com.example.test", entitlements: Some(&ent), info_plist: Some(b"info"),
-                              code_resources: Some(b"resources"), load: None };
+                              code_resources: Some(b"resources"), load: None, pages: None };
         let macho = macho(0x4_8000);
         let signed = sign_macho(&macho, &target, &id).unwrap();
         let thin = Thin::parse(&signed).unwrap();

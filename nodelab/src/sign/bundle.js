@@ -9,6 +9,7 @@
 const nodeCrypto = require('crypto');
 const plist = require('../plist');
 const codesign = require('./codesign');
+const macho = require('./macho');
 const { line: log } = require('../log');
 const { ZipReader, ZipWriter, ZipError } = require('./zip');
 
@@ -32,11 +33,12 @@ const sorted = list => [...list].sort(byCodePoint);
 /** `data`: the bytes signing needs (empty for a file only hashed, the first
  * bytes of a thin Mach-O); `raw`: its Info in the original while unchanged;
  * `streamed`: a thin Mach-O's size, signed straight from the archive;
+ * `edited`: its load commands were changed in `data` (`Ipa.changeBinary`);
  * `written`: in the signed IPA already, with `signature`. */
 class Entry {
   constructor(data, mode, symlink = false, raw = null, digests = null, streamed = null) {
     this.data = data; this.mode = mode; this.symlink = symlink; this.raw = raw;
-    this._digests = digests; this.streamed = streamed; this.written = false; this.signature = Buffer.alloc(0);
+    this._digests = digests; this.streamed = streamed; this.edited = false; this.written = false; this.signature = Buffer.alloc(0);
   }
   digests() {
     if (!this._digests) this._digests = [sha1(this.data), sha256(this.data)];
@@ -123,7 +125,12 @@ function extensionCounts(fileNames) {
 const mainInfoName = fileNames => fileNames.find(n => n.startsWith('Payload/') && n.endsWith('.app/Info.plist') && n.split('/').length === 3);
 const text = (d, k) => (d && typeof d[k] === 'string' ? d[k] : '');
 
-class Peek { constructor(name, id, version, extensions, removable) { Object.assign(this, { name, id, version, extensions, removable }); } }
+/** `minimumOs`: the first iOS the app says it runs on ('' when it doesn't). */
+class Peek {
+  constructor(name, id, version, extensions, removable, minimumOs = '') {
+    Object.assign(this, { name, id, version, extensions, removable, minimumOs });
+  }
+}
 
 /** The app an IPA file holds, read without unpacking it. */
 function peek(path) {
@@ -140,7 +147,7 @@ function peek(path) {
   if (!info) throw new BundleError("The app's Info.plist cannot be read.");
   if (!text(info, 'CFBundleIdentifier')) throw new BundleError('The app has no bundle identifier.');
   const shown = text(info, 'CFBundleDisplayName') || text(info, 'CFBundleName') || text(info, 'CFBundleExecutable');
-  return new Peek(shown, text(info, 'CFBundleIdentifier'), text(info, 'CFBundleShortVersionString'), ext, removable);
+  return new Peek(shown, text(info, 'CFBundleIdentifier'), text(info, 'CFBundleShortVersionString'), ext, removable, text(info, 'MinimumOSVersion'));
 }
 
 /** The kinds of JIT request in the code of the app an IPA holds (its executable's __TEXT; a fat one's first slice). */
@@ -157,16 +164,11 @@ async function jitRequestsOf(path) {
     }
     const f = z.open(member);
     try {
-      let first = await codesign.readExact(f, 4), length = member.fileSize;
-      if (first.toString('hex') === 'cafebabe' || first.toString('hex') === 'cafebabf') {
-        const fat = Buffer.concat([first, await codesign.readExact(f, 24)]);
-        if (fat.length < 28) throw new BundleError("The app's executable is cut short.");
-        const at = fat.readUInt32BE(16);
-        length = fat.readUInt32BE(20);
-        await codesign.readExact(f, at - 28);
-        first = await codesign.readExact(f, 4);
+      let head, length;
+      try { [head, length] = await codesign.firstHead(f, member.fileSize); } catch (e) {
+        if (e instanceof codesign.SignError) throw new BundleError(e.message);
+        throw e;
       }
-      const head = await codesign.readHead(f, length, first);
       let t;
       try { t = new codesign.Thin(head, length).text; } catch (e) {
         if (e instanceof codesign.SignError) throw new BundleError(e.message);
@@ -411,6 +413,33 @@ class Ipa {
     this.files.set(p, e);
   }
 
+  /** A file's bytes, whichever it is: one that was only hashed is read from the archive again. */
+  read(p) {
+    const e = this.files.get(p);
+    if (e.raw === null || (e.streamed === null && !e._digests)) return e.data;
+    const z = archive(this.path);
+    try {
+      const whole = z.read(e.raw);
+      return e.edited ? Buffer.concat([e.data, whole.subarray(e.data.length)]) : whole;
+    } finally { z.close(); }
+  }
+
+  /** Leaves out the file at `p`, or a folder with all in it; whether there was one. */
+  remove(p) {
+    const gone = [...this.files.keys()].filter(x => x === p || x.startsWith(p + '/'));
+    for (const x of gone) this.files.delete(x);
+    if (gone.length) this.order = this.order.filter(x => this.files.has(x));
+    return gone.length > 0;
+  }
+
+  /** Changes the load commands of the Mach-O at `p` (macho.changed). One that's streamed is signed with its first
+   *  bytes changed, so it still needn't be whole in memory. */
+  changeBinary(p, changes) {
+    const e = this.files.get(p), name = p.slice(p.lastIndexOf('/') + 1);
+    const data = e.streamed !== null ? macho.changed(e.data, e.streamed, name, changes) : macho.changedFile(e.data, name, changes);
+    if (!data.equals(e.data)) { e.data = data; e.edited = true; e._digests = null; }
+  }
+
   writeInfo(d, info) {
     const p = d + '/Info.plist';
     const old = this.files.get(p);
@@ -443,25 +472,28 @@ class Ipa {
   }
 
   /** Whether the thin Mach-O at `p` has room to load `library`, and whether `needle` is in it. */
-  async canLoad(p, library, needle) {
+  async canLoad(p, library, ...needles) {
     const entry = this.files.get(p);
     const z = entry.raw !== null ? archive(this.path) : null;
     const f = z ? z.open(entry.raw) : new codesign.BytesReader(entry.data);
     try {
-      const head = await codesign.readHead(f, entry.streamed || entry.data.length, Buffer.alloc(0), 1024);
+      let head = await codesign.readHead(f, entry.streamed || entry.data.length);
+      if (entry.edited) head = Buffer.concat([entry.data, head.subarray(entry.data.length)]);
       let room = true;
       try { codesign.weakLoad(head, library); } catch (e) {
         if (!(e instanceof codesign.SignError)) throw e;
         room = false;
       }
-      let tail = head, found = head.includes(needle);
-      while (!found) {
+      const longest = Math.max(...needles.map(n => n.length));
+      let tail = head;
+      const found = needles.map(n => head.includes(n));
+      while (found.includes(false)) {
         const piece = await f.read(1 << 20);
         if (!piece.length) break;
-        tail = Buffer.concat([tail.subarray(Math.max(0, tail.length - needle.length)), piece]);
-        found = tail.includes(needle);
+        tail = Buffer.concat([tail.subarray(Math.max(0, tail.length - longest)), piece]);
+        needles.forEach((n, i) => { found[i] = found[i] || tail.includes(n); });
       }
-      return [room, found];
+      return [room, ...found];
     } finally {
       if (f.close) f.close();
       if (z) z.close();
@@ -474,7 +506,7 @@ class Ipa {
     const entry = this.files.get(p);
     if (entry.written) throw new BundleError('signed twice');
     if (entry.raw === null || entry.streamed === null) {
-      const data = entry.raw !== null && entry.data.length < entry.raw.fileSize ? packing.reader.read(entry.raw) : entry.data;
+      const data = entry.raw !== null && !entry.edited && entry.data.length < entry.raw.fileSize ? packing.reader.read(entry.raw) : entry.data;
       const signedBytes = await codesign.signMacho(data, target, identity, now);
       this.put(p, signedBytes, entry.mode, sealed);
       return;
@@ -483,7 +515,8 @@ class Ipa {
     try {
       const out = packing.zip.start(p, entry.mode);
       const to = new Sealing(out, sealed);
-      const signature = await codesign.signThin(f, entry.streamed, target, identity, to, Buffer.alloc(0), now);
+      const signature = await codesign.signThin(f, entry.streamed, target, identity, to, Buffer.alloc(0), now,
+        entry.edited ? entry.data : null);
       await out.close();
       // What is left (an old signature) is read too: the archive's checksum is checked at its end.
       await f.drain();
@@ -786,7 +819,7 @@ async function signAll(ipa, plan, packing, progress, now) {
       const nested = dirs.filter(d => d.startsWith(prefix)).map(d => d + '/');
       for (const p of sorted([...ipa.files.keys()].filter(x => x.startsWith(prefix)))) {
         const e = ipa.files.get(p);
-        if (p !== main && !e.symlink && !nested.some(n => p.startsWith(n)) && codesign.isMacho(e.data)) loose.push(p);
+        if (p !== main && !e.symlink && !nested.some(n => p.startsWith(n)) && codesign.isLoadable(e.data)) loose.push(p);
       }
     }
     for (const p of loose) {
@@ -877,6 +910,6 @@ function verify(ipa) {
 }
 
 module.exports = { BundleError, Entry, APP, EXTENSION, FRAMEWORK, bundleKind, Bundle, Signing, Plan, archive, names, APPLE_DOUBLE,
-  watchApp, macosLeftover, extensionCounts, Peek, peek, jitRequestsOf, icon, profilePlist, Packing, ICON_FILES, leadsOut, Ipa, COPY_LEAVES_OUT,
+  watchApp, macosLeftover, extensionCounts, mainInfoName, Peek, peek, jitRequestsOf, icon, profilePlist, Packing, ICON_FILES, leadsOut, Ipa, COPY_LEAVES_OUT,
   newUuid, livecontainerCopy, replaceIcon, sign, verify, byCodePoint, INFO_STRINGS, NAME_LIMIT, validName, validMinIos,
-  versionKey, renamedStrings, applyInfoOptions };
+  versionKey, compareKeys, decodeStrings, encodeStrings, renamedStrings, applyInfoOptions };

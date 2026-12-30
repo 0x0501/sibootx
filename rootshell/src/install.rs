@@ -29,6 +29,7 @@ use std::pin::Pin;
 
 use crate::apple::portal::{self, AppId, DevCert, Portal, Team, FREE_APP_IDS};
 use crate::catalog::Build;
+use crate::customize::{self, Kept};
 use crate::device::{services, session::Session};
 use crate::pairing::record::PairingRecord;
 use crate::sign::bundle::{self, Ipa, Kind, Plan, Signing};
@@ -173,6 +174,25 @@ fn check_ios(main: &bundle::Bundle, ios: &str) -> Result<(), String> {
     }
 }
 
+/// Changes the app as the Customize page's choices `kept` say, before
+/// signing: siboot X's and an enterprise certificate's alike. The app and its
+/// bundles as they are now, and the entitlements to sign it with as well.
+fn customized(ipa: &mut Ipa, kept: Option<&Kept>, status: &dyn Fn(String))
+              -> Result<(bundle::Bundle, Vec<bundle::Bundle>, Option<Dictionary>), String> {
+    let mut extra = None;
+    if let Some(kept) = kept {
+        let name = ipa.main_app()?.name;
+        status(format!("Changing {name}"));
+        let (changes, more) = crate::rt::block_in_place(|| customize::apply(ipa, kept))
+            .map_err(|e| format!("{name} can't be changed as the Customize page says ({e})."))?;
+        if !changes.is_empty() {
+            logf!("install: customized: {}", changes.join("; "));
+        }
+        extra = more;
+    }
+    Ok((ipa.main_app()?, ipa.bundles()?, extra))
+}
+
 /// An identifier typed for a custom App ID (BariStore's): letters, digits,
 /// '-' and '.', with the team appended as siboot X's own are (an App ID
 /// belongs to one team everywhere).
@@ -234,7 +254,21 @@ fn special_of(main: &bundle::Bundle, bundles: &[bundle::Bundle]) -> Option<Speci
     if bundles.iter().any(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore") {
         return Some(Special::SideStoreLc);
     }
-    (main.id == "com.kdt.livecontainer").then_some(Special::LiveContainer)
+    let copy = main.id.strip_prefix("com.kdt.").is_some_and(|name| LIVECONTAINER_COPIES.contains(&name));
+    (copy || main.id == "com.kdt.livecontainer").then_some(Special::LiveContainer)
+}
+
+/// The app group an app is set up with. A copy of LiveContainer (`copy`)
+/// shares apps with it through LiveContainer's own: SideStore's when the one
+/// it was made from `carried` that.
+fn group_of(special: Option<Special>, copy: bool, carried: bool, main_new: &str, team: &str) -> String {
+    if special == Some(Special::SideStoreLc) || (copy && carried) {
+        format!("group.com.SideStore.SideStore.{team}")
+    } else if copy {
+        format!("group.{}", new_identifier("com.kdt.livecontainer", team))
+    } else {
+        format!("group.{main_new}")
+    }
 }
 
 /// What one install, or one refresh pass, asks Apple once for every app:
@@ -253,7 +287,7 @@ pub struct Context<'a> {
     pub status: &'a dyn Fn(String),
     pub progress: &'a dyn Fn(String, u32),
     /// For an install; a refresh has nothing to hand over.
-    pub courier: Option<courier::Choice>,
+    pub courier: Option<&'a courier::Choice>,
 }
 
 pub(crate) fn date(unix: u64) -> String {
@@ -324,6 +358,8 @@ pub struct Prepared {
     pub original_id: String,
     pub name: String,
     pub version: String,
+    /// The version it's installed with: `version` unless Customize gave it another.
+    pub shown_version: String,
     /// Which of iLoader X's builds it is, by its identifier.
     pub build: Option<Build>,
     /// When its profile expires (unix seconds; 0 unknown).
@@ -348,9 +384,58 @@ pub struct Prepared {
     /// how many extensions it has.
     pub ext_ids: Vec<String>,
     pub extensions: usize,
-    /// It carries SignInCourier, and takes the token rather than the password.
+    /// It carries SignInCourier, opens signed in with it, and takes the token
+    /// rather than the password.
+    pub carries_library: bool,
     pub opens_signed_in: bool,
     pub takes_token: bool,
+}
+
+/// The store in the app being signed, and what its code says of SignInCourier
+/// (courier.rs).
+struct StoreCode {
+    build: Build,
+    dir: String,
+    /// It has room to load the library, it signs in with a token, and its
+    /// first launch resets the anisette settings it's given.
+    room: bool,
+    has_token: bool,
+    resets: bool,
+}
+
+impl StoreCode {
+    fn of(ipa: &Ipa, bundles: &[bundle::Bundle], main: &bundle::Bundle, build: Option<Build>, special: Option<Special>)
+        -> Option<StoreCode> {
+        let build = build.filter(|b| !courier::services(*b).is_empty())?;
+        let b = match special? {
+            Special::SideStoreLc => bundles.iter().find(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore")?,
+            Special::SideStore | Special::AltStore => main,
+            _ => return None,
+        };
+        let code = ipa.files.get(&format!("{}/{}", b.dir, b.executable)).map(|e| e.data.as_slice()).unwrap_or(&[]);
+        let has = |marker: &[u8]| code.windows(marker.len()).any(|w| w == marker);
+        Some(StoreCode { build, dir: b.dir.clone(), has_token: has(courier::TOKEN_MARKER),
+                         resets: build != Build::AltStore && has(courier::RESET_MARKER),
+                         room: crate::sign::codesign::weak_load(code, courier::LOAD_PATH).is_ok() })
+    }
+
+    /// Adds it for the store to open signed in, or to keep its settings
+    /// where its first launch resets them.
+    fn add_library(&self, opens: bool, takes_token: bool, loads: &mut HashMap<String, String>, files: &mut Vec<(String, Vec<u8>)>) {
+        if opens {
+            logf!("install: the store gets SignInCourier, to open signed in");
+        } else {
+            logf!("install: the store asks for the Apple ID itself ({})",
+                  if !self.room { "no room for the library" } else if takes_token { "it has no sign-in to go on with" }
+                  else { "it takes the password only, and isn't given it" });
+            if !self.room || !self.resets {
+                return;
+            }
+            logf!("install: the store gets SignInCourier, to keep its anisette settings through its first launch");
+        }
+        loads.insert(self.dir.clone(), courier::LOAD_PATH.to_string());
+        files.push((courier::library_path(&self.dir), courier::BINARY.to_vec()));
+    }
 }
 
 /// Whether the install goes on, by the profile Apple issued (`granted`:
@@ -501,7 +586,7 @@ pub fn app_id_cost(shared: &Shared, original_id: &str, team: &Team) -> Option<(u
 /// Signs the IPA at `ipa_path` for this iPhone, with the user's `opts`.
 /// `record` is the pairing, which AltStore 2.3 takes sealed in its bundle.
 pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build: Option<Build>,
-                  record: Option<&PairingRecord>, opts: &Options, ios: &str) -> Result<Prepared, String> {
+                  record: Option<&PairingRecord>, opts: &Options, ios: &str, kept: Option<&Kept>) -> Result<Prepared, String> {
     let team = ctx.team.id.as_str();
     (ctx.status)("Reading the app".into());
     let shown = std::cell::Cell::new(u32::MAX);
@@ -512,22 +597,25 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
         }
     }))?;
     log_left_out(&ipa)?;
+    let mut carried = false;
     if !opts.copy.is_empty() {
         if !ipa.main_app()?.id.to_lowercase().starts_with("com.kdt.livecontainer") {
             return Err(format!("Only LiveContainer can be made into {}.", opts.copy));
         }
         (ctx.status)(format!("Making {}", opts.copy));
+        carried = special_of(&ipa.main_app()?, &ipa.bundles()?) == Some(Special::SideStoreLc);
         ipa.livecontainer_copy(&opts.copy, team)?;
     }
     if opts.remove_extensions {
         logf!("install: {} extension files left out", ipa.drop_extensions()?);
     }
     apply_info(&mut ipa, opts, &|t| (ctx.status)(t))?;
-    let main = ipa.main_app()?;
+    let original = ipa.main_app()?;
+    // What the app is was read before: another identifier doesn't change how it's set up.
+    let special = special_of(&original, &ipa.bundles()?);
+    let build = build.or_else(|| Build::recognize(&original.id, special == Some(Special::SideStoreLc)));
+    let (main, bundles, extra) = customized(&mut ipa, kept, &|t| (ctx.status)(t))?;
     check_ios(&main, ios)?;
-    let bundles = ipa.bundles()?;
-    let special = special_of(&main, &bundles);
-    let build = build.or_else(|| Build::recognize(&main.id, special == Some(Special::SideStoreLc)));
     let madeira = build == Some(Build::Madeira);
     let memory = if madeira {
         MemoryLimit::Required
@@ -597,10 +685,7 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
             }
         }
     }
-    let group = (!madeira).then(|| match special {
-        Some(Special::SideStoreLc) => format!("group.com.SideStore.SideStore.{team}"),
-        _ => format!("group.{main_new}"),
-    });
+    let group = (!madeira).then(|| group_of(special, !opts.copy.is_empty(), carried, &main_new, team));
     let mut grouped = false;
     if let Some(group) = &group {
         (ctx.status)("Setting up the app group".into());
@@ -661,6 +746,9 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
             groups.extend((1..128).map(|n| Value::String(format!("{team}.com.kdt.livecontainer.shared.{n}"))));
             entitlements.insert("keychain-access-groups".into(), Value::Array(groups));
         }
+        if let Some(extra) = &extra {
+            customize::merge_entitlements(&mut entitlements, extra, team);
+        }
         planned.insert(b.dir.clone(), Signing { new_id: ids[&b.dir].clone(), profile: profile.clone(), entitlements });
     }
     let ext_ids: Vec<String> = own.iter().filter(|b| b.dir != main.dir).map(|b| ids[&b.dir].clone()).collect();
@@ -699,26 +787,13 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
         }
     }
 
-    let (mut loads, mut takes_token) = (HashMap::new(), false);
-    if let (Some(choice), Some(store), Some(s @ (Special::SideStore | Special::SideStoreLc | Special::AltStore))) =
-        (ctx.courier.filter(|c| c.on), build.filter(|b| !courier::services(*b).is_empty()), special) {
-        let target = match s {
-            Special::SideStoreLc => bundles.iter().find(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore"),
-            _ => Some(&main),
-        };
-        if let Some(b) = target {
-            let code = ipa.files.get(&format!("{}/{}", b.dir, b.executable)).map(|e| e.data.as_slice()).unwrap_or(&[]);
-            let has_token = code.windows(courier::TOKEN_MARKER.len()).any(|w| w == courier::TOKEN_MARKER);
-            let (add, token) = choice.takes(store, has_token);
-            takes_token = token;
-            if add && crate::sign::codesign::weak_load(code, courier::LOAD_PATH).is_ok() {
-                loads.insert(b.dir.clone(), courier::LOAD_PATH.to_string());
-                add_files.push((format!("{}/Frameworks/{}", main.dir, courier::LIBRARY), courier::BINARY.to_vec()));
-                logf!("install: the store gets SignInCourier, to open signed in");
-            } else {
-                logf!("install: the store asks for the Apple ID itself ({})",
-                      if add { "no room for the library" } else { "it takes no token, and it isn't given the password" });
+    let (mut loads, mut opens_signed_in, mut takes_token) = (HashMap::new(), false, false);
+    if let Some(choice) = ctx.courier.filter(|c| c.on()) {
+        if let Some(store) = StoreCode::of(&ipa, &bundles, &main, build, special) {
+            if store.room {
+                (opens_signed_in, takes_token) = choice.takes(store.build, store.has_token).await;
             }
+            store.add_library(opens_signed_in, takes_token, &mut loads, &mut add_files);
         }
     }
 
@@ -735,17 +810,17 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
         identity: Identity { leaf: leaf.clone(), chain: chain(&leaf)?, key: cert.key.clone(), team: team.into(), common_name },
         bundles: planned, info_edits, add_files, loads,
     };
-    let opens_signed_in = !plan.loads.is_empty();
+    let carries_library = !plan.loads.is_empty();
     (ctx.status)("Signing".into());
-    let started = std::time::Instant::now();
+    let (started, used) = (std::time::Instant::now(), crate::rt::Used::now());
     let out = signed_path();
     let size = crate::rt::block_in_place(|| {
         bundle::sign(&mut ipa, &plan, &mut |n, t| (ctx.progress)(format!("Signing {n} of {t}"), (n * 100 / t.max(1)) as u32))?;
         (ctx.status)("Packing the app".into());
         ipa.write(&out)
     })?;
-    logf!("install: signed and packed in {:.1} s ({:.1} MB{})", started.elapsed().as_secs_f64(), size as f64 / 1e6,
-          if increased_memory { ", Increased Memory Limit" } else { "" });
+    logf!("install: signed and packed in {:.1} s ({:.1} MB{}{})", started.elapsed().as_secs_f64(), size as f64 / 1e6,
+          used.said(), if increased_memory { ", Increased Memory Limit" } else { "" });
     let read = |path: &str| ipa.files.get(path).map(|e| e.data.clone()).unwrap_or_default();
     let info: Dictionary = plist::from_bytes(&read(&format!("{}/Info.plist", main.dir))).unwrap_or_default();
     let sidestore_executable = bundles.iter().find(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore")
@@ -753,12 +828,12 @@ pub async fn sign(ctx: &Context<'_>, shared: &mut Shared, ipa_path: &Path, build
     let executable = read(&format!("{}/{}", main.dir, main.executable));
     let requests = crate::sign::codesign::jit_requests(&executable);
     Ok(Prepared {
-        ipa: out, bundle_id: main_new, original_id: main.id.clone(), name: main.name.clone(),
-        version: main.version.clone(), build, expires, cert_serial: cert.serial.clone(), info,
+        ipa: out, bundle_id: main_new, original_id: original.id.clone(), name: main.name.clone(),
+        version: original.version.clone(), shown_version: main.version.clone(), build, expires, cert_serial: cert.serial.clone(), info,
         executable, sidestore_executable, requests, increased_memory, memory_refused,
         store: matches!(special, Some(Special::SideStore | Special::SideStoreLc | Special::AltStore | Special::StikStore)),
         watch_apps: ipa.watch_apps.clone(),
-        ext_ids, extensions, opens_signed_in, takes_token,
+        ext_ids, extensions, carries_library, opens_signed_in, takes_token,
     })
 }
 
@@ -792,7 +867,8 @@ fn fewer(own: usize) -> &'static str {
 /// `opts.app_id` (typed, or an app's own when it's signed again over itself,
 /// its data kept) is used as it is when the profile covers it.
 pub fn sign_enterprise(ent: &crate::enterprise::Enterprise, ipa_path: &Path, build: Option<Build>, opts: &Options,
-                       ios: &str, status: &dyn Fn(String), progress: &dyn Fn(String, u32)) -> Result<Prepared, String> {
+                       ios: &str, status: &dyn Fn(String), progress: &dyn Fn(String, u32), kept: Option<&Kept>)
+                       -> Result<Prepared, String> {
     if ent.expired() {
         return Err("The certificate or its profile has expired: use another in Settings, or your Apple ID.".into());
     }
@@ -817,7 +893,14 @@ pub fn sign_enterprise(ent: &crate::enterprise::Enterprise, ipa_path: &Path, bui
         logf!("install: {} extension files left out", ipa.drop_extensions()?);
     }
     apply_info(&mut ipa, opts, status)?;
-    let main = ipa.main_app()?;
+    let original = ipa.main_app()?;
+    let special = special_of(&original, &ipa.bundles()?);
+    if special == Some(Special::SideStore) && !ent.signs_sidestore() {
+        return Err("SideStore can't be signed with this certificate: its profile has no \
+                    SideStore app group, and SideStore won't start without one. Sign it with your Apple ID (Settings).".into());
+    }
+    let build = build.or_else(|| Build::recognize(&original.id, special == Some(Special::SideStoreLc)));
+    let (main, _, extra) = customized(&mut ipa, kept, status)?;
     check_ios(&main, ios)?;
     if !opts.icon.is_empty() {
         let picture = custom_icon(&opts.icon)
@@ -827,12 +910,6 @@ pub fn sign_enterprise(ent: &crate::enterprise::Enterprise, ipa_path: &Path, bui
     }
     let main = ipa.main_app()?;
     let bundles = ipa.bundles()?;
-    let special = special_of(&main, &bundles);
-    if special == Some(Special::SideStore) && !ent.signs_sidestore() {
-        return Err("SideStore can't be signed with this certificate: its profile has no \
-                    SideStore app group, and SideStore won't start without one. Sign it with your Apple ID (Settings).".into());
-    }
-    let build = build.or_else(|| Build::recognize(&main.id, special == Some(Special::SideStoreLc)));
     // "prefix." for TEAM.prefix.*
     let prefix = if ent.one_app() { "" } else { &ent.app_id[..ent.app_id.len() - 1] };
     let main_new = if opts.app_id.is_empty() {
@@ -854,24 +931,32 @@ pub fn sign_enterprise(ent: &crate::enterprise::Enterprise, ipa_path: &Path, bui
         let app_identifier = if ent.one_app() { ent.app_id.clone() } else { new_id.clone() };
         entitlements.insert("application-identifier".into(), Value::String(format!("{team}.{app_identifier}")));
         entitlements.insert("com.apple.developer.team-identifier".into(), Value::String(team.into()));
+        if let Some(extra) = &extra {
+            customize::merge_entitlements(&mut entitlements, extra, team);
+        }
         planned.insert(b.dir.clone(), Signing { new_id, profile: ent.profile.clone(), entitlements });
     }
     let chain = chain(&ent.cert_der).unwrap_or_else(|_| {
         logf!("enterprise: the certificate's issuer is no Apple CA siboot X knows; signing without a chain");
         Vec::new()
     });
+    // With no Apple ID there's no sign-in to give a store, but it keeps its settings.
+    let (mut loads, mut add_files) = (HashMap::new(), Vec::new());
+    if let Some(store) = StoreCode::of(&ipa, &bundles, &main, build, special).filter(|_| ent.stores_keep_settings) {
+        store.add_library(false, store.has_token, &mut loads, &mut add_files);
+    }
     let plan = Plan {
         identity: Identity { leaf: ent.cert_der.clone(), chain, key: ent.key.clone(), team: team.into(), common_name: ent.name.clone() },
-        bundles: planned, info_edits: HashMap::new(), add_files: Vec::new(), loads: HashMap::new(),
+        bundles: planned, info_edits: HashMap::new(), add_files, loads,
     };
     status("Signing".into());
-    let started = std::time::Instant::now();
+    let (started, used) = (std::time::Instant::now(), crate::rt::Used::now());
     let out = signed_path();
     bundle::sign(&mut ipa, &plan, &mut |n, t| progress(format!("Signing {n} of {t}"), (n * 100 / t.max(1)) as u32))?;
     status("Packing the app".into());
     let size = ipa.write(&out)?;
-    logf!("install: signed with the enterprise certificate and packed in {:.1} s ({:.1} MB)",
-          started.elapsed().as_secs_f64(), size as f64 / 1e6);
+    logf!("install: signed with the enterprise certificate and packed in {:.1} s ({:.1} MB{})",
+          started.elapsed().as_secs_f64(), size as f64 / 1e6, used.said());
     let read = |path: &str| ipa.files.get(path).map(|e| e.data.clone()).unwrap_or_default();
     let info: Dictionary = plist::from_bytes(&read(&format!("{}/Info.plist", main.dir))).unwrap_or_default();
     let sidestore_executable = bundles.iter().find(|b| b.kind == Kind::Framework && b.id == "com.SideStore.SideStore")
@@ -879,8 +964,8 @@ pub fn sign_enterprise(ent: &crate::enterprise::Enterprise, ipa_path: &Path, bui
     let executable = read(&format!("{}/{}", main.dir, main.executable));
     let requests = crate::sign::codesign::jit_requests(&executable);
     Ok(Prepared {
-        ipa: out, bundle_id: main_new, original_id: main.id.clone(), name: main.name.clone(),
-        version: main.version.clone(), build, expires: ent.until(), cert_serial: ent.serial.clone(), info,
+        ipa: out, bundle_id: main_new, original_id: original.id.clone(), name: main.name.clone(),
+        version: original.version.clone(), shown_version: main.version.clone(), build, expires: ent.until(), cert_serial: ent.serial.clone(), info,
         executable, sidestore_executable, requests,
         increased_memory: ent.entitlements.get(INCREASED_MEMORY_ENTITLEMENT).and_then(Value::as_boolean) == Some(true),
         memory_refused: String::new(),
@@ -888,7 +973,7 @@ pub fn sign_enterprise(ent: &crate::enterprise::Enterprise, ipa_path: &Path, bui
         watch_apps: ipa.watch_apps.clone(),
         ext_ids: Vec::new(),
         extensions: bundles.iter().filter(|b| b.kind != Kind::Framework).count().saturating_sub(1),
-        opens_signed_in: false, takes_token: false,
+        carries_library: !plan.loads.is_empty(), opens_signed_in: false, takes_token: false,
     })
 }
 
@@ -946,6 +1031,11 @@ pub struct Installed {
     /// Its extensions' own App IDs, when it was signed without Use main
     /// profile (their profiles are refreshed with the app's).
     pub ext_ids: Vec<String>,
+    /// Its folder on the iPhone since siboot X installed it (`note_places`),
+    /// "" until looked at: another one means another tool installed it again.
+    pub path: String,
+    /// The version it's installed with, "" in older lists (`Prepared`).
+    pub shown_version: String,
 }
 
 /// The selected iPhone's list (Tools › Devices).
@@ -987,6 +1077,39 @@ pub const QUICK_AT_ONCE: usize = 8;
 pub const ANOTHER_CERTIFICATE: &str = "it was signed with another certificate";
 pub const APP_ID_EXPIRED: &str = "its App ID had expired";
 pub const NO_NEW_PROFILE: &str = "its new profile could not be installed";
+pub const REPLACED: &str = "another tool had installed it";
+
+/// Whether another tool installed `entry` again since siboot X did
+/// (BariStore's issue 127): its folder on the iPhone (`app`, as
+/// installation_proxy lists it) is another. New profiles alone may not keep
+/// that copy running, so it's signed again, where siboot X has the IPA of the
+/// version that is there.
+pub fn replaced(entry: &Installed, app: &Dictionary) -> bool {
+    let at = app.get("Path").and_then(Value::as_string).unwrap_or_default();
+    if entry.path.is_empty() || at.is_empty() || at == entry.path {
+        return false;
+    }
+    logf!("refresh: {}: its folder on the iPhone changed: another tool installed it again", entry.name);
+    Path::new(&entry.ipa).is_file()
+        && app.get("CFBundleShortVersionString").and_then(Value::as_string) == Some(if entry.shown_version.is_empty() { &entry.version } else { &entry.shown_version })
+}
+
+/// Keeps the folder of each app siboot X installed since it last looked (`path`).
+pub fn note_places(apps: &[Dictionary]) {
+    let text = |a: &Dictionary, k: &str| a.get(k).and_then(Value::as_string).unwrap_or_default().to_string();
+    let at: HashMap<String, String> = apps.iter().map(|a| (text(a, "CFBundleIdentifier"), text(a, "Path"))).collect();
+    let mut entries = installed();
+    let mut new = false;
+    for e in entries.iter_mut().filter(|e| e.path.is_empty()) {
+        if let Some(path) = at.get(&e.bundle_id).filter(|p| !p.is_empty()) {
+            e.path = path.clone();
+            new = true;
+        }
+    }
+    if new {
+        save(&entries);
+    }
+}
 
 /// One app's quick refresh: the App IDs whose new profiles it needs, each
 /// with the app groups and capabilities its profile must grant, or why it
@@ -1209,6 +1332,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_copy_of_livecontainer_shares_its_app_group() {
+        let main = |id: &str| bundle::Bundle { dir: String::new(), kind: Kind::App, id: id.into(), name: String::new(), version: String::new(),
+                                               executable: String::new(), info: Dictionary::new() };
+        for id in ["com.kdt.livecontainer", "com.kdt.LiveContainer2", "com.kdt.LiveContainer3"] {
+            assert_eq!(special_of(&main(id), &[]), Some(Special::LiveContainer), "{id}");
+        }
+        assert_eq!(special_of(&main("com.kdt.other"), &[]), None);
+        let own = |special, new: &str| group_of(special, false, false, new, "T");
+        assert_eq!(own(Some(Special::SideStoreLc), "com.kdt.livecontainer.T"), "group.com.SideStore.SideStore.T");
+        assert_eq!(own(Some(Special::LiveContainer), "com.kdt.livecontainer.T"), "group.com.kdt.livecontainer.T");
+        assert_eq!(own(None, "a.b.T"), "group.a.b.T");
+        let copy = |carried| group_of(Some(Special::LiveContainer), true, carried, "com.kdt.LiveContainer2.T", "T");
+        assert_eq!(copy(true), "group.com.SideStore.SideStore.T");
+        assert_eq!(copy(false), "group.com.kdt.livecontainer.T");
+    }
+
+    #[test]
     fn an_app_for_a_newer_ios_is_stopped() {
         for (need, have, runs) in [("17.0", "17", true), ("17", "16.7.1", false), ("26.4", "26.10", true), ("", "17", true),
                                    ("abc", "17", true), ("17.4", "", true), ("28.1", "28.1.1", true)] {
@@ -1264,6 +1404,27 @@ mod tests {
         assert_eq!(quick_check("U", &a, &full, cert, &groups, &caps), "the new profile is for another App ID");
         let old = quick_profile("T", "com.x.T", cert, &[], 1);
         assert_eq!(quick_check("T", &a, &old, cert, &[], &[]), "the new profile has expired already");
+    }
+
+    /// BariStore's issue 127.
+    #[test]
+    fn an_app_another_tool_installed_again_is_told_by_its_folder() {
+        let dir = crate::state::scratch("replaced");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ipa = dir.join("a.ipa");
+        std::fs::write(&ipa, b"PK").unwrap();
+        let at = |path: &str, version: &str| {
+            let mut d = Dictionary::new();
+            d.insert("Path".into(), Value::String(path.into()));
+            d.insert("CFBundleShortVersionString".into(), Value::String(version.into()));
+            d
+        };
+        let mut e = Installed { version: "1".into(), ipa: ipa.to_string_lossy().into(), ..Default::default() };
+        assert!(!replaced(&e, &at("/b", "1")), "its place isn't known yet");
+        e.path = "/a".into();
+        assert_eq!([("/a", "1"), ("/b", "1"), ("/b", "2"), ("", "1")].map(|(p, v)| replaced(&e, &at(p, v))), [false, true, false, false]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!replaced(&e, &at("/b", "1")), "no IPA to sign it again from");
     }
 
     #[test]

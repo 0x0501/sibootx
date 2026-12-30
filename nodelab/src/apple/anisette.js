@@ -139,6 +139,16 @@ const siblings = server => (chosen() ? [] : sameLibrary(server).slice(1));
 const AKD_USER_AGENT = 'akd/1.0 CFNetwork/808.1.4';
 const CURRENT_MAC_CLIENT_INFO = '<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>';
 const CURRENT_MAC_USER_AGENT = 'AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)';
+// The Mac's serial number Apple is told as it provisions an identity, iloader's (2.4.7). It's what -29004 was about: since
+// December 2026 Apple turns down, at the first sign-in, nearly every identity provisioned without one, and adding it later
+// doesn't help. On 2026-12-27, with made-up accounts, Apple took 20 of 20 identities provisioned with it and 1 of 21
+// without, whether or not the sign-in's own requests said it. So it's sent there alone, and an identity from before that
+// Apple took is kept. It has to look like a Mac's: 0, what SideStore's configuration files say, is refused like none.
+const SERIAL = 'C02000000000';
+// Everybody's identities say that same number, so Apple may refuse it one day: after this many refused in a sign-in, the
+// next ones are made without a number (SideInstaller 2.7.4). A number set by hand is always said.
+const SERIAL_TRIES = 2;
+const MAC_SERIAL = /^[A-Z0-9]{10,12}$/;
 const STOCK_CLIENTS = ['<MacBookPro13,2> <macOS;13.1;22C65>', '<MacBookPro15,1> <Mac OS X;10.15.2;19C57>'];
 
 const isUrl = u => u.startsWith('https://') || u.startsWith('http://');
@@ -296,8 +306,29 @@ function uuidFromBytes(b) {
   return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
 }
 
+/** Apple wouldn't provision a new identity. It isn't the anisette server's fault. */
+class TurnedDown extends Error {}
+
+/** Apple's answer to one of the two requests that provision an identity. Its Status says no as well: read as an answer,
+ *  only a missing field would be reported. */
+async function asked(gs, url, request, extra) {
+  let reply;
+  try { reply = await gs.plistPost(url, { Header: {}, Request: request }, extra); } catch (e) {
+    if (/^HTTP (?!429)\d+ from Apple/.test(e.message)) throw new TurnedDown(e.message);
+    throw e;
+  }
+  const s = reply.Status;
+  if (s && typeof s === 'object' && s.ec !== undefined && Number(s.ec) !== 0) {
+    throw new TurnedDown(`Apple turned down a new anisette identity (${s.ec} ${s.em || ''})`);
+  }
+  return reply;
+}
+
 class Anisette {
   constructor(server, info) {
+    this.serialRefusals = 0;    // identities made here with SERIAL that Apple refused
+    this.saidSerial = false;    // whether this one was made here with SERIAL
+    this.madeWith = null;       // the serial number it was made with, '' for none; null when that wasn't kept
     if (server === ON_DEVICE) return;     // OnDevice's
     this.server = server;     // made the identity, names its file, provisions
     this.via = server;        // the server that answered last, kept with the identity
@@ -307,6 +338,7 @@ class Anisette {
       const d = plist.loads(fs.readFileSync(this.statePath()));
       if (Buffer.isBuffer(d.keychain_identifier) && d.keychain_identifier.length === 16 && Buffer.isBuffer(d.adi_pb) && d.adi_pb.length) {
         this.keychainId = Buffer.from(d.keychain_identifier); this.adiPb = Buffer.from(d.adi_pb);
+        this.madeWith = typeof d.serial === 'string' ? d.serial : null;
       }
       if (siblings(server).includes(d.via)) this.via = d.via;
     } catch (e) { /* a new identity */ }
@@ -326,16 +358,45 @@ class Anisette {
   }
 
   deviceId() { return uuidFromBytes(this.keychainId); }
+  /** The identifier as the server is told it. */
+  wire() { return this.keychainId.toString('base64'); }
   localUser() { return crypto.createHash('sha256').update(this.keychainId).digest('hex'); }
+  /** The serial number set by hand; null when there's none. */
+  ownSerial() { return null; }
+  /** The serial number the next identity is made with; null for none. */
+  serial() { return this.ownSerial() || (this.serialRefusals < SERIAL_TRIES ? SERIAL : null); }
+
+  /** Which Mac asks Apple for an identity. */
+  provisioningHeaders(serial) {
+    const headers = { 'X-Apple-I-MD-LU': this.localUser(), 'X-Mme-Device-Id': this.deviceId() };
+    if (serial) headers['X-Apple-I-SRL-NO'] = serial;
+    return headers;
+  }
+
+  renew() { this.keychainId = crypto.randomBytes(16); this.adiPb = null; this.saidSerial = false; this.madeWith = null; }
+
+  /** Apple refused this identity at a sign-in (-29004): another in its place. */
+  refuse() {
+    if (this.saidSerial) this.serialRefused();
+    this.forget();
+  }
+
+  serialRefused() {
+    this.serialRefusals += 1;
+    if (this.serialRefusals === SERIAL_TRIES) {
+      log(`anisette: Apple refused ${SERIAL_TRIES} identities made with a serial number; the next are made without`);
+    }
+  }
 
   forget() {
-    this.keychainId = crypto.randomBytes(16); this.adiPb = null;
+    this.renew();
     try { fs.unlinkSync(this.statePath()); } catch (e) { /* none */ }
   }
 
   save() {
     const d = { keychain_identifier: this.keychainId };
     if (this.adiPb) d.adi_pb = this.adiPb;
+    if (this.madeWith !== null) d.serial = this.madeWith;
     if (this.via !== this.server) d.via = this.via;
     try { state.writePrivate(this.statePath(), plist.dumpsXml(d)); } catch (e) { /* kept in memory */ }
   }
@@ -345,7 +406,7 @@ class Anisette {
   async headers(client, gs, sim = null) {
     for (let i = 0; i < 3; i++) {
       if (this.adiPb === null) await this.provision(gs);
-      const body = { identifier: this.keychainId.toString('base64'), adi_pb: this.adiPb.toString('base64') };
+      const body = { identifier: this.wire(), adi_pb: this.adiPb.toString('base64') };
       if (sim !== null) Object.assign(body, { sim, device_id: this.deviceId(), md_lu: this.localUser() });
       const reply = await this.askHeaders(client, body);
       if (reply.result === 'Headers') {
@@ -393,11 +454,13 @@ class Anisette {
     throw first;
   }
 
-  /** POST /v3/get_headers; a 5xx is asked again, `tries` times in all. */
+  /** POST /v3/get_headers; a 5xx is asked again, `tries` times in all. A server no other stands in for (3 tries)
+   *  that doesn't answer in time is asked once more, for twice as long (BariStore's issue 132). */
   static async getHeaders(client, server, body, tries) {
+    let wait = 20000;
     for (let asked = 1; asked <= tries; asked++) {
       try {
-        const r = await client.post(server + '/v3/get_headers', { json: body, timeout: 20000 });
+        const r = await client.post(server + '/v3/get_headers', { json: body, timeout: wait });
         if (r.status >= 500 && asked < tries) {
           await r.read().catch(() => {});
           log('anisette: ' + server + ' answered ' + r.status + '; asking again');
@@ -408,6 +471,11 @@ class Anisette {
         const reply = await r.json();
         return reply && typeof reply === 'object' && !Array.isArray(reply) ? reply : {};
       } catch (e) {
+        if (e instanceof http.HttpError && e.timeout && tries > 2 && wait === 20000 && asked < tries) {
+          log('anisette: ' + server + ': ' + e.message + '; asking again');
+          wait = 40000;
+          continue;
+        }
         if (e instanceof http.HttpError) throw new Error(server + ': ' + e.message);
         throw e;
       }
@@ -415,7 +483,23 @@ class Anisette {
     throw new Error(server + ': no answer');
   }
 
-  async provision(gs) {
+  /** Has Apple provision a new identity. One it won't set up with siboot X's serial number is made without, at once. */
+  async provision(gs, binary = null) {
+    const serial = this.serial();
+    let said = serial !== null && this.ownSerial() === null, made;
+    try { made = await this.make(serial, gs, binary); } catch (e) {
+      if (!said || !(e instanceof TurnedDown)) throw e;
+      log('anisette: ' + e.message + ': making it without a serial number');
+      this.serialRefused();
+      this.renew();
+      said = false;
+      made = await this.make(null, gs, binary);
+    }
+    this.saidSerial = said;
+    return made;
+  }
+
+  async make(serial, gs) {
     const start = gs.url('midStartProvisioning'), finish = gs.url('midFinishProvisioning');
     const wsUrl = 'ws' + this.server.slice('http'.length) + '/v3/provisioning_session';
     let ws;
@@ -423,7 +507,7 @@ class Anisette {
       if (e instanceof http.HttpError) throw new Error('anisette provisioning socket: ' + e.message);
       throw e;
     }
-    const extra = { 'X-Apple-I-MD-LU': this.localUser(), 'X-Mme-Device-Id': this.deviceId() };
+    const extra = this.provisioningHeaders(serial);
     try {
       for (;;) {
         let text;
@@ -435,15 +519,16 @@ class Anisette {
         const m = JSON.parse(text);
         const result = m.result;
         let reply;
-        if (result === 'GiveIdentifier') reply = { identifier: this.keychainId.toString('base64') };
+        if (result === 'GiveIdentifier') reply = { identifier: this.wire() };
         else if (result === 'GiveStartProvisioningData') {
-          const r = await gs.plistPost(start, { Header: {}, Request: {} }, extra);
+          const r = await asked(gs, start, {}, extra);
           reply = { spim: String(r.spim || '') };
         } else if (result === 'GiveEndProvisioningData') {
-          const r = await gs.plistPost(finish, { Header: {}, Request: { cpim: String(m.cpim || '') } }, extra);
+          const r = await asked(gs, finish, { cpim: String(m.cpim || '') }, extra);
           reply = { ptm: String(r.ptm || ''), tk: String(r.tk || '') };
         } else if (result === 'ProvisioningSuccess') {
           this.adiPb = Buffer.from(String(m.adi_pb || ''), 'base64');
+          this.madeWith = serial || '';
           this.save();
           log('anisette: provisioned with ' + this.server);
           return;
@@ -481,13 +566,9 @@ class OnDevice extends Anisette {
 
   deviceId() { return this.config.customDeviceID || super.deviceId(); }
   localUser() { return this.config.customLocalUserID || super.localUser(); }
+  ownSerial() { return MAC_SERIAL.test(this.config.customSerialNumber || '') ? this.config.customSerialNumber : null; }
 
-  renew() { this.keychainId = crypto.randomBytes(16); this.host = crypto.randomBytes(16); this.adiPb = null; this.routing = ''; }
-
-  forget() {
-    this.renew();
-    try { fs.unlinkSync(this.statePath()); } catch (e) { /* none */ }
-  }
+  renew() { super.renew(); this.host = crypto.randomBytes(16); this.routing = ''; }
 
   save() {
     try {
@@ -521,16 +602,15 @@ class OnDevice extends Anisette {
       this.config.customLocale || clientconfig.LOCALE);
   }
 
-  /** Has Apple provision a new identity: the two requests a new Mac makes, with no Apple Account in
-   *  them. Its first passwords. */
-  async provision(gs, binary) {
+  /** A new identity: the two requests a new Mac makes, with no Apple Account in them. Its first passwords. */
+  async make(serial, gs, binary) {
     const start = gs.url('midStartProvisioning'), finish = gs.url('midFinishProvisioning');
-    const extra = { 'X-Apple-I-MD-LU': this.localUser(), 'X-Mme-Device-Id': this.deviceId() };
+    const extra = this.provisioningHeaders(serial);
     log("anisette: provisioning this iPhone's identity with Apple");
-    const spim = blob(await gs.plistPost(start, { Header: {}, Request: {} }, extra), 'spim');
+    const spim = blob(await asked(gs, start, {}, extra), 'spim');
     const made = await macadi.withAdi({ binary, host: this.host }, async adi => {
       const { cpim, session } = adi.startProvisioning(spim);
-      const reply = await gs.plistPost(finish, { Header: {}, Request: { cpim: cpim.toString('base64') } }, extra);
+      const reply = await asked(gs, finish, { cpim: cpim.toString('base64') }, extra);
       adi.finishProvisioning(session, blob(reply, 'ptm'), blob(reply, 'tk'));
       const routing = String(reply['X-Apple-I-MD-RINFO'] || '');
       if (/^\d{1,19}$/.test(routing)) { adi.setRouting(routing); this.routing = routing; }
@@ -605,4 +685,4 @@ async function download(client, source) {
 }
 
 module.exports = { onDeviceInfo, configuredHeaders, forgetIdentities, ON_DEVICE, DEVICE, onDevice, OnDevice, appleDaemon, LIST, NAMES, SERVERS, POOL, MAC, NEWER_MAC, WINDOWS, ANDROID, FAILED_FOR, failing, noteAnswer, library, candidates, sameLibrary, AKD_USER_AGENT, CURRENT_MAC_CLIENT_INFO, CURRENT_MAC_USER_AGENT, STOCK_CLIENTS, chosen, added, choose,
-  androidAdi, macVersion, CURRENT_MAC, ADVERTISED, CLAIMS, claimInfo, siblings, advertised, advertisedFor, Headers, Anisette };
+  SERIAL, androidAdi, macVersion, CURRENT_MAC, ADVERTISED, CLAIMS, claimInfo, siblings, advertised, advertisedFor, Headers, Anisette };

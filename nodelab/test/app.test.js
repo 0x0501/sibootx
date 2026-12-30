@@ -130,6 +130,19 @@ describe('Page', () => {
     assert.strictEqual((await request(port, 'GET', '/'))[0], 200, 'found: closed');
   });
 
+  test("the page's state leaves the sources' apps out", async () => {
+    // A source of 11,000 apps made each answer ten megabytes, every second.
+    const get = async route => JSON.parse((await request(port, 'GET', `/${key}/api/${route}`))[2]);
+    const light = await get('state?light'), whole = await get('state'), asked = await get('catalog');
+    assert.strictEqual(light.catalog, null);
+    assert.deepStrictEqual([asked.rev, asked.catalog], [light.catalog_rev, whole.catalog]);
+    assert.deepStrictEqual(Object.keys(light), Object.keys(whole));
+    const app = new appMod.App(), first = app.snapshot(false).catalog_rev;
+    assert.strictEqual(app.snapshot().catalog_rev, first);
+    app.i.catalog = [{ key: 'k', bundle_id: 'b', name: '', versions: [] }];
+    assert.deepStrictEqual(app.sourcesCatalog(), { rev: first + 1, catalog: app.i.catalog });
+  });
+
   test('the state never carries a password', async () => {
     const s = JSON.parse((await request(port, 'GET', `/${key}/api/state`))[2]);
     for (const k of ['device', 'account', 'choice', 'builds', 'run', 'installed', 'downloads', 'anisette_servers', 'open', 'keep_awake']) {
@@ -475,6 +488,28 @@ describe('Tools', { skip: !ident && 'openssl is needed for a certificate' }, () 
   });
   afterEach(() => patch.restore());
 
+  test('an app another tool installed again is signed again', async () => {
+    // BariStore's issue 127: its folder on the iPhone is another; new profiles alone may not keep it running.
+    const slow = 'com.example.slow.TEAM123456';
+    const listed = services.installedApps;
+    let place = '/a';
+    patch(services, 'installedApps', async s => (await listed(s)).map(a => ({ ...a, Path: place, CFBundleShortVersionString: '1' })));
+    fake.appIds = async () => [new portal.AppId('A2', slow, 'Slow', {}, 0)];
+    install.save(install.installed().map(e => Object.assign(e, { cert_serial: 'SERIAL', version: '1' })));
+    const siboot = new App();
+    await task(siboot, 'apps', a => a.loadApps());
+    assert.deepStrictEqual([...new Set(install.installed().map(e => e.path))], ['/a']);
+    await task(siboot, 'apps', a => a.refresh(slow));
+    assert.deepStrictEqual([profiles.length, signedIpas.length], [1, 0], 'where siboot X put it: new profiles');
+    place = '/b';
+    const t = await task(siboot, 'apps', a => a.refresh(slow));
+    assert.match(t.result, /Slow was signed again: another tool had installed it\./);
+    assert.deepStrictEqual([profiles.length, signedIpas.length], [1, 1]);
+    const e = install.installed().find(x => x.bundle_id === slow);
+    assert.strictEqual(e.path, '/b', 'its new place is kept');
+    assert.strictEqual(install.replaced(e, { Path: '/c', CFBundleShortVersionString: '2' }), false);
+  });
+
   test('with Quick refresh off every app is signed again', async () => {
     state.saveSettings({ quick_refresh: false });
     try {
@@ -801,8 +836,11 @@ describe('Settings', () => {
   test('install options for the next install', () => {
     const a = new App();
     a.i.account.team = 'TEAM123456';
-    a.setInstallOptions({ remove_extensions: true, app_id: 'com.me.app', copy: 'nonsense', increased_memory: 'yes' });
+    a.setInstallOptions({ remove_extensions: true, app_id: 'com.me.app', copy: 'nonsense', increased_memory: 'yes',
+      icon: 'x.png', name: 'x', min_ios: '17.0', file_sharing: true });
     const o = a.snapshot().options;
+    // An icon, a name, a minimum iOS and Documents in Files are Customize's.
+    assert.deepStrictEqual([o.icon, o.name, o.min_ios, o.file_sharing], ['', '', '', false]);
     assert.deepStrictEqual([o.remove_extensions, o.app_id, o.copy, o.increased_memory], [true, 'com.me.app', '', true]);
     assert.throws(() => a.setInstallOptions({ app_id: 'not an id' }), Failure);
   });
@@ -840,7 +878,11 @@ describe('Housekeeping', () => {
     install.save([new install.Installed({ bundle_id: 'a.b.T', name: 'A' })]);
     state.saveSettings({ theme: 'light' });
     const a = new App();
+    a.location.keepPlaces([{ id: 1, name: 'Home', at: [45, 9] }]);
+    for (const folder of ['customize', 'map']) fs.mkdirSync(state.path(folder), { recursive: true });
     await a.reset();
+    assert.deepStrictEqual([a.location.shown().places, new App().location.places], [[], []]);
+    for (const name of ['places.json', 'customize', 'map']) assert.ok(!fs.existsSync(state.path(name)), name);
     assert.deepStrictEqual(install.installed(), []);
     assert.strictEqual(state.settings().theme, 'system');
     assert.deepStrictEqual(fs.existsSync(catalog.downloadsDir()) ? fs.readdirSync(catalog.downloadsDir()) : [], []);

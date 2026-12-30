@@ -15,6 +15,7 @@ import json
 import os
 import plistlib
 import socket
+import struct
 import sys
 import threading
 import time
@@ -29,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import helpers  # noqa: E402
 from helpers import identity, macho, make_ipa, scratch  # noqa: E402
-from sibootx import app as app_mod, catalog, handoff, http as http_mod, install, main, mobiledata, sources, state, web  # noqa: E402
+from sibootx import app as app_mod, catalog, courier, handoff, http as http_mod, install, main, mobiledata, sources, state, web  # noqa: E402
 from sibootx.apple import portal  # noqa: E402
 from sibootx.device import jit, services  # noqa: E402
 from sibootx.pairing import identity as pairing_identity, netinfo  # noqa: E402
@@ -348,13 +349,15 @@ class Install(unittest.TestCase):
             self.assertTrue(any(der.cert_info(install._cert(r)).subject == i.issuer for r in install.ROOTS), name)
         self.assertEqual(install.date(0), "1970-01-01")
 
-    def sign(self, files, build=None, refuse_memory=False, team_free=True, app_ids=(), opts=None, memory=""):
+    def sign(self, files, build=None, refuse_memory=False, team_free=True, app_ids=(), opts=None, memory="",
+             gives=None):
         src = os.path.join(scratch("in"), "in.ipa")
         make_ipa(src, files)
         fake = FakePortal(self.cert, refuse_memory, memory)
         team = portal.Team("TEAM123456", "Test", "", team_free)
         ctx = install.Context(fake, team, "00008140-TEST", "Test iPhone", lambda *a: None, lambda t: None,
                               lambda t, p: None)
+        ctx.courier = gives
         sh = install.Shared(self.cert, list(app_ids))
         self.record = record()
         prepared = install.sign(ctx, sh, src, build, self.record, opts)
@@ -435,8 +438,52 @@ class Install(unittest.TestCase):
         self.assertEqual(i["PrimaryLiveContainerTeamId"], "TEAM123456")
         self.assertIn("Payload/LiveContainer.app/LiveContainer2", out)
         self.assertFalse(any("PlugIns/" in n for n in out), "LiveContainer leaves its extensions out of a copy")
+        # Set up as LiveContainer is: its keychain groups, and the app group it shares apps through.
+        self.assertIn(b"TEAM123456.com.kdt.livecontainer.shared.127", out["Payload/LiveContainer.app/LiveContainer2"])
+        shared = lambda f: [c[2] for c in f.calls if c[0] == "assign_group"]
+        self.assertEqual(shared(fake), ["GRP-group.com.kdt.livecontainer.TEAM123456"])
+        self.assertEqual(shared(self.sign(lc)[1]), shared(fake))
+        inside = [("Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/Info.plist",
+                   info("com.SideStore.SideStore", "SideStoreApp"), 0o644),
+                  ("Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStoreApp", macho(0x8000), 0o755)]
+        _, fake, out = self.sign(lc + inside, opts=install.Options(copy="LiveContainer3"))
+        self.assertEqual(shared(fake), ["GRP-group.com.SideStore.SideStore.TEAM123456"])
+        self.assertFalse(any("SideStoreApp" in n for n in out))
+        self.assertEqual(shared(self.sign(lc + inside)[1]), shared(fake))
         with self.assertRaises(install.InstallError):
             self.sign(self.APP_WITH_WIDGET, opts=install.Options(copy="LiveContainer3"))
+
+    def test_the_store_finds_the_library_it_loads(self):
+        # LiveContainer opens SideStore out of a framework, which dyld then takes for the app: what SideStore loads is
+        # looked for from its own binary, or it would open without it and say nothing.
+        exe = bytearray(macho(0x8000))
+        exe[0x1800:0x1800 + len(courier.TOKEN_MARKER)] = courier.TOKEN_MARKER
+        lc = "Payload/LiveContainer.app"
+        guest = lc + "/Frameworks/SideStoreApp.framework"
+        inside = [(lc + "/Info.plist", info("com.kdt.livecontainer", "LiveContainer"), 0o644),
+                  (lc + "/LiveContainer", macho(0x8000), 0o755),
+                  (guest + "/Info.plist", info("com.SideStore.SideStore", "SideStore"), 0o644),
+                  (guest + "/SideStore", bytes(exe), 0o755)]
+        alone = [("Payload/SideStore.app/Info.plist", info("com.SideStore.SideStore", "SideStore"), 0o644),
+                 ("Payload/SideStore.app/SideStore", bytes(exe), 0o755)]
+        for files, build, store in ((inside, catalog.LIVECONTAINER, guest), (alone, catalog.SIDESTORE, "Payload/SideStore.app")):
+            given = courier.Choice(True, lambda: object(), lambda name: "")
+            prepared, _, out = self.sign(files, build=build, gives=given)
+            self.assertTrue(prepared.opens_signed_in and prepared.takes_token)
+            self.assertIn(courier.LOAD_PATH.encode(), out[store + "/SideStore"])
+            library = courier.LOAD_PATH.replace("@loader_path", store)
+            self.assertEqual([n for n in out if n.endswith(courier.LIBRARY)], [library])
+            seal = plistlib.loads(out[store + "/_CodeSignature/CodeResources"])["files2"]
+            self.assertEqual(seal["Frameworks/" + courier.LIBRARY]["hash2"], hashlib.sha256(out[library]).digest())
+            # Not given a sign-in, it carries the library only when its first launch resets the settings it's given.
+            at = len(files) - 1
+            resets = bytearray(exe)
+            resets[0x1900:0x1900 + len(courier.RESET_MARKER)] = courier.RESET_MARKER
+            newer = files[:at] + [(files[at][0], bytes(resets), 0o755)]
+            for on, content, carries in ((True, files, False), (True, newer, True), (False, newer, False)):
+                prepared, _, out = self.sign(content, build=build, gives=courier.Choice(on, lambda: None, lambda name: ""))
+                self.assertEqual((prepared.carries_library, prepared.opens_signed_in), (carries, False))
+                self.assertEqual([n for n in out if n.endswith(courier.LIBRARY)], [library] if carries else [])
 
     def test_options_are_kept_with_the_app(self):
         self.assertEqual(install.custom_identifier("com.me.app", "TEAM123456"), "com.me.app.TEAM123456")
@@ -551,20 +598,34 @@ class Install(unittest.TestCase):
 
 # ---------------------------------------------------------------- handoff
 
-class Afc:
-    """An app's container in memory, as house_arrest vends it."""
+class Afc(services.Afc):
+    """An app's container in memory, as house_arrest vends it. What's written
+    goes through siboot X's own write_file: a stand-in for it hid, in 2.12.2
+    to 2.13.0, that it no longer took what the hand-over gave it."""
 
     def __init__(self, files):
-        self.files = files
+        self.files, self.open = files, None
+
+    def _op(self, op, head, payload=b""):
+        if op == services.OP_OPEN:
+            mode, path = struct.unpack_from("<Q", head)[0], head[8:-1].decode()
+            assert self.open is None and mode == services.WRITE_TRUNCATE
+            self.open, self.files[path] = path, b""
+            return struct.pack("<Q", 7)
+        assert self.open is not None and struct.unpack_from("<Q", head)[0] == 7
+        if op == services.OP_WRITE:
+            self.files[self.open] += payload
+        elif op == services.OP_CLOSE:
+            self.open = None
+        else:
+            raise AssertionError("operation 0x%X" % op)
+        return b""
 
     def mkdir(self, path):
         pass
 
     def remove(self, path):
         self.files.pop(path, None)
-
-    def write_file(self, path, f, total, progress=None):
-        self.files[path] = f.read(total)
 
     def read_file(self, path, limit):
         if path not in self.files:
@@ -702,7 +763,7 @@ class Handoff(unittest.TestCase):
         self.assertNotIn("password", j)
         prefs = {"menuAnisetteURL": "https://ani.sidestore.io",
                  "customAnisetteClientInfo": "<MacBookPro18,3> <macOS;26.6;25F84>"}
-        self.assertEqual(len(handoff.sidestore_anisette(prefs)), 4)
+        self.assertEqual(len(handoff.sidestore_anisette(prefs)), 5)
         self.assertEqual(prefs["menuAnisetteURL"], handoff.SIDESTORE_SERVER)
         self.assertEqual(handoff.sidestore_anisette(prefs), [], "a second pass changes nothing")
         self.assertTrue(handoff.keeps_client_info("<MacBookPro16,1> <Mac OS X;10.15.7;19H2>"))
@@ -741,6 +802,45 @@ class Handoff(unittest.TestCase):
         self.assertEqual(json.loads(files["/Documents/Account.sideconf"])["email"], "a@b.c")
         self.assertTrue(handed.pairing and handed.certificate)
 
+    def test_sidestore_says_the_serial_number_its_identity_was_made_with(self):
+        from sibootx.apple import anisette
+        key, own, other = "customAnisetteSerialNumber", handoff.SIDESTORE_SERIAL, "C02ABCDEFGHJ"
+        self.assertEqual(own, anisette.SERIAL)
+        opened = {"firstLaunch": datetime.datetime(2026, 12, 1)}
+        for before, server, serial, after in (
+                ({}, "", None, own), ({key: ""}, "", None, own), ({key: other}, "", None, other),
+                (opened, "", None, None),                   # it may be signed in already
+                (opened, "", own, own), ({}, "", "", None), # with it, and without one or not known
+                ({key: other}, "https://new.ani.sidestore.io", own, own), ({key: other}, "", own, other)):
+            prefs = dict(before)
+            said = [c for c in handoff.sidestore_anisette(prefs, server, serial) if "serial" in c]
+            self.assertEqual(prefs.get(key), after, (before, server, serial))
+            self.assertEqual(said, [] if prefs.get(key) == before.get(key) else ["serial number " + own])
+
+    def test_a_sidestore_that_asks_keeps_its_settings(self):
+        prefs_of = lambda bid: plistlib.loads(self.containers[(bid, False)]["/Library/Preferences/%s.plist" % bid])
+        note = "/Library/Preferences/signin-courier.plist"
+        s = sign_in()
+        s.anisette_serial = "C02ABCDEFGHJ"
+        handoff.hand_over(None, catalog.SIDESTORE, "S1", record(), handoff.Signed({}, carries_library=True), s)
+        left = plistlib.loads(self.containers[("S1", False)][note])
+        self.assertEqual((left["format"], left["keeps"], sorted(left)), (1, True, ["format", "keeps", "until"]))
+        self.assertGreater(left["until"], datetime.datetime.now() + datetime.timedelta(days=300))
+        self.assertEqual(prefs_of("S1")["customAnisetteSerialNumber"], "C02ABCDEFGHJ", "Account.sideconf's identity")
+        self.assertIn("/Documents/Account.sideconf", self.containers[("S1", False)])
+        # Without the library there's no note; handed nothing, it makes an identity of its own.
+        handoff.hand_over(None, catalog.SIDESTORE, "S2", record(), handoff.Signed({}))
+        self.assertNotIn(note, self.containers[("S2", False)])
+        self.assertEqual(prefs_of("S2")["customAnisetteSerialNumber"], handoff.SIDESTORE_SERIAL)
+        # Its own sign-in's note, or, when that can't be made, the other.
+        for token, keeps in (("tok", None), ("", True)):
+            s.token = token
+            handed = handoff.hand_over(None, catalog.SIDESTORE, "S3", record(),
+                                       handoff.Signed({}, opens_signed_in=True, takes_token=True), s)
+            left = plistlib.loads(self.containers[("S3", False)][note])
+            self.assertEqual((handed.sign_in, left.get("keeps")), (not keeps, keeps))
+            self.assertEqual("keychain" in left, not keeps)
+
     def test_livecontainer_and_a_prompting_sidestore(self):
         src = os.path.join(scratch("lc"), "lc.ipa")
         make_ipa(src, [("Payload/L.app/Frameworks/SideStore.framework/SideStore", b"..acctFileChecksum..", 0o755)])
@@ -753,6 +853,15 @@ class Handoff(unittest.TestCase):
         self.assertNotIn("/Documents/SideStore/Documents/Account.sideconf", files)
         self.assertFalse(handed.certificate)
         self.assertEqual(handed.notes, ["This SideStore signs itself at its first sign-in."])
+        # A plain Account.sideconf left there asks for a password none opens it with; the user's own export stays.
+        where = "/Documents/SideStore/Documents/Account.sideconf"
+        files[where] = b'{"version": "2.0", "email": "a@b.c"}'
+        handoff.hand_over(None, catalog.LIVECONTAINER, "com.kdt.livecontainer.T", record(), signed, sign_in())
+        self.assertNotIn(where, files)
+        files[where] = bytes(range(200, 256))
+        handed = handoff.hand_over(None, catalog.LIVECONTAINER, "com.kdt.livecontainer.T", record(), signed, sign_in())
+        self.assertIn(where, files)
+        self.assertIn("Account.sideconf you exported", handed.notes[0])
 
     def test_iloaderx_gets_its_pairing_and_certificate(self):
         rec = record()
@@ -1007,6 +1116,22 @@ class Page(unittest.TestCase):
         ping = json.loads(self.request("GET", "/%s/api/ping" % self.key)[2])
         self.assertTrue(ping["sibootx"] is True and ping["boot"] == app_mod.boot_id())
 
+    def test_the_pages_state_leaves_the_sources_apps_out(self):
+        # A source of 11,000 apps made each answer ten megabytes, every second.
+        ask = lambda route: json.loads(self.request("GET", "/%s/api/%s" % (self.key, route))[2])
+        light, whole, asked = ask("state?light"), ask("state"), ask("catalog")
+        self.assertIsNone(light["catalog"])
+        self.assertEqual((asked["rev"], asked["catalog"]), (light["catalog_rev"], whole["catalog"]))
+        self.assertEqual(set(light), set(whole))
+        app = app_mod.App()
+        first = app.snapshot(whole=False)["catalog_rev"]
+        self.assertEqual(app.snapshot()["catalog_rev"], first)
+        app.i["catalog"] = [{"key": "k%d" % n, "bundle_id": "b%d" % n, "name": "", "versions": []} for n in range(9)]
+        self.assertEqual(app.sources_catalog(), {"rev": first + 1, "catalog": app.i["catalog"]})
+        entry = mock.Mock(original_id="b3", store_key="k5")
+        self.assertEqual([a["key"] for a in app_mod.about(app.i["catalog"], [entry, mock.Mock(original_id="b8", store_key="")])],
+                         ["k3", "k5", "k8"])
+
     def test_the_state_never_carries_a_password(self):
         s = json.loads(self.request("GET", "/%s/api/state" % self.key)[2])
         for k in ("device", "account", "choice", "builds", "run", "installed", "downloads", "anisette_servers"):
@@ -1125,17 +1250,17 @@ class Run(unittest.TestCase):
         patch(app_mod.App, "device", lambda a: Session())
         patch(app_mod.App, "apple", lambda a: (None, None))
         patch(app_mod.App, "team", lambda a, apple: portal.Team("TEAM123456", "Test", "", True))
-        patch(app_mod.App, "sign_in_handoff", lambda a, apple, team, cert, opens=False: None)
+        patch(app_mod.App, "sign_in_handoff", lambda a, apple, team, cert, opens=False, given=None: None)
         patch(catalog, "latest", lambda build, channel, ios: catalog.Release("0.6.2", "https://x", "v0.6.2"))
         patch(catalog, "download", lambda build, channel, release, dest, progress: self.ipa)
         cert = portal.DevCert(b"der", None, "SERIAL", "MID")
         patch(install, "shared", lambda ctx: install.Shared(cert, []))
         self.signed = []
-        patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="": self.signed.append((ipa, build)) or install.Prepared(
+        patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="", kept=None: self.signed.append((ipa, build)) or install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.SideStore.SideStore.TEAM123456", original_id="com.SideStore.SideStore",
             name="SideStore", version="0.6.2", build=catalog.SIDESTORE, expires=1900000000, cert_serial="SERIAL",
             info={}, executable="Payload/A.app/A", sidestore_executable=None))
-        patch(install, "install", lambda session, prepared, status: status("Uploading", 50))
+        patch(install, "install", lambda session, prepared, status, reopen: status("Uploading", 50))
         self.handed = []
         patch(handoff, "hand_over", lambda *a: self.handed.append(a[1:3]) or handoff.Handed())
         install.save([])
@@ -1235,7 +1360,7 @@ class Run(unittest.TestCase):
         with open(custom, "wb") as f:
             f.write(ipa_bytes("com.example.mine"))
         siboot.set_custom(custom)
-        self.patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="": install.Prepared(
+        self.patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="", kept=None: install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.example.mine.TEAM123456", original_id="com.example.mine", name="A",
             version="1.0", build=None, expires=0, cert_serial="SERIAL", info={}, executable="", sidestore_executable=None))
         siboot.start_install()
@@ -1270,7 +1395,7 @@ class Run(unittest.TestCase):
         self.patch(services, "installed_apps", lambda s: [{"CFBundleIdentifier": "com.corp.one",
                                                            "CFBundleDisplayName": "Old app"}])
         used = []
-        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="": used.append(e.serial) or
+        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="", kept=None, choice=None: used.append(e.serial) or
                    install.Prepared(ipa=ipa, source=ipa, bundle_id="com.SideStore.SideStore.ENTTEAM123",
                                     original_id="com.SideStore.SideStore",
                                     name="SideStore", version="0.6.2", build=catalog.SIDESTORE, expires=e.until(),
@@ -1378,12 +1503,12 @@ class Tools(unittest.TestCase):
             "A1", "com.example.quick.TEAM123456", "Q", {}, 0))])
         self.signed = []
         self.options = []
-        patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="": self.options.append(
+        patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="", kept=None: self.options.append(
             opts.json() if opts else None) or self.signed.append(ipa) or install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.example.slow.TEAM123456", original_id="com.example.slow", name="Slow",
             version="1", build=None, expires=1900000000, cert_serial="SERIAL", info={}, executable="",
             sidestore_executable=None))
-        patch(install, "install", lambda session, prepared, status: None)
+        patch(install, "install", lambda session, prepared, status, reopen: None)
         ipa = os.path.join(scratch("kept"), "slow.ipa")
         with open(ipa, "wb") as f:
             f.write(b"PK")
@@ -1426,6 +1551,35 @@ class Tools(unittest.TestCase):
         self.assertEqual(sorted(apps), ["com.example.quick.TEAM123456", "com.example.slow.TEAM123456"])
         self.assertEqual(apps["com.example.quick.TEAM123456"]["expires"], 1893553445)
         self.assertTrue(apps["com.example.quick.TEAM123456"]["by_siboot"])
+
+    def test_an_app_another_tool_installed_again_is_signed_again(self):
+        # BariStore's issue 127: its folder on the iPhone is another; new profiles alone may not keep it running.
+        slow = "com.example.slow.TEAM123456"
+        listed = services.installed_apps
+        place = ["/a"]
+        self.patch(services, "installed_apps", lambda s: [
+            dict(a, Path=place[0], CFBundleShortVersionString="1") for a in listed(s)])
+        self.fake.app_ids = lambda team: [portal.AppId("A2", slow, "Slow", {}, 0)]
+        entries = install.installed()
+        for e in entries:
+            e.cert_serial, e.version = "SERIAL", "1"
+        install.save(entries)
+        siboot = app_mod.App()
+        self.task(siboot, "apps", lambda a: a.load_apps())
+        self.assertEqual({e.path for e in install.installed()}, {"/a"})
+        self.assertIsNone(self.task(siboot, "apps", lambda a: a.refresh(slow))["error"] or None)
+        self.assertEqual((len(self.profiles), len(self.signed)), (1, 0), "where siboot X put it: new profiles")
+        place[0] = "/b"
+        t = self.task(siboot, "apps", lambda a: a.refresh(slow))
+        self.assertIn("Slow was signed again: another tool had installed it.", t["result"])
+        self.assertEqual((len(self.profiles), len(self.signed)), (1, 1))
+        self.assertEqual({e.bundle_id: e.path for e in install.installed()}[slow], "/b", "its new place is kept")
+        # Another version there, or its IPA gone: new profiles, as before.
+        e = next(e for e in install.installed() if e.bundle_id == slow)
+        self.assertFalse(install.replaced(e, {"Path": "/c", "CFBundleShortVersionString": "2"}))
+        self.assertTrue(install.replaced(e, {"Path": "/c", "CFBundleShortVersionString": "1"}))
+        e.ipa = "/nowhere.ipa"
+        self.assertFalse(install.replaced(e, {"Path": "/c", "CFBundleShortVersionString": "1"}))
 
     def test_quick_refresh_off_signs_every_app_again(self):
         state.save_settings({"quick_refresh": False})
@@ -1601,7 +1755,15 @@ class Tools(unittest.TestCase):
         self.assertFalse(kept["com.example.slow.TEAM123456"].options.increased_memory)
         self.assertEqual(kept["com.example.slow.TEAM123456"].expires, 1900000000)
         # The quick one has none: the change waits for its next signing.
+        # The icon picked in Customize is shown in My Apps, and the app's own takes its place.
+        from sibootx import customize
+        its = customize.of_installed("com.example.quick.TEAM123456")
+        square = lambda px: customize.PNG + b"\x00\x00\x00\rIHDR" + px.to_bytes(4, "big") * 2
+        its.set_icon({px: square(px) for _, px in customize.ICONS})
+        shown = lambda: {e["bundle_id"]: e["own_icon"] for e in siboot.snapshot()["installed"]}
+        self.assertEqual((shown()["com.example.quick.TEAM123456"], shown()["com.example.slow.TEAM123456"]), (True, False))
         self.assertFalse(siboot.set_app_options("com.example.quick.TEAM123456", None, ""))
+        self.assertFalse(shown()["com.example.quick.TEAM123456"] or its.choices()["icon"])
         t = self.task(siboot, "apps", lambda a: a.sign_again("com.example.quick.TEAM123456"))
         self.assertIn("no longer has this app's IPA", t["error"])
         with self.assertRaises(app_mod.Failure):
@@ -1922,7 +2084,12 @@ class Housekeeping(unittest.TestCase):
         install.save([install.Installed(bundle_id="a.b.T", name="A")])
         state.save_settings({"theme": "light"})
         a = app_mod.App()
+        a.location.save_place("Home", [45.0, 9.0])
+        for folder in ("customize/x", "map"):
+            os.makedirs(state.path(folder), exist_ok=True)
         a.reset()
+        self.assertEqual((a.location.shown()["places"], app_mod.App().location.places), ([], []))
+        self.assertFalse(any(os.path.exists(state.path(n)) for n in ("places.json", "customize", "map")))
         self.assertEqual(install.installed(), [])
         self.assertEqual(state.settings()["theme"], "system")
         self.assertEqual(os.listdir(catalog.downloads_dir()) if os.path.isdir(catalog.downloads_dir()) else [], [])
@@ -2223,9 +2390,12 @@ class InstallOptionsOnThePage(unittest.TestCase):
         self.assertTrue(name.endswith(".png") and len(name) == 28)
         with self.assertRaises(app_mod.Failure):
             a.save_icon(base64.b64encode(b"not a picture").decode())
-        a.set_install_options({"remove_extensions": True, "icon": name, "nonsense": 1})
+        # An icon, a name, a minimum iOS and Documents in Files are Customize's.
+        a.set_install_options({"remove_extensions": True, "any_device": True, "icon": name, "name": "x", "min_ios": "17.0",
+                               "file_sharing": True, "nonsense": 1})
         o = a.snapshot()["options"]
-        self.assertEqual((o["remove_extensions"], o["icon"], o["increased_memory"]), (True, name, True))
+        self.assertEqual((o["remove_extensions"], o["any_device"], o["increased_memory"]), (True, True, True))
+        self.assertEqual((o["icon"], o["name"], o["min_ios"], o["file_sharing"]), ("", "", "", False))
         with a.lock:
             a.i["account"]["team"] = "ABCDE12345"
         with self.assertRaises(app_mod.Failure):
@@ -2478,7 +2648,7 @@ class EnterpriseTools(unittest.TestCase):
 
         self.patch(app_mod.App, "apple", no_apple)
         signed = []
-        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="": signed.append(opts.app_id) or
+        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="", kept=None, choice=None: signed.append(opts.app_id) or
                    install.Prepared(ipa=ipa, source=ipa, bundle_id=opts.app_id or "com.example.slow.ENTTEAM123",
                                     original_id="com.example.slow",
                                     name="Slow", version="1", build=None, expires=ent.until(), cert_serial=ent.serial,
@@ -2516,7 +2686,7 @@ class EnterpriseTools(unittest.TestCase):
             "application-identifier": "ENTTEAM123.com.corp.*"})))
         self.assertEqual([(e["app_id"], e["in_use"]) for e in siboot.snapshot()["enterprise"]],
                          [("*", False), ("com.corp.*", True)])
-        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="": install.Prepared(
+        self.patch(enterprise, "sign", lambda e, ipa, build, opts, status, progress, ios="", kept=None, choice=None: install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.corp.slow", original_id="com.example.slow", name="Slow", version="1",
             build=None, expires=ent.until(), cert_serial=ent.serial, info={}, executable="", sidestore_executable=None))
         t = self.task(siboot, "apps", lambda a: a.sign_again("com.example.slow.ENTTEAM123"))
@@ -2752,16 +2922,16 @@ class MobileDataMode(unittest.TestCase):
             f.write(ipa_bytes("com.SideStore.SideStore"))
         self.patch(app_mod.App, "apple", lambda a: (None, None))
         self.patch(app_mod.App, "team", lambda a, apple: portal.Team("TEAM123456", "Test", "", True))
-        self.patch(app_mod.App, "sign_in_handoff", lambda a, apple, team, cert, opens=False: None)
+        self.patch(app_mod.App, "sign_in_handoff", lambda a, apple, team, cert, opens=False, given=None: None)
         self.patch(catalog, "latest", lambda build, channel, ios: catalog.Release("0.6.2", "https://x", "v0.6.2"))
         self.patch(catalog, "download", lambda build, channel, release, dest, progress: self.ipa)
         self.patch(install, "shared", lambda ctx: install.Shared(portal.DevCert(b"der", None, "SERIAL", "MID"), []))
-        self.patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="": install.Prepared(
+        self.patch(install, "sign", lambda ctx, sh, ipa, build, rec, opts=None, ios="", kept=None: install.Prepared(
             ipa=ipa, source=ipa, bundle_id="com.SideStore.SideStore.TEAM123456", original_id="com.SideStore.SideStore",
             name="SideStore", version="0.6.2", build=catalog.SIDESTORE, expires=1900000000, cert_serial="SERIAL",
             info={}, executable="Payload/A.app/A", sidestore_executable=None))
         self.installed_on = []
-        self.patch(install, "install", lambda session, prepared, status: self.installed_on.append(self.net["now"]))
+        self.patch(install, "install", lambda session, prepared, status, reopen: self.installed_on.append(self.net["now"]))
         self.patch(handoff, "hand_over", lambda *a: handoff.Handed())
         install.save([])
 
@@ -3203,7 +3373,7 @@ class MainProfileRefused(unittest.TestCase):
             next((o for o in options if o.startswith(pick)), None) if pick else None)
         tries = [install.InstallError(error)]
 
-        def fake_install(session, prepared, status):
+        def fake_install(session, prepared, status, reopen):
             if tries:
                 raise tries.pop()
         old = install.install

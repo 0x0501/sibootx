@@ -4,6 +4,7 @@
 // own out of order (the out-of-order queue), with a scaled window above 64 KiB.
 const test = require('node:test');
 const assert = require('assert');
+process.env.SIBOOTX_HOME = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'sibootx-tcp-'));
 const tcp = require('../src/device/tcp');
 
 const OURS = Buffer.from('fd000000000000000000000000000002', 'hex');
@@ -132,4 +133,78 @@ test('TCP: an idle stack does not tick', async () => {
   await new Promise(r => setTimeout(r, 120));
   assert.strictEqual(stack.timer, null);
   stack.linkDown('test over');
+});
+
+// An iPhone whose tunnel drops what doesn't fit its queue of `cap` packets,
+// and answers each MiB. `shut`: after that many bytes it takes nothing more,
+// and the word that it does again is lost. `mute`: after that many it stays
+// open and says nothing, as an iOS 28 tunnel does.
+class SmallQueue {
+  constructor(cap, shut = 0, mute = 0) {
+    this.mute = mute; this.cap = cap; this.shut = shut; this.queue = []; this.dropped = 0; this.got = []; this.n = 0; this.answered = 0;
+    this.seq = 999; this.rcv = 0; this.kept = new Map(); this.running = false;
+    this.stack = new tcp.Stack(OURS, THEIRS, 16000, p => {
+      if (this.queue.length >= cap) { this.dropped++; return; }
+      this.queue.push(p);
+      if (!this.running) { this.running = true; setImmediate(() => this.run()); }
+    });
+  }
+  out(flags, payload = Buffer.alloc(0), options) {
+    this.stack.deliver(seg(THEIRS, OURS, 5000, this.port, this.seq, this.rcv, flags, payload, options, this.window));
+    this.seq += payload.length;
+  }
+  run() {
+    const p = this.queue.shift();
+    if (!p) { this.running = false; return; }
+    setImmediate(() => this.run());
+    const t = p.subarray(40), seq = t.readUInt32BE(4), data = t.subarray((t[12] >> 4) * 4);
+    this.port = t.readUInt16BE(0); this.window = 65535;
+    if (t[13] & tcp.SYN) {
+      this.rcv = (seq + 1) >>> 0;
+      this.out(tcp.SYN | tcp.ACK, undefined, Buffer.from([2, 4, 0x1f, 0xff, 1, 3, 3, 6]));
+      this.seq++;
+      return;
+    }
+    if (!data.length || (this.mute && this.n >= this.mute)) return;
+    if (this.shut && this.n >= this.shut && data.length === 1) this.shut = 0;    // asked again: it takes more
+    this.kept.set(seq, data);
+    for (let d; (d = this.kept.get(this.rcv)); this.rcv = (this.rcv + d.length) >>> 0) {
+      this.kept.delete(this.rcv); this.got.push(d); this.n += d.length;
+    }
+    if (this.shut && this.n >= this.shut) this.window = 0;
+    this.out(tcp.ACK);
+    for (; this.n - this.answered >= 1 << 20; this.answered += 1 << 20) this.out(tcp.ACK | tcp.PSH, Buffer.from('ok'));
+  }
+}
+
+for (const [name, cap, shut, most] of [['3 packets', 3, 0, 6], ['5 packets', 5, 0, 6],
+  ['a window that shut', 1000, 300000, 4]]) {
+  test('TCP upload to an iPhone that drops what does not fit: ' + name, async () => {
+    const phone = new SmallQueue(cap, shut), data = Buffer.alloc(1 << 20);
+    for (let i = 0; i < data.length; i++) data[i] = (i * 7) % 251;
+    try {
+      const conn = await phone.stack.connect(5000, 10), started = Date.now();
+      for (let i = 0; i < 4; i++) {
+        await conn.writeAll(data);
+        assert.strictEqual((await conn.readExact(2, 15)).toString(), 'ok');
+      }
+      assert.ok(Date.now() - started < most * 1000, `${Date.now() - started} ms`);
+      assert.ok(Buffer.concat(phone.got).equals(Buffer.concat([data, data, data, data])));
+      if (!shut) assert.ok(phone.dropped > 0 && conn.resent >= phone.dropped, `${phone.dropped} dropped, ${conn.resent} again`);
+    } finally { phone.stack.linkDown('test over'); }
+  });
+}
+
+test('TCP: a tunnel that falls silent is given up, and the next one sends less in the smallest packets', async t => {
+  const silence = tcp.pacing.silence;
+  t.after(() => { tcp.pacing.step = 0; tcp.pacing.silence = silence; });
+  tcp.pacing.silence = 1;
+  for (const [window, packet] of [...tcp.PACES, tcp.PACES[2]]) {
+    const { stack } = new SmallQueue(1000, 0, 300000), started = Date.now();
+    assert.deepStrictEqual([stack.window, stack.maxMss], [window, packet - 60]);
+    const conn = await stack.connect(5000);
+    await assert.rejects((async () => { await conn.writeAll(Buffer.alloc(1 << 20)); await conn.readExact(2); })(), /fell silent/);
+    assert.ok(Date.now() - started < 8000);
+    await assert.rejects(stack.connect(5000), /fell silent/);
+  }
 });

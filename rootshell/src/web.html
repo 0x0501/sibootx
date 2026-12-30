@@ -157,12 +157,16 @@ a { color: var(--accent); text-decoration: none; }
 .section-title .icon { color: var(--accent); }
 .section-toggle { display: flex; align-items: center; justify-content: space-between; background: none; border: 0;
                   padding: 0; width: 100%; text-align: left; }
+.section-toggle .said { margin: 0 8px; }
 .chev { transition: transform .35s var(--ease); }
 [aria-expanded="true"] > .chev { transform: rotate(90deg); }
 
 .field { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 10px 16px;
          border-radius: var(--r-control); background: var(--control); border: 1px solid var(--hairline); text-align: left; }
 .field.picker { padding-left: 10px; }
+.field select { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: 17px; outline: none;
+                -webkit-appearance: none; appearance: none; }
+.linkish.small { font-size: 13px; }
 .field:disabled { opacity: .5; }
 .input { font-size: 17px; outline: none; -webkit-appearance: none; appearance: none; }
 a.btn { text-decoration: none; color: inherit; }
@@ -245,6 +249,7 @@ a.btn { text-decoration: none; color: inherit; }
          font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); vertical-align: 1px; }
 .banner { margin-top: 4px; padding: 12px 14px; border-radius: var(--r-control); background: var(--control); font-size: 14px;
           color: var(--secondary); display: flex; flex-direction: column; gap: 10px; }
+.banner.alive { margin: 0 0 14px; }
 .banner[data-tone=warn] { background: color-mix(in srgb, var(--warning) 9%, transparent);
                           box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 35%, transparent); color: var(--text); }
 select.pick { appearance: none; -webkit-appearance: none; font: inherit; font-size: 13px; font-weight: 600;
@@ -321,7 +326,58 @@ code.cmd { display: block; font: 13px/1.35 var(--mono); color: var(--text); word
 
 /* The tab bar, as BariStore draws it (baristore/page.html, MIT): Liquid Glass, as iOS 26 draws it, a pill that
    floats over the page, and a glass lens that slides under the tab that's on, and can be held and slid to
-   another tab. */
+   another tab. *//* Tools › Location: the map under a pin that stays in its middle (`map`). OpenStreetMap's pictures are drawn for the day,
+   so they're turned over for the night: light and dark swapped, each hue kept. */
+.map { position: relative; height: 280px; border-radius: var(--r-control); overflow: hidden; background: #1c1013;
+       touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.map-in, .map-in > canvas, .map .tiles { position: absolute; inset: 0; width: 100%; height: 100%; }
+.map .tiles { filter: invert(1) hue-rotate(180deg) saturate(.65) brightness(.95) contrast(.88); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .map .tiles { filter: none; } }
+:root[data-theme="light"] .map .tiles { filter: none; }
+.map .tiles > div { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+/* A pixel over the next one: no seams between them at any size. */
+.map .tiles img { position: absolute; width: 257px; height: 257px; opacity: 0; transition: opacity .2s; }
+.map .tiles img.in { opacity: 1; }
+.map .tiles, .map canvas, .map .pin, .map .said { pointer-events: none; }
+.map .pin { position: absolute; left: calc(50% - 15px); top: calc(50% - 15px); width: 30px; height: 30px; border-radius: 50%;
+            display: grid; place-items: center; color: var(--on-blue); background: var(--blue); box-shadow: 0 2px 6px rgb(0 0 0 / .5); }
+.map .pin .icon { width: 19px; height: 19px; }
+.map .zoom { position: absolute; top: 8px; right: 8px; border-radius: 10px; overflow: hidden; background: color-mix(in srgb, var(--raised) 92%, transparent);
+             border: 1px solid var(--hairline2); }
+.map .zoom button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; background: none; }
+.map .zoom button + button { border-top: 1px solid var(--hairline2); }
+.map .osm { position: absolute; right: 0; bottom: 0; border: 0; padding: 3px 7px; font-size: 10px; border-top-left-radius: 8px;
+            background: color-mix(in srgb, var(--card) 82%, transparent); color: var(--secondary); }
+.map .said { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 68px); padding: 6px 10px; border-radius: 10px;
+             background: color-mix(in srgb, var(--raised) 92%, transparent); }
+.map .said:empty { display: none; }
+.pinned { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.at { font: 12px/1.4 var(--mono); color: var(--secondary); }
+.pinned .at { flex: 1 0 auto; }
+.num { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600;
+       color: #fff; background: #b8741b; }
+.num.here { background: #2a8a5d; } .num .icon { width: 14px; height: 14px; }
+.more { flex: none; width: 36px; height: 36px; margin: -4px -8px -4px 0; border: 0; padding: 0; background: none; color: var(--muted);
+        display: grid; place-items: center; }
+.more .icon { stroke-width: 3; } .more .icon.thin { stroke-width: 1.8; }
+.more:disabled { opacity: .4; }
+.spot { display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; text-align: left; }
+.spot:disabled { opacity: .5; }
+.field > .k { color: var(--secondary); flex: none; }
+.field > .k + select { text-align: right; text-align-last: right; }
+/* A limit as its sign shows it: a red ring, grey when it's an estimate, struck through where there's none. */
+.sign { flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: #fff; color: #000;
+        border: 4.5px solid #d8232a; font: 800 17px/1 ui-rounded, var(--sans); font-variant-numeric: tabular-nums; }
+.sign.guess { border-color: #8e8e93; } .sign.long { font-size: 13px; }
+.sign.none { border: 1px solid #cfcfd4; background: repeating-linear-gradient(135deg, #0000 0 3.6px, #000 3.6px 5.2px) center / 26px 26px no-repeat #fff; }
+.sign.off { border: 1px solid var(--hairline); background: var(--control); color: var(--secondary); }
+.road { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: var(--r-control); background: var(--control);
+        border: 1px solid var(--hairline); }
+.clock { font-variant-numeric: tabular-nums; }
+/* What the page has to say, wherever it's scrolled to. */
+.slot > .task.stuck { position: sticky; z-index: 5; top: calc(env(safe-area-inset-top) + 8px); background: var(--raised);
+                      box-shadow: 0 10px 28px rgb(0 0 0 / .4); }
+
 #tabbar { position: fixed; z-index: 20; display: flex; left: 50%; right: auto; bottom: calc(10px + env(safe-area-inset-bottom));
           transform: translateX(-50%); width: min(420px, calc(100% - 32px)); padding: 6px; border: 0; border-radius: 999px;
           background: var(--glass); backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%);
@@ -502,6 +558,24 @@ const ICONS = {
   warn: 'M12 4 2.8 19.5h18.4zM12 10v4.5M12 17v.01',
   seal: 'M12 3l2.2 1.6 2.7-.1.8 2.6 2.2 1.6-.9 2.6.9 2.6-2.2 1.6-.8 2.6-2.7-.1L12 21l-2.2-1.6-2.7.1-.8-2.6-2.2-1.6.9-2.6-.9-2.6 2.2-1.6.8-2.6 2.7.1zM8.6 12l2.4 2.4 4.4-4.5',
   plus: 'M12 5v14M5 12h14',
+  search: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20',
+  minus: 'M5 12h14',
+  arrow: 'M20 4 4 11.2l7 1.8 1.8 7z',
+  down: 'M12 5v13.5M6.5 13l5.5 5.5 5.5-5.5',
+  pin: 'M12 21s-6.5-5.7-6.5-11a6.5 6.5 0 0 1 13 0c0 5.3-6.5 11-6.5 11zM12 12.3a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z',
+  bookmark: 'M7 4.5h10V20l-5-4-5 4z',
+  signs: 'M12 3.5v17M12 5h6l2 2.25-2 2.25h-6M12 11.5H6l-2 2.25L6 16h6',
+  route: 'M6 19.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 8.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 17.5h6.25a2.75 2.75 0 0 0 0-5.5h-4.5a2.75 2.75 0 0 1 0-5.5H16',
+  map: 'M3.5 6.5l5.5-2 6 2 5.5-2v13l-5.5 2-6-2-5.5 2zM9 4.5v13M15 6.5v13',
+  play: 'M8 5.5v13L18.5 12z',
+  pause: 'M9 6v12M15 6v12',
+  stop: 'M7 7h10v10H7z',
+  more: 'M6 12h.01M12 12h.01M18 12h.01',
+  car: 'M4.5 16.5v-3.7L6.6 8a1.6 1.6 0 0 1 1.5-1h7.8a1.6 1.6 0 0 1 1.5 1l2.1 4.8v3.7zM4.5 12.5h15M6.5 16.5V19M17.5 16.5V19M7.8 14.5h.01M16.2 14.5h.01',
+  bike: 'M6.5 18.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM17.5 18.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM6.5 15l3-6h5l3 6M9.5 9l3 6h-6M8.3 6.5h2.4M14.5 9l1-3h1.7',
+  walk: 'M13 5.6A1.3 1.3 0 1 0 13 3a1.3 1.3 0 0 0 0 2.6zM9 21l2.2-5.5M15.3 21l-1.6-4-2.5-1.5 1-6.5-3 1.8L8 14M12.2 9l2 2.8 2.8.7',
+  pencil: 'M4.5 19.5l1-4.2L16.2 4.6l3.2 3.2L8.7 18.5zM13.8 7l3.2 3.2',
+  up: 'M12 19V5.5M6.5 11 12 5.5l5.5 5.5',
   out: 'M8 16 16 8M9.5 8H16v6.5',
   lock: 'M6.5 11h11v9h-11zM9 11V8a3 3 0 0 1 6 0v3',
   bolt: 'M13 3 5.5 13.5H11L10 21l7.5-10.5H12z',
@@ -509,6 +583,7 @@ const ICONS = {
   person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5a7.5 7.5 0 0 1 15 0',
   list: 'M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01',
   sliders: 'M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4M4 12h3M11 12h9M9 10v4',
+  sound: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11',
   sun: 'M12 16.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4',
   help: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.6 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.7M12 16.9v.01',
   heart: 'M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.4 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z',
@@ -733,6 +808,7 @@ function morph(parent, next) {
 }
 
 function update(o, n) {
+  if (n._own) return;             // something else draws in it (the map)
   if (o.nodeType !== 1) {
     if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue;
     return;
@@ -857,7 +933,9 @@ const ART = {iloaderx: 'AppLogo', sidestore: 'SideStoreLogo', livecontainer: 'Li
 const TOOLS = [
   {id: 'pairing', title: 'Pairing', art: 'PairingLogo'},
   {id: 'devices', title: 'Devices', art: 'DevicesLogo'},
+  {id: 'sidebyside', title: 'Side by Side', art: 'SideBySideLogo'},
   {id: 'jit', title: 'JIT', art: 'JITLogo'},
+  {id: 'location', title: 'Location', art: 'LocationLogo'},
   {id: 'certs', title: 'Certificates', art: 'CertsLogo'},
   {id: 'entitlements', title: 'Entitlements', art: 'EntitlementsLogo'},
   {id: 'portal', title: 'Developer portal', art: 'PortalLogo'},
@@ -886,8 +964,11 @@ let S = null;          // siboot X's state, as api/state last sent it
 let lost = 0;          // polls in a row siboot X didn't answer
 let quit = false;      // quit from this page
 const ui = {
+  appSearch: '', appsShown: 60,        // Tools › Sources: what's typed in its search, and how many apps it shows
   route: 'install', settings: false, picker: false, advanced: false,
-  link: '', sourceUrl: '', anisetteUrl: '',
+  link: '', sourceUrl: '', anisetteUrl: '', custom: null, tweak: null, open: {},
+  // Tools › Location: what's typed in its search, what that found, and which way its map shows
+  place: {text: '', asking: false, found: null, match: null, way: 0},
   caps: new Set(RECOMMENDED), appId: null, versionsAsked: null,
   log: null, local: null, localId: 0, upload: null, runPopup: false, loaded: {}, importing: false,
 };
@@ -905,17 +986,37 @@ let pollTimer = 0;
 let acting = 0;        // actions on their way to siboot X
 let actions = 0;       // actions sent so far
 
+/** The sources' apps, which api/state leaves out: a source can list thousands (11,000 in SideInstaller's #280), and the
+ *  state is asked for every second. Fetched when their number changed. */
+const cat = {rev: 0, list: [], asking: false};
+async function loadCatalog() {
+  if (cat.asking) return;
+  cat.asking = true;
+  try {
+    // Stopped by iOS, siboot X takes the connection and never answers.
+    const r = await fetch('api/catalog', {cache: 'no-store', signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(90000) : undefined});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    cat.list = j.catalog; cat.rev = j.rev;
+    if (S) S.catalog = cat.list;
+  } catch (e) { /* asked again with the next state */ }
+  cat.asking = false;
+  if (S) render();
+}
+/** Whether the sources' apps are still on their way. */
+const catComing = () => !!S && S.catalog_rev !== cat.rev;
+
 async function poll() {
   clearTimeout(pollTimer);
   if (quit) return render();
   const since = actions, calm = acting === 0;
   try {
-    // The catalog comes only when it changed (most of the state, and iSH writes it out slowly).
-    const have = S && S.catalog && S.catalog_rev ? '?catalog=' + S.catalog_rev : '';
-    const r = await fetch('api/state' + have, {cache: 'no-store'});
+    // iSH that iOS stopped takes the connection and never answers: without a time limit the page would wait for ever.
+    const r = await fetch('api/state?light', {cache: 'no-store', signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined});
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const next = await r.json();
-    if (next.catalog === null && S && next.catalog_rev === S.catalog_rev) next.catalog = S.catalog;
+    next.catalog = cat.list;
+    if (next.catalog_rev !== cat.rev) loadCatalog();
     lost = 0;
     // An answer that may predate a tap would undo what the tap showed.
     if (calm && since === actions) {
@@ -926,10 +1027,10 @@ async function poll() {
       if (t && t.running && t.open && t.open !== ui.opened) { ui.opened = t.open; location.href = t.open; }
     }
   } catch (e) {
-    lost++;
+    lost += e && (e.name === 'TimeoutError' || e.name === 'AbortError') ? 1.5 : 1; // two of ten seconds say it
   }
   render();
-  const quick = S && (busy() || S.question || S.pairing);
+  const quick = S && (busy() || S.question || S.pairing || (S.location.playing && ui.route === 'tools/location'));
   pollTimer = setTimeout(poll, document.hidden ? 5000 : quick ? 600 : 1500);
 }
 /** The screen stays on while siboot X works, where WebKit lets a page ask: a locked iPhone stops iSH, and a first sign-in
@@ -958,7 +1059,7 @@ async function act(action, args, quiet) {
     const r = await fetch('api/action', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                          body: JSON.stringify(Object.assign({action}, args || {}))});
     const j = await r.json();
-    if (j && j.ok === false && j.message && !quiet) toast(j.message, true);
+    if (j && j.ok === false && j.message && !quiet) { sound('error'); toast(j.message, true); }
     return j || {};
   } catch (e) {
     if (!quiet) toast('siboot X isn’t answering.', true);
@@ -971,8 +1072,10 @@ async function act(action, args, quiet) {
 const answer = (id, value) => act('answer', {id, value});
 
 /** The terminal siboot X runs in: rootshell, or iSH (siboot X's iSH build). */
-const HOST = () => (S && S.host && S.host.name) || 'rootshell';
-const IN_ISH = () => !!(S && S.host && S.host.ish);
+const MAP_FONT = '-apple-system, "SF Pro Display", system-ui, sans-serif';
+const openLink = url => { window.open(url, '_blank', 'noopener,noreferrer'); };
+const HOST = () => (S && S.host && S.host.name) || document.documentElement.dataset.host || 'rootshell';
+const IN_ISH = () => HOST() === 'iSH';
 const IN_SWIPTERM = () => HOST() === 'Swipterm';
 
 /** A pairing file picked from Files, handed to `done` as base64. */
@@ -1044,14 +1147,103 @@ function ping() { if (!document.hidden) fetch('api/use', {method: 'POST'}).catch
 setInterval(ping, 45000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { ping(); pollSoon(); } });
 
+// ------------------------------------------------------------------ sounds
+
+/** iLoader X's sound effects. In a-Shell siboot X plays them as system sounds (sounds.py); elsewhere this page draws them,
+ *  note by note as iLoader X does, and plays them as ambient sound: Silent Mode mutes them, and other apps' sound goes on. */
+function sound(name) {
+  if (!S || !S.settings || !S.settings.sounds || document.hidden) return;
+  if (S.sounds) { try { navigator.sendBeacon('api/sound?' + name); } catch (e) { /* no beacon */ } return; }
+  try { playSound(name); } catch (e) { /* a browser without Web Audio */ }
+}
+// A note: [pitch, ring, {at, to, glide, level, attack, over: [[overtone, level, ring]]}]. A sound: [notes, click, s, loudest].
+const SOUNDS = (() => {
+  const WOOD = [[2, .3, .6], [3, .08, .4]], MALLET = [[2, .28, .55], [3, .1, .35], [4.2, .05, .25]],
+        GLASS = [[2, .22, .5], [3.01, .08, .3], [5.4, .035, .15]], MUTED = [[2, .45, .45], [3, .12, .3]], SOFT = [[2, .2, .5]];
+  return {
+    press: [[[640, .035, {to: 420, glide: .05, attack: .001, over: WOOD}], [1760, .018, {level: .16, attack: .001}]], .3, .18, .5],
+    tap: [[[1900, .012, {to: 1450, glide: .012, attack: .0008, over: [[2, .25, .5]]}]], .22, .07, .32],
+    tick: [[[2600, .006, {to: 2250, glide: .006, attack: .0005}]], .12, .04, .2],
+    rise: [[[990, .04, {over: SOFT}], [1480, .07, {at: .05, over: SOFT}]], 0, .26, .3],
+    fall: [[[1480, .04, {over: SOFT}], [990, .07, {at: .05, over: SOFT}]], 0, .26, .26],
+    dismiss: [[[1150, .05, {to: 540, glide: .09, attack: .003, over: [[2, .15, .5]]}]], 0, .2, .24],
+    success: [[880, 1108.73, 1318.51, 1760].map((p, i) => [p, i === 3 ? .42 : .16, {at: i * .075, level: .8 + i * .065, over: MALLET}]), 0, 1.35, .5],
+    error: [[[659.25, .11, {to: 650, glide: .1, attack: .004, over: MUTED}],
+             [523.25, .2, {at: .14, to: 512, glide: .25, attack: .004, over: MUTED}]], 0, .95, .52],
+    attention: [[[784, .05, {level: .55, over: GLASS}], [1046.5, .34, {at: .065, over: GLASS}]], 0, 1.2, .45],
+  };
+})();
+function drawSound([notes, click, length, peak], rate) {
+  const count = Math.floor(length * rate), mix = new Float32Array(count);
+  for (const [pitch, ring, {at = 0, to = 0, glide = 0, level = 1, attack = .002, over = []}] of notes) {
+    const first = Math.floor(at * rate), last = Math.min(count, first + Math.floor(ring * 9 * rate));
+    const slide = to && glide ? Math.log(to / pitch) : 0, partials = [[1, 1, ring], ...over.map(([r, l, s]) => [r, l, ring * s])];
+    for (let i = first, phase = 0; i < last; i++) {
+      const t = (i - first) / rate;
+      phase += 2 * Math.PI * pitch * Math.exp(slide * Math.min(slide ? t / glide : 0, 1)) / rate;
+      let v = 0;
+      for (const [ratio, part, rings] of partials) v += part * Math.sin(phase * ratio) * Math.exp(-t / rings);
+      mix[i] += level * (t < attack ? Math.sin(Math.PI / 2 * t / attack) ** 2 : 1) * v;
+    }
+  }
+  for (let i = 0, before = 0; click && i < Math.min(count, rate / 100); i++) {
+    const noise = Math.random() * 2 - 1;
+    mix[i] += click * (noise - before) * Math.exp(-i / rate / .0012);
+    before = noise;
+  }
+  const fade = Math.min(count, Math.floor(.008 * rate));
+  for (let i = 0; i < fade; i++) mix[count - 1 - i] *= i / fade;
+  const loudest = mix.reduce((m, v) => Math.max(m, Math.abs(v)), 1e-6);
+  return mix.map(v => v / loudest * peak);
+}
+let audio = null, audioRests = 0;
+const drawnSounds = {};
+function playSound(name) {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!SOUNDS[name] || !Context) return;
+  if (navigator.audioSession) navigator.audioSession.type = 'ambient';
+  audio = audio || new Context();
+  const rate = audio.sampleRate;
+  if (!drawnSounds[name]) {
+    const made = drawSound(SOUNDS[name], rate);
+    drawnSounds[name] = audio.createBuffer(1, made.length, rate);
+    drawnSounds[name].getChannelData(0).set(made);
+  }
+  const play = () => { const s = audio.createBufferSource(); s.buffer = drawnSounds[name]; s.connect(audio.destination); s.start(); };
+  // Suspended while quiet. It wakes only in a tap: a sound nobody tapped for may stay out.
+  if (audio.state === 'running') play(); else audio.resume().then(play, () => {});
+  clearTimeout(audioRests);
+  audioRests = setTimeout(() => { if (audio) audio.suspend().catch(() => {}); }, 60000);
+}
+document.addEventListener('click', e => {
+  // A switch says what it did itself (`change`).
+  const el = e.target.closest && e.target.tagName !== 'INPUT' && e.target.closest('button, a, summary, [role=button]');
+  if (!el || el.disabled) return;
+  const closes = el.closest('.popup') && /^(Cancel|Close|Done|Later|Not now|OK)$/.test(el.textContent.trim()) && !el.matches('.primary');
+  sound(closes ? 'dismiss' : el.matches('.btn.primary') ? 'press' : el.matches('.btn') ? 'tap' : 'tick');
+}, true);
+document.addEventListener('change', e => { if (e.target.type === 'checkbox') sound(e.target.checked ? 'rise' : 'fall'); }, true);
+
+/** What there is to say since the last poll, once: something wrong before something done, before what waits for you. */
+function soundOf(old, next) {
+  const a = [old.run, old.task || {}], b = [next.run, next.task || {}];
+  const ended = i => !b[i].running && (a[i].running || b[i].error !== a[i].error || b[i].result !== a[i].result);
+  if ([0, 1].some(i => ended(i) && b[i].error && !cancelled(b[i].error))) return 'error';
+  if ((ended(0) && a[0].running && b[0].done) || (ended(1) && b[1].result)) return 'success';
+  const asks = s => [s.question && s.question.id, s.pairing && s.pairing.code];
+  return asks(next).some((v, i) => v && v !== asks(old)[i]) ? 'attention' : '';
+}
+
 /** What changed since the last poll that the page reacts to on its own. */
 function track(old, next) {
   if (!old) return;
+  const says = soundOf(old, next);
+  if (says) sound(says);
   if (JSON.stringify(old.choice) !== JSON.stringify(next.choice)) ui.versionsAsked = null;
   // A list read again (after an install, say) is read when its page next opens.
   if (old.apps && !next.apps) { delete ui.loaded.myapps; delete ui.loaded['tools/apps']; }
   if (next.run.running) ui.runPopup = false;
-  else if (old.run.running && (next.run.done || (next.run.error && !cancelled(next.run.error)))) ui.runPopup = true;
+  else if (old.run.running && ((next.run.done && ui.route !== 'tools/sidebyside') || (next.run.error && !cancelled(next.run.error)))) ui.runPopup = true;
   const t = old.task, n = next.task;
   if (t && t.running && n && !n.running && n.tool === t.tool && !toolShown(n.tool)) toast(n.error || n.result, !!n.error);
 }
@@ -1060,8 +1252,10 @@ function toolShown(tool) {
   const r = ui.route;
   if (tool === 'settings') return ui.settings;
   if (tool === 'about') return ui.settings || r === 'about';
+  if (tool === 'crashes') return ui.settings;
   if (tool === 'install') return r === 'install' || r.startsWith('tools/sources');
   if (tool === 'apps') return r === 'myapps' || r === 'tools/apps';
+  if (tool === 'customize') return r === 'install/customize';
   return r === 'tools/' + tool;
 }
 
@@ -1081,7 +1275,7 @@ function toast(text, bad) {
 function readHash() {
   let r = decodeURIComponent(location.hash.slice(1)) || 'install';
   if (r === 'certs') r = 'tools/certs';
-  const ok = ['install', 'myapps', 'tools', 'about'].includes(r) || TOOLS.some(t => r === 'tools/' + t.id)
+  const ok = ['install', 'install/customize', 'myapps', 'tools', 'about'].includes(r) || TOOLS.some(t => r === 'tools/' + t.id)
              || r.startsWith('tools/sources/') || r === CLIENT_ROUTE;
   ui.route = ok ? r : 'install';
   ui.picker = false;
@@ -1135,28 +1329,36 @@ function render() {
   if (entering) {
     const dir = built === 'waiting' || built === null ? 'fade' : direction(built, r);
     built = r;
-    if (r === 'install') skeleton(['top', 'header', 'app', 'req', 'surface', 'options', 'advanced', 'footer'], dir);
-    else if (r === 'tools') skeleton(['top', 'title', 'grid'], dir);
-    else if (r === 'about') skeleton(['top', 'header', 'body', 'footer'], dir);
-    else skeleton(['top', 'header', 'body'], dir);
+    // iSH's own slot after the top bar: whether it keeps running behind Safari.
+    if (r === 'install') skeleton(['top', 'alive', 'header', 'app', 'req', 'surface', 'options', 'advanced', 'footer'], dir);
+    else if (r === 'tools') skeleton(['top', 'alive', 'title', 'grid'], dir);
+    else if (r === 'about') skeleton(['top', 'alive', 'header', 'body', 'footer'], dir);
+    else skeleton(['top', 'alive', 'header', 'body'], dir);
     autoload(r);
   }
   const J = JSON.stringify;
   const jobs = [];
   const fill = (name, sig, build) => jobs.push([slots[name], sig, build]);
+  if (IN_ISH() && S.host) fill('alive', J([S.host.background, S.host.missing, S.host.stopped, ui.stoppedSeen]), aliveBanner);
   if (r === 'install') {
     fill('top', targetSig(), topBar);
     fill('header', J([S.device, S.run.running, (S.devices || {}).target]), installHeader);
-    fill('app', J([S.choice, S.builds, S.custom, S.run.running, taskFor('install'), taskFor('lc'), ui.picker, ui.upload, busy()]), appCard);
+    fill('app', J([S.choice, S.builds, S.custom, S.customized, S.run.running, taskFor('install'), taskFor('lc'), ui.picker, ui.upload, busy()]), appCard);
     fill('req', J([S.direct, S.device.direct, S.device.direct_why, S.device.vpn, S.device.via, S.device.paired, S.self_pair, S.lockdown_works, S.this_ios, S.loopback, S.run.running, busy(), ui.importing, (S.devices || {}).target]), requirement);
     fill('surface', J([S.run, S.choice, S.custom, busy(), !!ui.upload, S.builds, ui.runPopup]), surface);
     fill('options', J([ui.options, ui.appIdMode, S.options, S.choice, S.custom, S.app_ids, S.account.team, S.run.running, busy()]), installOptions);
     fill('advanced', J([ui.advanced, S.choice, S.versions, S.builds, S.run.running]), advanced);
     fill('footer', 'footer', () => h('p', {class: 'footer'}, 'by iamgasgass'));
+  } else if (r === 'install/customize') {
+    loadCustom();
+    const c = ui.custom;
+    fill('top', 'back' + targetSig(), () => topBar('Install', 'install'));
+    fill('header', J([c.of, c.n]), customizeHeader);
+    fill('body', J([c.of, c.n, ui.open, ui.tweak, S.run.running, S.customized, taskFor('customize'), S.account.team, S.enterprise, busy()]), customizeBody);
   } else if (r === 'myapps') {
     fill('top', targetSig(), topBar);
     fill('header', J(myApps()), myAppsHeader);
-    fill('body', J([S.task, S.run.running, S.device.paired, S.apps, S.installed, S.catalog.length, S.updates, S.tracks, S.self_update, ui.appOpen, ui.myTab, S.app_ids, S.app_ids_info, S.account.email, busy()]), myAppsBody);
+    fill('body', J([S.task, S.run.running, S.device.paired, S.apps, S.installed, cat.rev, S.updates, S.tracks, S.self_update, ui.appOpen, ui.myTab, S.app_ids, S.app_ids_info, S.account.email, busy()]), myAppsBody);
   } else if (r === 'tools') {
     fill('top', targetSig(), topBar);
     fill('title', 'title', () => h('h1', {class: 'page-title'}, 'Tools'));
@@ -1169,8 +1371,13 @@ function render() {
   } else if (r.startsWith('tools/sources/')) {
     const key = r.slice('tools/sources/'.length);
     fill('top', 'back' + targetSig(), () => topBar('Sources', 'tools/sources'));
-    fill('header', J([key, S.catalog.some(a => a.key === key)]), () => sourceAppHeader(key));
-    fill('body', J([key, S.catalog, S.installed, S.task, S.device.ios, S.this_ios, busy()]), () => sourceAppBody(key));
+    fill('header', J([key, cat.rev]), () => sourceAppHeader(key));
+    fill('body', J([key, cat.rev, catComing(), S.installed, S.task, S.device.ios, S.this_ios, busy()]), () => sourceAppBody(key));
+  } else if (r === 'tools/location') {
+    const l = S.location, p = ui.place;
+    fill('top', 'back' + targetSig(), () => topBar('Tools', 'tools'));
+    fill('header', J([l.at, l.playing]), locationHeader);
+    fill('body', J([l, taskFor('location'), busy(), ui.importing, p.asking, p.found]), locationBody);
   } else if (r === CLIENT_ROUTE) {
     fill('top', 'back' + targetSig(), () => topBar('Developer portal', 'tools/portal'));
     fill('header', 'client', () => brand('PortalLogo', 'Client configuration'));
@@ -1180,8 +1387,10 @@ function render() {
     fill('top', 'back' + targetSig(), () => topBar('Tools', 'tools'));
     fill('header', tool.id, () => brand(tool.art, tool.title));
     fill('body', J([S.task, S.run.running, S.device, S.account, S[dataOf(tool.id)], S.installed, S.sources,
-                    S.suggested, S.catalog, S.updates, S.refreshing, ui.appId, ui.portalTab, [...ui.caps], S.discovered, ui.devTab,
-                    (S.devices || {}).target, S.self_pair, S.lockdown_works, S.this_ios, S.direct, S.settings, ui.importing]), TOOL_BODIES[tool.id]);
+                    tool.id === 'sources' && [cat.rev, catComing(), ui.appSearch, ui.appsShown], S.suggested, S.updates, S.refreshing, ui.appId, ui.portalTab, [...ui.caps], S.discovered, ui.devTab,
+                    (S.devices || {}).target, S.self_pair, S.lockdown_works, S.this_ios, S.direct, S.settings, ui.importing,
+                    tool.id === 'sidebyside' && [ui.sbs, ui.sbsClearing, S.devices, S.accounts, S.builds, S.choice, S.custom, S.customized, S.run, ui.upload, ui.runPopup]]),
+         TOOL_BODIES[tool.id]);
   }
   const dirty = jobs.filter(([el, sig]) => el._sig !== sig);
   if (dirty.length) {
@@ -1189,11 +1398,12 @@ function render() {
     for (const [el, sig, build] of dirty) patch(el, sig, build);
     flip(at);
   }
+  if (r === 'tools/location') mapSync();
   drawSheet();
 }
 
 const dataOf = id => ({apps: 'apps', certs: 'certs', pairing: 'targets', jit: 'jit_apps', entitlements: 'app_ids', portal: 'portal',
-                       sources: 'catalog', devices: 'devices', profiles: 'profiles'})[id];
+                       devices: 'devices', profiles: 'profiles'})[id];
 
 /** A tool's list is read when its page opens, once, when that needs no question. */
 function autoload(r) {
@@ -1219,6 +1429,23 @@ function topBar(backLabel, backRoute) {
     backLabel ? h('button', {class: 'back', type: 'button', onclick: () => go(backRoute)}, icon('back'), backLabel) : h('span'),
     h('div', {class: 'end'}, targetChip(),
       h('button', {class: 'round', type: 'button', 'aria-label': 'Settings', onclick: openSettings}, icon('gear'))));
+}
+
+/** iSH: iOS stops it behind Safari unless its location runs (rootshell/keepalive.rs). Off, or stopped a moment ago: what
+ *  to set, before an install is cut short. */
+const ALWAYS = ['In Settings › Privacy & Security › Location Services, turn Location Services on.',
+                'There, open iSH, tap Always, and turn Precise Location on.',
+                'Open iSH once, then come back here.'];
+function aliveBanner() {
+  const x = S.host, stopped = x.stopped && x.stopped.number !== ui.stoppedSeen ? x.stopped : null;
+  if (x.background && !stopped) return null;
+  const secs = stopped && (stopped.secs < 90 ? stopped.secs + ' s' : Math.round(stopped.secs / 60) + ' min');
+  return h('div', {class: 'banner alive', 'data-tone': 'warn', role: 'status'},
+    h('div', {class: 'strong'}, stopped ? 'iOS stopped iSH for ' + secs : x.missing ? 'This iSH stops behind Safari' : 'iOS will stop iSH behind Safari'),
+    x.missing ? h('div', null, 'It has no /dev/location. Update iSH from the App Store.')
+              : [h('div', null, stopped ? 'What ran meanwhile may have been cut short. So it doesn’t happen again:' : 'Its Location is off, so siboot X can’t finish while you’re here. Turn it on:'),
+                 steps(ALWAYS)],
+    stopped && h('div', {class: 'btns'}, secondary('OK', () => { ui.stoppedSeen = stopped.number; render(); })));
 }
 
 /** The iPhone siboot X works on (Tools › Devices), once there's another to pick: this one or the one selected. */
@@ -1381,6 +1608,7 @@ function appCard() {
         onclick: () => { if (i !== at) choose(b.key, ch); },
       }, cap(ch)))));
   }
+  if (b.key !== 'custom') kids.push(customizeRow(b.key, b.short));
   if (taskFor('install')) kids.push(taskBox('install'));
   return card(kids);
 }
@@ -1398,6 +1626,7 @@ function importControl() {
       h('div', {class: 'strong ellipsis'}, c.name + (c.version ? ' ' + c.version : '')),
       h('div', {class: 'meta ellipsis'}, [c.bundle_id, fmtSize(c.size)].filter(Boolean).join(' · ')),
       c.recognized && h('div', {class: 'meta'}, 'Set up as ' + buildOf(c.recognized).name))),
+    c && customizeRow('custom', c.name),
     h('label', {class: 'field pick', 'data-k': 'choose'}, file, icon(c ? 'refresh' : 'file', 'muted'),
       h('span', {class: 'grow'}, up ? 'Sending ' + up.name : c ? 'Choose another IPA' : 'Choose an IPA'),
       up && h('span', {class: 'meta'}, up.pct + '%')),
@@ -1540,17 +1769,302 @@ function advanced() {
   return card(head, body);
 }
 
+// ----------------------------------------------------- Install › Customize
+// What the app picked on the Install tab is changed to before it's signed (customize.py), as on SideInstaller's page. A
+// change is kept as it's made, so a page iOS loads again loses none.
+
+/** Reads what siboot X has of the app picked: again once another is, or its IPA was downloaded. */
+function loadCustom() {
+  const key = S.choice.build, of = JSON.stringify([key, key === 'custom' ? S.custom : [S.choice, S.downloads]]);
+  if (ui.custom && ui.custom.of === of) return;
+  // `n`: how often what's shown changed; `sent`: the change sent last, the only one whose answer is shown.
+  const read = ui.custom = {of, key, data: null, error: '', n: 0, sent: Promise.resolve()};
+  act('customize', {app: key}, true).then(j => {
+    if (j.ok) read.data = j; else read.error = j.message || 'siboot X isn’t answering.';
+    read.n++;
+    render();
+  });
+}
+
+/** Sends a change, after those before it. siboot X answers with all the choices as they are now. */
+function customSend(action, args) {
+  const c = ui.custom;
+  const sent = c.sent = c.sent.then(() => act(action, Object.assign({app: c.key}, args))).then(j => customAnswer(c, sent, j));
+  return sent;
+}
+function customAnswer(c, sent, j) {
+  if (ui.custom === c && !j.ok) ui.custom = null;       // what's shown may not be so: read again
+  else if (c.sent === sent) for (const k of ['choices', 'tweaks', 'icon', 'entitlements']) c.data[k] = j[k];
+  c.n++;
+  render();
+  return j;
+}
+/** A switch or a list: shown as it'll be at once. */
+function customSet(patch) {
+  Object.assign(ui.custom.data.choices, patch);
+  ui.custom.n++;
+  render();
+  return customSend('customize_set', {choices: patch});
+}
+
+/** The app as it'll be. */
+function customizeHeader() {
+  const d = ui.custom.data;
+  if (!d || d.missing) return brand(ART[S.choice.build], 'Customize', null, buildOf(S.choice.build).name);
+  const own = d.contents, now = d.choices;
+  return brand(d.icon || own.icon || 'DownloadsLogo', 'Customize', null, raw((now.name || own.name) + ' ' + (now.version || own.version)));
+}
+
+function customizeBody() {
+  const c = ui.custom, b = buildOf(c.key), d = c.data, off = S.run.running;
+  if (c.error) {
+    return card(h('p', {class: 'error'}, c.error),
+                h('div', {class: 'btns'}, secondary('Try again', () => { ui.custom = null; render(); }, {icon: 'refresh'})));
+  }
+  if (!d) return h('div', {class: 'center'}, spinner(), meta('Reading the app'));
+  if (d.missing && c.key === 'custom') {
+    return card(meta('Choose an IPA first.'), h('div', {class: 'btns'}, secondary('Go to Install', () => go('install'), {icon: 'install'})));
+  }
+  if (d.missing) {
+    return [taskBox('customize'), card(meta('siboot X downloads ' + b.name + ' first, to see what’s in it. The install then uses that copy.'),
+      h('div', {class: 'btns'}, primary('Download ' + b.name, () => act('customize_get', {app: c.key}), {icon: 'install', disabled: busy()})))];
+  }
+  const own = d.contents, now = d.choices, name = now.name || own.name;
+  return [
+    off && card(meta('An install is running. Changes can be made once it ends.')),
+    card(sectionTitle('sliders', 'The app'),
+      h('div', {class: 'btns'},
+        fileButton('Choose an icon', file => readFile(file, data => customIcon('data:' + (file.type || 'image/png') + ';base64,' + data)),
+                   {disabled: off, accept: 'image/*'}),
+        own.icons.length > 0 && secondary('Alternate icons', customAlternates, {disabled: off}),
+        d.icon && secondary('Use its own icon', () => customSend('customize_icon', {pictures: {}}), {disabled: off})),
+      h('div', {class: 'rows'}, customValue('Name', 'name', own.name, '', {autocapitalize: 'words', maxlength: 64}),
+        customValue('Identifier', 'bundle_id', own.bundle_id, (S.enterprise || []).some(e => e.in_use)
+          ? 'A new identifier installs a separate copy of the app, with its own data.'
+          : 'Signing adds your team ID to the end' + (S.account.team ? ' (.' + S.account.team + ')' : '') + '. A new identifier ' +
+            'installs a separate copy of the app, with its own data, and takes one of your Apple ID’s App IDs.'),
+        customValue('Version', 'version', own.version, ''))),
+    customTweaks(d, off),
+    customFold('contents', 'apps', 'Frameworks and extensions', amount(own.frameworks.length + own.plugins.length, now.removed.length),
+      () => own.frameworks.length + own.plugins.length ? [
+        own.frameworks.length > 0 && [h('div', {class: 'subhead'}, 'Frameworks'), customKeep('removed', own.frameworks, off)],
+        own.plugins.length > 0 && [h('div', {class: 'subhead'}, 'Extensions'), customKeep('removed', own.plugins, off)],
+        meta('Turn one off to leave it out of the app. Widgets, share sheets and other extensions can go without harm; an app ' +
+             'won’t open without a framework it needs.')] : meta('This app has no frameworks or extensions.')),
+    customFold('dylibs', 'link', 'Libraries it loads', amount(own.dylibs.length, now.removed_dylibs.length), () => [
+      own.dylibs.length > 0 ? customKeep('removed_dylibs', own.dylibs.map(path => ({path})), off) : meta('The app loads nothing of its own.'),
+      own.dylibs.length > 0 && meta('Turn one off and the app stops loading it: that’s how to take out a tweak injected into it. ' +
+                                    'Turning off one the app needs keeps it from opening.'),
+      own.system > 0 && meta(own.system === 1 ? '1 system library isn’t shown.' : own.system + ' system libraries aren’t shown.')]),
+    customFold('entitlements', 'seal', 'Entitlements', now.entitlements ? 'From a file' : 'None', () => [
+      now.entitlements && h('div', {class: 'rows'}, h('div', {class: 'row', 'data-k': 'file'}, h('div', {class: 'grow strong break'}, raw(now.entitlements)),
+        secondary('Remove', () => customSend('customize_entitlements', {name: '', data: ''}), {small: true, danger: true, disabled: off})),
+        d.entitlements.map(([k, v]) => h('div', {class: 'row', 'data-k': k}, h('div', {class: 'grow text'}, h('div', {class: 'break'}, raw(k)),
+          h('div', {class: 'meta break'}, raw(v)))))),
+      h('div', {class: 'btns'}, fileButton(now.entitlements ? 'Choose another file' : 'Choose an entitlements file', customEntitlements, {disabled: off})),
+      meta('They’re signed in on top of the ones your provisioning profile gives, replacing any with the same name. The App ID and ' +
+           'team always come from the profile. One the profile doesn’t allow stops the app installing, and a free Apple ID allows few.')]),
+    customFold('properties', 'gear', 'Properties', '', () => customProperties(own, now, off)),
+    primary('Install ' + name, () => { go('install'); act('install'); }, {icon: 'install', disabled: busy() || !!ui.tweak}),
+    S.customized[c.key] && secondary('Reset', () => localPopup({title: 'Undo every change?', ok: 'Reset', danger: true,
+      message: 'The tweaks and files picked for it go too.', onok: () => customSend('customize_reset')}),
+      {danger: true, disabled: off}),
+  ];
+}
+
+/** "12", or "9 of 12" once some are left out. */
+const amount = (all, without) => without ? all - without + ' of ' + all : String(all);
+
+/** A part of the page that opens with a tap. */
+function customFold(id, ic, title, said, body) {
+  const open = !!ui.open[id];
+  return h('section', {class: 'card', 'data-k': id}, h('button', {class: 'section-toggle', type: 'button', 'aria-expanded': String(open),
+    onclick: () => { ui.open[id] = !open; render(); }}, h('div', {class: 'grow'}, sectionTitle(ic, title)),
+    said && h('span', {class: 'meta said'}, said), icon('chevron', 'chev muted')), open && body());
+}
+
+const customSwitch = (label, on, off, change, note) => toggleRow(label, label, note, on, change, off);
+/** Switches for what's in the app: on keeps a part, off leaves it out. */
+function customKeep(field, list, off) {
+  const without = ui.custom.data.choices[field];
+  return h('div', {class: 'rows'}, list.map(x => customSwitch(x.path.replace(/^(Frameworks|PlugIns|Extensions)\//, ''),
+    !without.includes(x.path), off, on => customSet({[field]: without.filter(p => p !== x.path).concat(on ? [] : [x.path])}), fmtSize(x.size))));
+}
+function customPick(label, field, options, off) {
+  const now = ui.custom.data.choices[field];
+  return h('label', {class: 'row', 'data-k': field}, h('span', {class: 'grow'}, label), h('select', {class: 'pick', disabled: off,
+    'aria-label': label, value: now, onchange: e => { e.target.blur(); customSet({[field]: e.target.value}); }},
+    options.map(([value, text]) => h('option', {value, selected: value === now}, text))));
+}
+
+/** A value of the app's own, which a popup types over. Typed as it was, it's the app's own again. */
+function customValue(label, field, own, message, input) {
+  const now = ui.custom.data.choices[field];
+  const save = async typed => {
+    if (!typed.trim()) { toast('Type something first.', true); return false; }
+    if (field === 'bundle_id' && !/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/.test(typed.trim())) {
+      toast('An identifier has only letters, digits, hyphens and dots.', true);
+      return false;
+    }
+    if (field === 'minimum_os' && !/^\d{1,2}([.,]\d{1,2}){0,2}$/.test(typed.trim())) {
+      toast('A minimum iOS version looks like 15.0 or 16.4.1.', true);
+      return false;
+    }
+    return (await customSend('customize_set', {choices: {[field]: typed.trim() === own ? '' : typed.trim()}})).ok === true;
+  };
+  return h('button', {class: 'row choice', type: 'button', 'data-k': field, disabled: S.run.running, onclick: () => localPopup({
+    icon: 'sliders', title: label, message, ok: 'Save', check: save,
+    input: Object.assign({type: 'text', value: now || own, placeholder: raw(own) || label, enterkeyhint: 'done'}, input),
+    also: now && ['Use the app’s own: ' + own, () => customSend('customize_set', {choices: {[field]: ''}})]})},
+    h('div', {class: 'grow text'}, h('div', {class: 'meta'}, label), h('div', {class: 'break'}, raw(now || own) || 'Unknown',
+      now && h('span', {class: 'badge'}, 'Changed'))), icon('chevron', 'muted'));
+}
+
+/** A picture, filling a square, as each of the files an icon has. */
+function customIcon(src) {
+  return new Promise(done => {
+    const img = new Image();
+    const refuse = () => { toast('That picture can’t be read.', true); done(); };
+    img.onerror = refuse;
+    img.onload = () => {
+      const w = img.naturalWidth, high = img.naturalHeight, pictures = {};
+      if (!w || !high) return refuse();
+      for (const side of ui.custom.data.icon_sides) {
+        const cv = document.createElement('canvas'), pen = cv.getContext('2d'), fill = Math.max(side / w, side / high);
+        cv.width = cv.height = side;
+        pen.imageSmoothingQuality = 'high';
+        pen.fillStyle = '#fff'; pen.fillRect(0, 0, side, side);        // an icon has no transparency
+        pen.drawImage(img, (side - w * fill) / 2, (side - high * fill) / 2, w * fill, high * fill);
+        pictures[side] = cv.toDataURL('image/png').split(',')[1];
+      }
+      done(customSend('customize_icon', {pictures}));
+    };
+    img.src = src;
+  });
+}
+function customAlternates() {
+  const pick = src => { closeLocal(); customIcon(src); };
+  localPopup({build: () => popup({icon: 'apps', title: 'Alternate icons', body: h('div', {class: 'rows'},
+    ui.custom.data.contents.icons.map(i => h('button', {class: 'row choice', type: 'button', onclick: () => pick(i.icon)},
+      h('img', {class: 'appicon', src: i.icon, alt: ''}), h('span', {class: 'grow break'}, raw(i.name))))),
+    actions: secondary('Cancel', closeLocal)})});
+}
+
+function customTweaks(d, off) {
+  const now = d.choices, up = ui.tweak;
+  const order = (i, to) => { const l = now.tweaks.slice(); l.splice(to, 0, l.splice(i, 1)[0]); return l; };
+  const said = t => t.error ? h('div', {class: 'meta warning'}, t.error) : [
+    h('div', {class: 'meta break'}, 'Loads ' + t.loads.join(', ')),
+    t.libraries > 0 && h('div', {class: 'meta'}, t.libraries === 1 ? 'Brings 1 more library' : 'Brings ' + t.libraries + ' more libraries'),
+    t.substrate && h('div', {class: 'meta'}, 'Hooks with Substrate, so ElleKit is added'),
+    t.missing.length > 0 && h('div', {class: 'meta warning break'},
+      'Needs ' + t.missing.join(', ') + ', which no tweak here adds, so the app may not open.')];
+  return h('section', {class: 'card', 'data-k': 'tweaks'}, sectionTitle('plus', 'Tweaks'),
+    d.tweaks.length > 0 && h('div', {class: 'rows'}, d.tweaks.map((t, i) => h('div', {class: 'row', 'data-k': t.name},
+      h('div', {class: 'grow text'}, h('div', {class: 'strong break'}, raw(t.name)), said(t)),
+      i > 0 && h('button', {class: 'x', type: 'button', disabled: off, 'aria-label': 'Load ' + t.name + ' earlier',
+                            onclick: () => customSet({tweaks: order(i, i - 1)})}, icon('up')),
+      secondary('Remove', () => customSend('customize_set', {choices: {tweaks: now.tweaks.filter(n => n !== t.name)}}),
+                {small: true, danger: true, disabled: off})))),
+    up ? [h('div', {class: 'dotline'}, spinner(), (up.pct < 100 ? 'Sending ' : 'Reading ') + up.name), bar(up.pct)]
+       : h('div', {class: 'btns'}, fileButton('Add a tweak', addTweak, {disabled: off})),
+    d.tweaks.length > 0 && d.contents.plugins.length > 0 && h('div', {class: 'rows', 'data-k': 'into'}, customSwitch('Inject into extensions too',
+      now.into_extensions, off, on => customSet({into_extensions: on}), 'Widgets, share sheets and the app’s other extensions load them as well.')),
+    meta('A .deb, .dylib or zipped .framework. Its libraries are copied into the app, which loads them when it opens. Tweaks that hook ' +
+         'with Substrate get ElleKit added, which can hook only a few functions on an iPhone that isn’t jailbroken.'));
+}
+function addTweak(file) {
+  const c = ui.custom;
+  ui.tweak = {name: file.name, pct: 0};
+  render();
+  sendFile('api/tweak?app=' + encodeURIComponent(c.key) + '&name=' + encodeURIComponent(file.name), file, ui.tweak).then(j => {
+    ui.tweak = null;
+    if (!j.ok) toast(j.message, true);
+    if (j.ok && ui.custom === c) customAnswer(c, c.sent, j); else render();
+    pollSoon();
+  });
+}
+/** Entitlements to sign the app with, as a plist: Xcode's .entitlements, or what another signer exported. */
+function customEntitlements(file) {
+  if (file.size > 1 << 18) return toast(file.name + ' isn’t a list of entitlements.', true);
+  readFile(file, data => customSend('customize_entitlements', {name: file.name, data}));
+}
+
+function customProperties(own, now, off) {
+  const flip = (label, field, note) => customSwitch(label, now[field], off, on => customSet({[field]: on}), note);
+  return [
+    h('div', {class: 'rows'},
+      customPick('Appearance', 'appearance', [['', 'Default'], ['Light', 'Light'], ['Dark', 'Dark']], off),
+      customValue('Minimum iOS', 'minimum_os', own.minimum_os, 'For an app that asks for a newer iOS than it needs, ' +
+        'such as 17.0. Its extensions’ is lowered too.', {inputmode: 'decimal', maxlength: 8}),
+      customPick('Liquid Glass', 'liquid_glass', [['', 'Default'], ['off', 'Off'], ['on', 'On']], off)),
+    meta('Liquid Glass off keeps the look from before iOS 26. On makes the app report the iOS 26 SDK, so iOS draws it with Liquid ' +
+         'Glass; not every app copes.'),
+    h('div', {class: 'rows'}, flip('Show its files in Files', 'files_access'), flip('Document browser', 'document_browser'),
+      flip('ProMotion (120 Hz)', 'promotion'), flip('Game Mode', 'game_mode'), flip('iPad full screen', 'full_screen'),
+      own.url_schemes && flip('Remove URL schemes', 'no_url_schemes', 'Links meant for the app stop opening it.'),
+      flip('Rename translations too', 'rename_translations',
+           'A new name is written over the app’s translated names as well, which the Home Screen shows first.'))];
+}
+
+/** Leads to what's changed in the app before it's signed, and says what is. */
+const customizeRow = (key, name) => h('div', {class: 'rows', 'data-k': 'customize'},
+  h('button', {class: 'row choice', type: 'button', 'data-k': 'customize', onclick: () => {
+    if (S.choice.build !== key) choose(key, S.choice.channel);
+    go('install/customize');
+  }}, icon('sliders', 'accent'), h('div', {class: 'grow text'}, h('div', null, 'Customize ' + name),
+    h('div', {class: 'meta'}, S.customized[key] ? 'Changed: ' + S.customized[key] : 'Tweaks, frameworks, entitlements and more')),
+    icon('chevron', 'muted')));
+
+const raw = text => text == null || text === '' ? null : String(text);
+
+/** A button that picks a file. */
+function fileButton(label, picked, o = {}) {
+  if (busy() || o.disabled) return button(label, null, Object.assign({}, o, {icon: 'file', disabled: true}));
+  const file = h('input', {type: 'file', accept: o.accept, onchange: e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    if (busy()) toast('siboot X is busy.', true); else picked(f);
+  }});
+  return h('label', {class: 'btn pick ' + (o.primary ? 'primary' : 'secondary') + (o.small ? ' small' : ''), 'data-k': label},
+    file, icon('file'), h('span', null, label));
+}
+function readFile(file, done) {
+  const r = new FileReader();
+  r.onload = () => done(String(r.result).split(',')[1] || '');
+  r.onerror = () => toast('Couldn’t read ' + file.name + '.', true);
+  r.readAsDataURL(file);
+}
+
+function sendFile(url, file, shown) {
+  return new Promise(done => {
+    const x = new XMLHttpRequest();
+    x.open('POST', url);
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.onprogress = e => {
+      if (e.lengthComputable) { shown.pct = Math.min(100, Math.round(e.loaded * 100 / e.total)); render(); }
+    };
+    x.onload = () => {
+      let j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+      done(j || {ok: false, message: 'The upload failed.'});
+    };
+    x.onerror = () => done({ok: false, message: 'The upload stopped.'});
+    x.send(file);
+  });
+}
+
 /** The install options (BariStore's install sheet), for the next install, over Settings › Install options:
- *  remove extensions, Increased Memory Limit, every device, Documents in Files, an icon of the user's, a name, a
- *  minimum iOS, an App ID typed or reused, a LiveContainer copy. Kept with the app: every later signing applies them. */
+ *  remove extensions, Increased Memory Limit, every device, an App ID to reuse, a LiveContainer copy. What's changed
+ *  in the app itself (icon, name, identifier, minimum iOS, Files) is Customize's. Kept with the app: every later
+ *  signing applies them. */
 function installOptions() {
   const o = S.options || {}, b = buildOf(S.choice.build), running = S.run.running;
   const open = ui.options;
   const changed = [o.remove_extensions && 'no extensions', !o.remove_extensions && o.main_profile === false && 'App ID per extension',
                    o.increased_memory === false && 'no Increased Memory',
-                   o.icon && 'own icon', o.app_id && 'App ID ' + o.app_id, o.copy, o.name && 'named ' + o.name,
-                   o.any_device && 'every device', o.file_sharing && 'Documents in Files',
-                   o.min_ios && 'iOS ' + o.min_ios + '+'].filter(Boolean);
+                   o.any_device && 'every device', o.app_id && 'App ID ' + o.app_id, o.copy].filter(Boolean);
   const head = h('button', {class: 'section-toggle', type: 'button', 'aria-expanded': open ? 'true' : 'false',
     onclick: () => { ui.options = !open; render(); }}, sectionTitle('sliders', 'Install options',
       !open && changed.length ? h('span', {class: 'meta'}, changed.join(' · ')) : null), icon('chevron', 'chev muted'));
@@ -1567,53 +2081,18 @@ function installOptions() {
     toggleRow('increased_memory', 'Increased Memory Limit', 'Asked of Apple for the app (stores that renew their own ' +
       'App ID never get it; Madeira always does).', o.increased_memory !== false, v => set({increased_memory: v}), running),
     toggleRow('any_device', 'Every device', 'UISupportedDevices is left out: an app made for some models only installs ' +
-      'on this one too.', !!o.any_device, v => set({any_device: v}), running),
-    toggleRow('file_sharing', 'Documents in Files', 'The app’s Documents folder shows in Files (UIFileSharingEnabled, ' +
-      'LSSupportsOpeningDocumentsInPlace).', !!o.file_sharing, v => set({file_sharing: v}), running))];
-  // The icon: a picture of the user's, or the app's own.
-  kids.push(h('div', {class: 'subhead'}, 'Icon'), h('div', {class: 'iconrow'},
-    o.icon ? h('img', {class: 'appicon big', src: 'api/icon?name=' + encodeURIComponent(o.icon), alt: ''})
-           : h('img', {class: 'appicon big', src: appArt(b.key), alt: ''}),
-    h('div', {class: 'btns'}, secondary(o.icon ? 'Change' : 'Choose a picture', async () => {
-        const name = await pickIcon(); if (name) set({icon: name}); }, {small: true, disabled: running}),
-      o.icon && secondary('App’s own', () => set({icon: ''}), {small: true, disabled: running}))));
-  // Info.plist: a name of the user's and a minimum iOS, each kept once Use is tapped ("" keeps the app's own).
-  const typed = k => (ui['typed_' + k] != null ? ui['typed_' + k] : (o[k] || ''));
-  const useText = async (k, said) => {
-    const v = typed(k).trim();
-    const j = await act('install_options', {options: {[k]: v}});
-    if (j.ok) { S.options[k] = v; ui['typed_' + k] = null; toast(said(v)); render(); }
-  };
-  kids.push(h('div', {class: 'subhead'}, 'Name'), h('div', {class: 'linkrow'}, textInput('opt_name', {
-      placeholder: 'The app’s own', value: typed('name'), maxlength: 64, autocapitalize: 'words', disabled: running,
-      oninput: e => { ui.typed_name = e.target.value; }}),
-    secondary('Use', () => useText('name', v => (v ? 'The next install is named ' + v + '.' : 'The app’s own name.')),
-      {small: true, disabled: running})),
-    meta('The name under its icon, in every language. Empty: the app’s own.'),
-    h('div', {class: 'subhead'}, 'Minimum iOS'), h('div', {class: 'linkrow'}, textInput('opt_min_ios', {
-      placeholder: 'The app’s own', value: typed('min_ios'), inputmode: 'decimal', maxlength: 8, disabled: running,
-      oninput: e => { ui.typed_min_ios = e.target.value; }}),
-    secondary('Use', () => useText('min_ios', v => (v ? 'The next install asks iOS ' + v + '.' : 'The app’s own minimum iOS.')),
-      {small: true, disabled: running})),
-    meta('For an app that asks a newer iOS than it needs, such as 17.0. Empty: the app’s own.'));
-  // The App ID: siboot X's (the app's own id with the team), one typed, or one of the team's to reuse.
-  const mode = ui.appIdMode || (o.app_id ? ((S.app_ids || []).some(a => a.identifier === o.app_id) ? 'reuse' : 'type') : 'own');
+      'on this one too.', !!o.any_device, v => set({any_device: v}), running)),
+    meta('To change the app itself (its icon, name, identifier, minimum iOS and more), use Customize, above.')];
+  // The App ID: siboot X's (the app's own id with the team), or one of the team's to reuse. Another one is the
+  // Identifier in Customize.
+  const mode = ui.appIdMode || (o.app_id ? 'reuse' : 'own');
   kids.push(h('div', {class: 'subhead'}, 'App ID'),
-    segmented([['own', 'Its own'], ['type', 'Type one'], ['reuse', 'Reuse']], mode, m => {
+    segmented([['own', 'Its own'], ['reuse', 'Reuse']], mode, m => {
       ui.appIdMode = m;
       if (m === 'own') set({app_id: ''}); else render();
       if (m === 'reuse' && S.app_ids == null && S.account.team) act('app_ids', null, true);
     }));
-  if (mode === 'type') kids.push(h('div', {class: 'linkrow'}, textInput('app_id', {placeholder: 'com.example.app',
-      value: ui.typedAppId != null ? ui.typedAppId : (o.app_id || '').replace(/\.[A-Z0-9]{10}$/, ''),
-      oninput: e => { ui.typedAppId = e.target.value; }, disabled: running}),
-    secondary('Use', async () => {
-      const typed = (ui.typedAppId || '').trim();
-      const j = await act('install_options', {options: {app_id: typed}});
-      if (j.ok) { S.options.app_id = typed; toast(typed ? 'The next install uses ' + typed + (S.account.team ? '.' + S.account.team : '') + '.' : 'Its own App ID.'); render(); }
-    }, {small: true, disabled: running})),
-    meta('The team is added after it, as siboot X adds it to its own. A new App ID costs one of the week’s 10 on a free team.'));
-  else if (mode === 'reuse') {
+  if (mode === 'reuse') {
     const ids = S.app_ids;
     kids.push(!S.account.team ? meta('Sign in first: the App IDs are your team’s.')
       : ids == null ? h('div', {class: 'dotline'}, spinner(), 'Loading the App IDs')
@@ -1710,6 +2189,7 @@ const kept = bundleId => (S.installed || []).find(e => e.bundle_id === bundleId)
 function myAppIcon(a) {
   const k = kept(a.bundle_id);
   if (k && k.options && k.options.icon) return h('img', {class: 'appicon', src: 'api/icon?name=' + encodeURIComponent(k.options.icon), alt: ''});
+  if (k && k.own_icon) return h('img', {class: 'appicon', src: 'api/icon?app=' + encodeURIComponent(k.bundle_id) + '&v=' + k.installed_at, alt: ''});
   if (ART[a.build]) return h('img', {class: 'appicon', src: appArt(a.build), alt: ''});
   const c = a.original_id && S.catalog.find(x => x.bundle_id === a.original_id);
   return remoteIcon(c && c.icon);
@@ -1825,9 +2305,9 @@ function myAppsList() {
         'Signed again with it, or without it.', o.increased_memory !== false,
         v => change({increased_memory: v}), busy())),
       h('div', {class: 'btns'},
-        secondary(o.icon ? 'Change icon' : 'Choose an icon', async () => { const n = await pickIcon(); if (n) change({icon: n}); },
+        secondary(o.icon || k.own_icon ? 'Change icon' : 'Choose an icon', async () => { const n = await pickIcon(); if (n) change({icon: n}); },
           {small: true, disabled: busy()}),
-        o.icon && secondary('App’s own icon', () => change({icon: ''}), {small: true, disabled: busy()}),
+        (o.icon || k.own_icon) && secondary('App’s own icon', () => change({icon: ''}), {small: true, disabled: busy()}),
         secondary('Sign again', () => act('sign_again', {bundle_id: a.bundle_id, name: a.name}), {small: true, icon: 'refresh', disabled: busy()})),
       /^com\.kdt\.livecontainer/i.test(k.original_id || '') && h('div', null, h('div', {class: 'subhead'}, 'LiveContainer'),
         meta('Its JIT-less mode signs apps with the certificate siboot X signs with.'),
@@ -1867,7 +2347,7 @@ function taskBox(tool) {
   if (!t || (!t.running && !t.error && !t.result)) return null;
   const dismiss = () => { S.task = null; render(); act('dismiss'); };
   if (t.running) {
-    const stoppable = ['pairing', 'jit', 'install', 'about', 'lc', 'devices'].includes(tool);
+    const stoppable = ['pairing', 'jit', 'location', 'install', 'about', 'lc', 'devices'].includes(tool);
     return h('div', {class: 'task', 'data-k': 'task'}, h('div', {class: 'line'}, spinner(), h('div', {class: 'grow text'},
       h('div', {class: 'strong'}, t.title), t.status && h('div', {class: 'meta'}, t.status)),
       stoppable && secondary('Cancel', () => act('cancel_task'), {small: true})), t.progress != null && bar(t.progress));
@@ -2275,6 +2755,175 @@ function devicesBody() {
   ];
 }
 
+// ------------------------------------------------------- Tools › Side by Side
+// iLoader X's Side by Side: someone else's iPhone set up a page at a time, with what siboot X has (Tools › Devices, the
+// Apple IDs, the Install tab). What was there before is noted at the start; at the end their details go and it's back.
+
+const SBS_KEY = 'sibootx-side-by-side';
+function sbsSave() { try { localStorage.setItem(SBS_KEY, JSON.stringify(ui.sbs)); } catch (e) { /* private browsing */ } }
+function sbsLoad() {
+  if (ui.sbs !== undefined) return;
+  ui.sbs = null;
+  try {
+    const s = JSON.parse(localStorage.getItem(SBS_KEY));
+    if (s && s.step >= 1 && s.step <= 5 && s.before && Array.isArray(s.before.devices) && Array.isArray(s.before.emails)) ui.sbs = s;
+  } catch (e) { /* nothing kept */ }
+}
+function sbsStart() {
+  ui.sbs = {step: 1, whose: '', device: '', email: '', ran: false,
+            before: {device: S.devices.target || '', devices: S.devices.others.map(o => o.udid),
+                     email: S.account.email || '', emails: S.accounts.map(a => a.email)}};
+  sbsSave();
+  render();
+}
+function sbsGo(step) { ui.sbs.step = step; sbsSave(); window.scrollTo(0, 0); render(); }
+/** Their iPhone, once it's the one selected; and their Apple ID, once it's the one in use. */
+const sbsPhone = s => S.devices.others.find(o => o.udid === S.devices.target && o.udid !== s.before.device && o.paired) ||
+                      S.devices.others.find(o => o.udid === S.devices.target && o.paired) || null;
+const sbsSigned = s => (s.whose === 'theirs' ? !!S.account.email && S.account.email !== s.before.email : s.whose === 'mine' && !!S.account.email);
+/** What came with the guide, to clear at its end: never an iPhone or an Apple ID that was here before it. */
+function sbsNote(s) {
+  const phone = S.devices.target, email = S.account.email, was = s.device + '|' + s.email;
+  if (phone && !s.before.devices.includes(phone)) s.device = phone;
+  if (s.whose === 'theirs' && email && !s.before.emails.includes(email)) s.email = email;
+  if (s.device + '|' + s.email !== was) sbsSave();
+}
+async function sbsClear() {
+  const s = ui.sbs, b = s.before;
+  if (busy() || ui.sbsClearing) return;
+  ui.sbsClearing = true;
+  render();
+  const steps = [];
+  if (s.device && S.devices.others.some(o => o.udid === s.device)) steps.push(['forget_device', {udid: s.device}]);
+  if (!b.device || S.devices.others.some(o => o.udid === b.device)) steps.push(['select_device', {udid: b.device}]);
+  if (s.email && S.accounts.some(a => a.email === s.email)) steps.push(['sign_out', {email: s.email}]);
+  if (b.email && S.accounts.some(a => a.email === b.email)) steps.push(['account_use', {email: b.email}]);
+  let ok = true;
+  for (const [action, args] of steps) if (ok) ok = (await act(action, args)).ok !== false;
+  ui.sbsClearing = false;
+  if (!ok) return render();         // the page said why; it can be tapped again
+  ['tools/certs', 'tools/portal', 'tools/entitlements', 'tools/apps', 'tools/profiles', 'myapps', 'ids'].forEach(k => { delete ui.loaded[k]; });
+  ui.sbs = null;
+  try { localStorage.removeItem(SBS_KEY); } catch (e) { /* private browsing */ }
+  toast('Their details are gone from here.');
+  render();
+}
+
+/** What's left to do on their iPhone, by what went on it (iLoader X's words). */
+function sbsFinish(build, name) {
+  const loopback = 'Get WireGuard from the App Store and add Loopback from iamgasgass.github.io/iLoaderX/loopback. In ' +
+                   'SideStore’s settings, turn on EMProxy (WireGuard) Server: SideStore works through it.';
+  return ['On their iPhone, open Settings › General › VPN & Device Management.',
+          'Tap the Apple ID under Developer App, then Trust.'].concat({
+    iloaderx: ['Get WireGuard from the App Store: iLoader X works through Loopback, and shows how to turn it on.',
+               'Open iLoader X. Its pairing file is already in place.'],
+    sidestore: [loopback, 'Open SideStore and sign in with the same Apple ID. Its pairing file is already in place.'],
+    livecontainer: [loopback, 'Open LiveContainer, go to its Settings tab, and tap Import Certificate From SideStore.'],
+    altstore: ['Open AltStore and sign in with the same Apple ID.',
+               'To refresh without a computer, tap Set up Remote AltServer in AltStore’s Settings.'],
+  }[build] || ['Open ' + name + '.']);
+}
+
+function sideBySideBody() {
+  sbsLoad();
+  const s = ui.sbs;
+  if (!s) {
+    return [card(h('p', null, 'Set up someone else’s iPhone from this one: siboot X signs the app here and installs it there over Wi-Fi.'),
+      notes(['Both iPhones on the same Wi-Fi, side by side.', 'Their iPhone pairs from its own Settings, which needs iOS 27.',
+             'At the end siboot X forgets their iPhone and their Apple ID.']),
+      h('div', {class: 'btns'}, primary('Get started', sbsStart, {icon: 'phone', disabled: busy()})))];
+  }
+  sbsNote(s);
+  const b = buildOf(S.choice.build), custom = b.key === 'custom', phone = sbsPhone(s), signed = sbsSigned(s);
+  const appName = custom ? (S.custom ? S.custom.name : 'An IPA') : b.name, r = S.run;
+  // A step back undone meanwhile (an iPhone forgotten, an Apple ID signed out): what comes first is asked again.
+  const step = r.running ? 4 : Math.min(s.step, custom && !S.custom ? 1 : !signed ? 2 : !phone ? 3 : 5);
+  const going = busy() || !!ui.upload || ui.sbsClearing;
+  const next = (to, on, label) => primary(label || 'Continue', () => sbsGo(to), {disabled: !on || going});
+  const head = (title, sub) => [h('p', {class: 'meta'}, 'Step ' + step + ' of 4'), h('div', {class: 'section-title'}, title), sub && meta(sub)];
+  const choice = (key, on, title, sub, pick, art) => h('button', {class: 'row choice' + (on ? ' on' : ''), type: 'button', 'data-k': key,
+    'aria-pressed': String(on), disabled: going, onclick: pick}, art && h('img', {class: 'appicon', src: art, alt: ''}),
+    h('div', {class: 'grow text'}, h('div', {class: 'strong break'}, title), sub && h('div', {class: 'meta break'}, sub)), on && icon('check', 'accent'));
+  const theirs = s.device || s.email;
+  const stop = h('div', {class: 'btns'}, step > 1 && step < 5 && secondary('Back', () => sbsGo(step - 1), {icon: 'back', disabled: going}),
+    step < 5 && secondary(theirs ? 'Stop, and clear their details' : 'Stop', sbsClear, {danger: !!theirs, disabled: going}));
+
+  if (step === 1) {
+    return [taskBox('install'), card(head('What goes on their iPhone?', 'Pick one. You can come back for another later.'),
+      h('div', {class: 'rows'}, S.builds.map(x => choice(x.key, x.key === b.key, x.name, null, () => choose(x.key, S.choice.channel), appArt(x.key)))),
+      custom && importControl(),
+      !custom && b.channels.length > 1 && segmented(b.channels.map(ch => [ch, cap(ch)]), S.choice.channel, ch => choose(b.key, ch)),
+      h('div', {class: 'btns'}, next(2, !custom || !!S.custom))), stop];
+  }
+  if (step === 2) {
+    const add = () => act('account_add');
+    const others = S.accounts.filter(a => a.email !== s.before.email && a.email !== S.account.email);
+    const whose = w => {
+      s.whose = w;
+      sbsSave();
+      render();
+      // Back to one's own once theirs was in use.
+      if (w === 'mine' && s.before.email && S.account.email !== s.before.email && S.accounts.some(a => a.email === s.before.email))
+        act('account_use', {email: s.before.email});
+    };
+    return [card(head('Which Apple ID signs it?', 'The app is signed with it, and needs it again every 7 days to keep opening.'),
+      h('div', {class: 'rows'},
+        choice('theirs', s.whose === 'theirs', 'Their Apple ID', 'Recommended: they keep their apps signed with it.', () => whose('theirs')),
+        choice('mine', s.whose === 'mine', 'My Apple ID', 'Only if you’ll keep their apps signed yourself.', () => whose('mine'))),
+      s.whose && signed && h('div', {class: 'rows'}, kv('Signs with', S.account.email)),
+      s.whose === 'theirs' && !signed && [
+        others.length > 0 && h('div', {class: 'rows'}, others.map(a => choice(a.email, false, a.email, a.team_name, () => act('account_use', {email: a.email})))),
+        meta('Their password goes only to Apple, and isn’t saved. Apple may send a code to their devices.')],
+      taskBox('settings'),
+      h('div', {class: 'btns'}, s.whose && !signed && primary(s.whose === 'theirs' ? 'Sign in with their Apple ID' : 'Sign in', add, {icon: 'person', disabled: going}),
+        signed && next(3, true))), stop];
+  }
+  if (step === 3) {
+    const known = S.devices.others.filter(o => o.paired && o.udid !== S.devices.target);
+    return [card(head('Get their iPhone ready', 'On their iPhone:'),
+      steps(['Join the same Wi-Fi as this iPhone.', 'Turn on Settings › Privacy & Security › Developer Mode, and confirm it after the restart.',
+             'Unlock it, and keep it next to this one.']),
+      taskBox('devices'),
+      phone && h('div', {class: 'rows'}, kv('Paired with', phone.name || 'their iPhone'), kv('Model', phone.model), kv('iOS', phone.ios)),
+      !phone && meta('Then tap Pair, and on their iPhone: Developer Mode › Pair with siboot X, and the code this page shows.'),
+      h('div', {class: 'btns'}, phone && next(4, true),
+        (phone ? secondary : primary)(phone ? 'Pair another' : 'Pair their iPhone', () => act('pair_other', {ip: ''}), {icon: 'link', disabled: going}),
+        secondary('Pair at an address', () => typeAddress(null), {disabled: going}))),
+      known.length > 0 && card(sectionTitle('phone', 'Paired before'), h('div', {class: 'rows'},
+        known.map(o => choice(o.udid, false, o.name || 'iPhone', [o.model, o.ios && 'iOS ' + o.ios].filter(Boolean).join(' · '),
+                              () => act('select_device', {udid: o.udid}))))), stop];
+  }
+  if (step === 4 || !(s.ran && r.done)) {
+    const line = (label, value, to) => h('button', {class: 'row choice', type: 'button', 'data-k': label, disabled: going, onclick: () => sbsGo(to)},
+      h('div', {class: 'grow text'}, h('div', {class: 'meta'}, label), h('div', {class: 'strong break'}, value)), h('span', {class: 'meta'}, 'Edit'));
+    if (s.ran && r.done && !r.running) { s.step = 5; sbsSave(); }
+    else return [!r.running && card(head('Install on their iPhone', 'Keep it unlocked, next to this one.'), h('div', {class: 'rows'},
+        line('App', appName + (!custom && b.channels.length > 1 ? ' · ' + cap(S.choice.channel) : ''), 1),
+        line('Apple ID', S.account.email, 2), line('Their iPhone', (phone && phone.name) || 'iPhone', 3)),
+        h('div', {class: 'btns'}, primary('Install on their iPhone', async () => {
+          S.run = Object.assign({}, S.run, {done: null, error: ''});
+          s.ran = true;
+          s.step = 4;
+          sbsSave();
+          render();
+          await act('install');
+        }, {icon: 'install', disabled: going}))),
+      s.ran && (r.running || r.error) && progressCard(r), !r.running && requirement(), !r.running && stop];
+  }
+  return [card(sectionTitle('check', r.done.title), h('p', {class: 'meta strong'}, 'Finish on their iPhone'),
+      steps(sbsFinish(r.build === 'custom' && S.custom && S.custom.recognized ? S.custom.recognized : r.build, r.name)),
+      notes((r.done.notes || []).filter(n => !/^Installed on /.test(n)))),
+    card(theirs ? meta('siboot X still has ' + (s.device && s.email ? 'the pairing with their iPhone and their Apple ID’s sign-in'
+                         : s.device ? 'the pairing with their iPhone' : 'their Apple ID’s sign-in') + '. Done forgets ' + (s.device && s.email ? 'both' : 'it') +
+                       ': the app on their iPhone keeps what it needs.')
+                : meta('Done goes back to the iPhone and the Apple ID you had selected.'),
+      h('div', {class: 'btns'}, primary('Done', sbsClear, {icon: 'check', disabled: going}),
+        secondary('Install another app', () => { s.ran = false; sbsGo(1); }, {icon: 'plus', disabled: going}),
+        theirs && secondary('Keep them here', () => { ui.sbs = null; try { localStorage.removeItem(SBS_KEY); } catch (e) { /* private browsing */ } render(); },
+                            {disabled: going}))),
+    meta('Kept, their iPhone stays in Tools › Devices and its apps can be refreshed from here.')];
+}
+
 const JIT_NAMES = {universal: 'Universal', legacy: 'Legacy', geode: 'Geode', macios: 'maciOS'};
 /** The app's JIT script on an iPhone with TXM, as iLoader X offers it: Universal, Legacy, Geode and maciOS answer the
  *  app's JIT requests while it runs (an emulator, LiveContainer's apps). Auto: StikDebug's lists, else what siboot X
@@ -2470,7 +3119,7 @@ const CLIENT_FIELDS = [
   ['Device & identity', 'phone', [
     ['customDeviceID', 'Device Identifier', 'X-Mme-Device-Id', 'Made with the identity'],
     ['customLocalUserID', 'Local User ID', 'X-Apple-I-MD-LU', 'Made with the identity'],
-    ['customSerialNumber', 'Serial Number', 'X-Apple-I-SRL-NO', 'Not sent (SideStore: 0)'],
+    ['customSerialNumber', 'Serial Number', 'X-Apple-I-SRL-NO', 'C02000000000, as an identity is made'],
     ['customRoutingInfo', 'Routing Info', 'X-Apple-I-MD-RINFO', 'As Apple gives it (17106176)', 'numeric']]],
   ['Environment & localization', 'gear', [
     ['customLocale', 'Locale', 'X-Apple-Locale', 'en_US'],
@@ -2571,7 +3220,20 @@ function clientBody() {
   ];
 }
 
+/** Tools › Sources: how many apps it shows at first, and how many more with each tap. */
+const APPS_FIRST = 60, APPS_MORE = 120;
+/** The sources' apps with every word of `text` in what's said of them. */
+function appsFound(text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  return !words.length ? S.catalog : S.catalog.filter(a => {
+    const said = [a.name, a.developer, a.subtitle, a.bundle_id].join(' ').toLowerCase();
+    return words.every(w => said.includes(w));
+  });
+}
+
 function sourcesBody() {
+  // The field is gone with a small catalog: what was typed in it is too.
+  const found = appsFound(S.catalog.length > APPS_FIRST ? ui.appSearch : '');
   const addSource = () => {
     const url = ui.sourceUrl.trim();
     if (!url) return toast('Paste a link first.', true);
@@ -2587,8 +3249,14 @@ function sourcesBody() {
     taskBox('apps'),
     updatesCard(),
     card(sectionTitle('list', 'Apps', S.refreshing && spinner()),
-      S.catalog.length ? h('div', {class: 'rows'}, S.catalog.map(appRow))
-                       : meta(S.refreshing ? 'Loading sources…' : 'No apps yet.')),
+      // Not every row at once: a source can list thousands, which froze the page (SideInstaller's #280).
+      S.catalog.length > APPS_FIRST && textInput('apps', {type: 'search', placeholder: 'Search ' + S.catalog.length + ' apps', value: ui.appSearch,
+        'aria-label': 'Search apps', enterkeyhint: 'search', oninput: e => { ui.appSearch = e.target.value; ui.appsShown = APPS_FIRST; render(); },
+        onkeydown: e => { if (e.key === 'Enter') e.target.blur(); }}),
+      found.length ? h('div', {class: 'rows'}, found.slice(0, ui.appsShown).map(appRow))
+                   : meta(S.catalog.length ? 'No app found.' : S.refreshing || catComing() ? 'Loading sources…' : 'No apps yet.'),
+      found.length > ui.appsShown && h('div', {class: 'btns'}, secondary('Show more (' + (found.length - ui.appsShown) + ')',
+        () => { ui.appsShown += APPS_MORE; render(); }))),
     card(sectionTitle('link', 'Sources'),
       h('div', {class: 'rows'}, S.sources.map(src => h('div', {class: 'row', 'data-k': src.url},
         h('div', {class: 'grow text'}, h('div', {class: 'strong'}, src.name), h('div', {class: 'meta break'}, src.url),
@@ -2629,7 +3297,7 @@ function runsHere(need) {
 
 function sourceAppBody(key) {
   const a = S.catalog.find(x => x.key === key);
-  if (!a) return card(meta('This app isn’t in your sources any more.'));
+  if (!a) return card(meta(catComing() ? 'Loading sources…' : 'This app isn’t in your sources any more.'));
   const installed = S.installed.find(e => e.original_id === a.bundle_id);
   const shots = (a.screenshots || []).filter(u => typeof u === 'string' && u.startsWith('https://'));
   return [
@@ -2654,7 +3322,539 @@ function sourceAppBody(key) {
   ];
 }
 
-const TOOL_BODIES = {apps: appsBody, certs: certsBody, pairing: pairingBody, devices: devicesBody, jit: jitBody,
+// ------------------------------------------------------------ Tools › Location
+// SideInstaller's Location page: where this iPhone is told it is (location.py). The place is the one under the pin.
+
+/** A color of the theme on now, for a canvas. */
+const shade = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#ac1a32';
+const unit = (n, name, own, digits = 0) => n.toFixed(digits) + ' ' + own;
+function segment(label, options, now, pick, off) {
+  const at = Math.max(0, options.findIndex(o => o[0] === now));
+  return h('div', {class: 'seg', role: 'radiogroup', 'aria-label': label, style: `--n:${options.length};--i:${at}`},
+    h('span', {class: 'thumb', 'aria-hidden': 'true'}),
+    options.map(([value, text], i) => h('button', {type: 'button', role: 'radio', disabled: off, 'aria-checked': i === at ? 'true' : 'false',
+      onclick: () => { if (i !== at) pick(value); }}, text)));
+}
+function entryPopup(ic, title, rows, actions) {
+  localPopup({build: () => popup({icon: ic, title, body: h('div', {class: 'rows'}, rows), actions: [actions, secondary('Close', closeLocal)]})});
+}
+
+/** Roads go in miles where this iPhone's region drives in them. */
+const MILES = /-(US|GB|LR|MM)\b/i.test(navigator.language || '');
+const fmtPlace = at => at[0].toFixed(5) + ', ' + at[1].toFixed(5);
+const fmtSpeed = (n, miles) => miles ? unit(n, 'mile-per-hour', 'mph') : unit(n, 'kilometer-per-hour', 'km/h');
+const fmtPace = speed => fmtSpeed(speed * (MILES ? 2.236936 : 3.6), MILES);        // from m/s
+function fmtLength(m) {
+  const far = m / (MILES ? 1609.344 : 1000);
+  if (far < (MILES ? .1 : 1)) return MILES ? unit(Math.round(m * 3.28084 / 10) * 10, 'foot', 'ft') : unit(Math.round(m / 10) * 10, 'meter', 'm');
+  return MILES ? unit(far, 'mile', 'mi', far < 100 ? 1 : 0) : unit(far, 'kilometer', 'km', far < 100 ? 1 : 0);
+}
+/** The two largest parts of a length of time. */
+function fmtTime(s) {
+  s = Math.round(s);
+  const parts = [[Math.floor(s / 3600), 'hour', 'h'], [Math.floor(s / 60) % 60, 'minute', 'min'], [s % 60, 'second', 's']];
+  const first = Math.max(0, parts.findIndex(([n]) => n));
+  return parts.slice(s ? first : 2, first + 2).filter(([n], i) => n || !i).map(p => unit(...p)).join(' ');
+}
+function fmtClock(s, whole) {
+  s = Math.round(s);
+  const two = n => String(n).padStart(2, '0');
+  return whole >= 3600 ? Math.floor(s / 3600) + ':' + two(Math.floor(s / 60) % 60) + ':' + two(s % 60) : Math.floor(s / 60) + ':' + two(s % 60);
+}
+
+/** A place as shares of the world's width, on the square map every web map uses (Mercator's), and back. */
+const toMap = ([lat, lon]) => {
+  const s = Math.sin(Math.max(-85.05, Math.min(85.05, lat)) * Math.PI / 180);
+  return [(lon + 180) / 360, .5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)];
+};
+const fromMap = (x, y) => [Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI, (x - Math.floor(x)) * 360 - 180];
+
+/** The map: OpenStreetMap's pictures, which siboot X gets and keeps (maps.py), and on them the way, its stops and where the
+ *  iPhone is told it is. Moved with a finger, zoomed with two, a double tap or its buttons, always under the pin. Only
+ *  what's in sight is asked for, four pictures at a time: siboot X's state needs the browser's other connections. */
+const OSM = 'https://www.openstreetmap.org/copyright';
+const map = (() => {
+  const TILE = 256, DEEPEST = 19, AT_ONCE = 4, AGAIN = 6000;
+  const tiles = h('div', {class: 'tiles', 'aria-hidden': 'true'}), lines = h('canvas', {'aria-hidden': 'true'});
+  const said = h('p', {class: 'said meta'});
+  const key = (label, ic, by) => h('button', {type: 'button', 'aria-label': label, onclick: () => zoomBy(by, W / 2, H / 2)}, icon(ic));
+  const root = h('div', {class: 'map-in', role: 'group', 'aria-label': 'Map'}, tiles, lines,
+    h('div', {class: 'pin', 'aria-hidden': 'true'}, icon('pin')), said,
+    h('div', {class: 'zoom'}, key('Zoom in', 'plus', 1), key('Zoom out', 'minus', -1)),
+    h('button', {class: 'osm', type: 'button', onclick: () => openLink(OSM)}, '© OpenStreetMap contributors'));
+  let [x, y] = toMap([37.3349, -122.009]), z = 10;      // the middle and the zoom, SideInstaller's to begin with
+  let W = 0, H = 0, host = null, loading = 0, frame = 0, gliding = 0, soon = 0, onIt = '';
+  let way = [], stops = [], told = null;
+  const levels = new Map();      // the pictures, by zoom: {el, c, r: the one at its corner, tiles: 'column/row' → picture}
+
+  const world = () => TILE * 2 ** z;
+  const zooms = v => Math.max(1, Math.min(DEEPEST, v));
+  const at = () => fromMap(x, y).map(v => +v.toFixed(6));
+  const redraw = () => { frame = frame || requestAnimationFrame(draw); };
+  const loadSoon = () => { soon = soon || setTimeout(() => { soon = 0; load(); }, 120); };
+  const halt = () => { cancelAnimationFrame(gliding); gliding = 0; };
+
+  function size() {
+    W = root.clientWidth; H = root.clientHeight;
+    draw(); load();
+  }
+  new ResizeObserver(size).observe(root);
+
+  function draw() {
+    cancelAnimationFrame(frame); frame = 0;
+    if (!W) return;
+    const all = world();
+    for (const [lz, v] of levels) {
+      const n = 2 ** lz;
+      v.el.style.transform = `translate(${W / 2 + (v.c / n - x) * all}px, ${H / 2 + (v.r / n - y) * all}px) scale(${all / (TILE * n)})`;
+    }
+    drawLines(all);
+    const label = document.getElementById('pin-at');
+    if (label) label.textContent = fmtPlace(at());
+  }
+
+  function drawLines(all) {
+    const s = window.devicePixelRatio || 1, c = lines.getContext('2d');
+    const w = Math.round(W * s), t = Math.round(H * s);
+    if (lines.width !== w || lines.height !== t) { lines.width = w; lines.height = t; }
+    c.setTransform(s, 0, 0, s, 0, 0);
+    c.clearRect(0, 0, W, H);
+    const by = X => -Math.round(X - x);          // to the copy of the world nearest to the middle
+    const px = X => W / 2 + (X - x) * all, py = Y => H / 2 + (Y - y) * all;
+    if (way.length > 1) {
+      const turn = by(way[way.length >> 1][0]), p = way.map(([X, Y]) => [px(X + turn), py(Y)]);
+      const beyond = (a, b, most) => (a < -9 && b < -9) || (a > most + 9 && b > most + 9);
+      c.beginPath();
+      p.forEach((b, i) => {
+        const a = p[i - 1];
+        if (!a || beyond(a[0], b[0], W) || beyond(a[1], b[1], H)) c.moveTo(...b); else c.lineTo(...b);
+      });
+      c.lineWidth = 5; c.lineJoin = c.lineCap = 'round'; c.strokeStyle = shade('--accent'); c.globalAlpha = .85;
+      c.stroke(); c.globalAlpha = 1;
+    }
+    const dot = (X, Y, r, fill, text) => {
+      X = px(X + by(X)); Y = py(Y);
+      c.beginPath(); c.arc(X, Y, r, 0, 7); c.fillStyle = fill; c.fill();
+      c.lineWidth = 2.5; c.strokeStyle = '#fff'; c.stroke();
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      if (r > 9) { c.font = `600 12px ${MAP_FONT}`; c.fillStyle = '#fff'; c.fillText(text, X, Y + .5); return; }
+      c.font = `600 11px ${MAP_FONT}`; c.lineWidth = 3; c.strokeStyle = '#0b1322'; c.lineJoin = 'round';
+      c.strokeText(text, X, Y + 21); c.fillStyle = '#fff'; c.fillText(text, X, Y + 21);
+    };
+    stops.forEach(([X, Y], i) => dot(X, Y, 11, '#b8741b', String(i + 1)));
+    if (told) dot(...told, 8, shade('--blue'), 'Simulated');
+  }
+
+  function drop(v, name) {
+    const t = v.tiles.get(name);
+    if (t.state === 'asked') loading--;
+    t.state = 'gone';
+    t.img.onload = t.img.onerror = null;
+    t.img.removeAttribute('src');
+    t.img.remove();
+    v.tiles.delete(name);
+  }
+
+  function ask(v, lz, c, r) {
+    const n = 2 ** lz, img = h('img', {alt: '', style: `left:${(c - v.c) * TILE}px;top:${(r - v.r) * TILE}px`});
+    const t = {img, state: 'asked', when: Date.now()};
+    const done = state => () => {
+      t.state = state; t.when = Date.now(); loading--;
+      img.onload = img.onerror = null;
+      if (state === 'shown') img.className = 'in';
+      load();
+    };
+    img.onload = done('shown'); img.onerror = done('failed');
+    v.tiles.set(c + '/' + r, t);
+    v.el.append(img);
+    loading++;
+    img.src = `map/${lz}/${((c % n) + n) % n}/${r}.png`;
+  }
+
+  /** Asks for the pictures in sight that aren't there yet, the middle first. Those of another zoom stay under them until
+   *  they are. Each is drawn at 0.55 to 1.1 of its size, sharper on an iPhone's screen than at its own. */
+  function load() {
+    if (!W || !host || !host.isConnected) return;
+    const lz = Math.max(0, Math.min(DEEPEST, Math.ceil(z - .15))), n = 2 ** lz, side = world() / n;
+    if (!levels.has(lz)) levels.set(lz, {c: Math.floor(x * n), r: Math.floor(y * n), el: h('div'), tiles: new Map()});
+    const v = levels.get(lz), cx = x * n, cy = y * n, wide = W / 2 / side, tall = H / 2 / side, seen = [];
+    if (tiles.lastChild !== v.el) { tiles.append(v.el); draw(); }
+    for (let r = Math.max(0, Math.floor(cy - tall)); r <= Math.min(n - 1, Math.floor(cy + tall)); r++) {
+      for (let c = Math.floor(cx - wide); c <= Math.floor(cx + wide); c++) {
+        seen.push([Math.hypot(c + .5 - cx, r + .5 - cy), c, r, c + '/' + r]);
+      }
+    }
+    const names = new Set(seen.map(s => s[3])), now = Date.now();
+    for (const [k, l] of levels) {
+      for (const [name, t] of Array.from(l.tiles)) if (t.state === 'asked' && (k !== lz || !names.has(name))) drop(l, name);
+    }
+    for (const [, c, r, name] of seen.sort((a, b) => a[0] - b[0])) {
+      const t = v.tiles.get(name);
+      if (loading >= AT_ONCE) break;
+      if (t && !(t.state === 'failed' && now - t.when > AGAIN)) continue;
+      if (t) drop(v, name);
+      ask(v, lz, c, r);
+    }
+    const here = seen.map(s => (v.tiles.get(s[3]) || {}).state);
+    if (here.every(s => s === 'shown')) {
+      for (const [k, l] of Array.from(levels)) if (k !== lz) { l.el.remove(); levels.delete(k); }
+      if (v.tiles.size > 80) for (const name of Array.from(v.tiles.keys())) if (!names.has(name)) drop(v, name);
+    }
+    const none = here.includes('failed') && !here.includes('shown');
+    said.textContent = none ? 'The map couldn’t be loaded. It needs the internet.' : '';
+  }
+
+  /** Runs `step` from 0 to 1 over `ms`, then loads what came into sight. */
+  function glide(ms, step) {
+    halt();
+    const from = performance.now();
+    const next = now => {
+      const t = Math.max(0, Math.min(1, (now - from) / ms));
+      gliding = t < 1 ? requestAnimationFrame(next) : 0;
+      step(1 - (1 - t) ** 3);
+      draw();
+      if (t < 1) loadSoon(); else load();
+    };
+    if (reduced) next(from + ms); else gliding = requestAnimationFrame(next);
+  }
+
+  /** Zooms to `to` with what's at (px, py) staying there. */
+  function zoomAt(px, py, to) {
+    const before = world();
+    z = zooms(to);
+    const by = 1 / before - 1 / world();
+    x += (px - W / 2) * by;
+    y = Math.max(0, Math.min(1, y + (py - H / 2) * by));
+  }
+  function zoomBy(by, px, py) {
+    const from = z, to = zooms(Math.round((z + by) * 100) / 100);
+    glide(250, t => zoomAt(px, py, from + (to - from) * t));
+  }
+
+  /** Moves to a place on the map, gliding there when it's near. */
+  function aim(X, Y, to) {
+    X -= Math.round(X - x);
+    to = zooms(to);
+    const from = z, dx = (X - x) * world(), dy = (Y - y) * world();
+    if (Math.hypot(dx, dy) > 2 * (W + H) || Math.abs(to - from) > 4) {
+      halt();
+      x = X; y = Y; z = to;
+      draw(); load();
+      return;
+    }
+    glide(400, t => { z = from + (to - from) * t; x = X - dx * (1 - t) / world(); y = Y - dy * (1 - t) / world(); });
+  }
+  /** So close that `span` degrees fit across. */
+  const go = (place, span = .05) => aim(...toMap(place), Math.log2(360 * (W || 300) / (TILE * span)));
+  function fit() {
+    if (!way.length) return;
+    const xs = way.map(p => p[0]), ys = way.map(p => p[1]);
+    const left = Math.min(...xs), top = Math.min(...ys), w = Math.max(...xs) - left, t = Math.max(...ys) - top;
+    const margin = Math.max(w, t) * .15 + 7.5e-7;
+    const room = Math.min((W || 300) / (w + 2 * margin), (H || 280) / (t + 2 * margin));
+    aim(left + w / 2, top + t / 2, Math.min(17, Math.log2(room / TILE)));
+  }
+
+  const held = new Map();        // the fingers on it: where each is
+  let trail = [], down = null, last = null;
+  const where = e => { const r = root.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const hand = () => {
+    const [a, b] = held.values();
+    return b ? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1]))] : [...a, 0];
+  };
+  root.addEventListener('pointerdown', e => {
+    if (e.target.closest('button') || held.size > 1) return;
+    halt();
+    held.set(e.pointerId, where(e));
+    root.setPointerCapture(e.pointerId);
+    trail = [];
+    down = held.size === 1 ? {at: where(e), when: e.timeStamp} : null;
+  });
+  root.addEventListener('pointermove', e => {
+    if (!held.has(e.pointerId)) return;
+    const [ax, ay, a] = hand();
+    held.set(e.pointerId, where(e));
+    const [bx, by, b] = hand(), all = world();
+    x -= (bx - ax) / all;
+    y = Math.max(0, Math.min(1, y - (by - ay) / all));
+    if (a) zoomAt(bx, by, z + Math.log2(b / a)); else trail.push([e.timeStamp, bx, by]);
+    redraw(); loadSoon();
+  });
+  const up = e => {
+    if (!held.delete(e.pointerId) || held.size) { trail = []; return; }
+    const [px, py] = where(e), near = p => Math.hypot(p[0] - px, p[1] - py);
+    if (e.type === 'pointerup' && down && e.timeStamp - down.when < 300 && near(down.at) < 10) {
+      if (last && e.timeStamp - last.when < 350 && near(last.at) < 30) { last = null; return zoomBy(1, px, py); }
+      last = {at: [px, py], when: e.timeStamp};
+      return load();
+    }
+    // Let go of on the move, it runs on a little.
+    const recent = trail.filter(p => e.timeStamp - p[0] < 100), first = recent[0], end = recent[recent.length - 1];
+    if (reduced || !first || end[0] - first[0] < 10) return load();
+    const ms = end[0] - first[0], vx = (end[1] - first[1]) / ms, vy = (end[2] - first[2]) / ms, speed = Math.hypot(vx, vy);
+    if (speed < .15) return load();
+    const reach = 300 * Math.min(1, 4 / speed), X = x, Y = y;
+    glide(900, t => { x = X - vx * reach * t / world(); y = Math.max(0, Math.min(1, Y - vy * reach * t / world())); });
+  };
+  root.addEventListener('pointerup', up);
+  root.addEventListener('pointercancel', up);
+
+  return {
+    at, go, fit,
+    /** Puts the map in its card. True when that's a new one: the page was opened. */
+    place(box) {
+      if (host === box) return false;
+      host = box;
+      box.append(root);
+      size();
+      return true;
+    },
+    /** The way's points, each next to the one before it even where a way crosses the date line. */
+    way(points) {
+      way = points.map(toMap);
+      way.forEach((p, i) => { if (i) p[0] -= Math.round(p[0] - way[i - 1][0]); });
+      draw();
+    },
+    sync(places, now) {
+      const sig = JSON.stringify([places, now, shade('--blue')]);
+      if (sig !== onIt) { onIt = sig; stops = places.map(toMap); told = now && toMap(now); draw(); }
+      load();
+    },
+  };
+})();
+
+const PACES = {recorded: ['As recorded'], walk: ['Walk', 1.4], cycle: ['Cycle', 5.5], drive: ['Drive', 13.4]};
+const MODES = {
+  drive: ['Drive', 'car', 'Goes along each street at its speed limit, from OpenStreetMap. A street without one mapped gets the usual ' +
+                          'limit for its kind of road.'],
+  cycle: ['Cycle', 'bike', 'Rides streets and paths a bike can take, at a cycling pace.'],
+  walk: ['Walk', 'walk', 'Walks streets and paths at a walking pace.'],
+};
+const ENDS = {stay: 'Stay there', again: 'Start again', reset: 'Go back to the real location'};
+const paceOf = s => PACES[s][0] + (PACES[s][1] ? ' · ' + fmtPace(PACES[s][1]) : '');
+
+/** A tap on the Location page, and what siboot X has to say about it. */
+const locate = async (what, args, quiet) => {
+  const j = await act('location', Object.assign({do: what}, args), quiet);
+  if (j.ok && j.message) toast(j.message);
+  return j;
+};
+
+function locationHeader() {
+  const l = S.location, p = l.playing, pct = p && Math.floor(p.duration ? p.elapsed * 100 / p.duration : 100);
+  return brand('LocationLogo', 'Location spoofing', p ? dotLine(`${p.paused ? 'Route paused' : 'Playing route'} · ${pct}%`, 'positive')
+    : l.at ? dotLine(fmtPlace(l.at), 'positive') : dotLine('Not simulating', 'muted'));
+}
+
+/** After the page is drawn: the map goes into its card, and what's on it follows siboot X's state. */
+function mapSync() {
+  const box = view.querySelector('.map'), l = S.location, p = ui.place;
+  if (!box) return;
+  const opened = map.place(box);
+  if (opened && l.at) map.go(l.at);
+  map.sync(l.stops.map(s => s.at), l.at);
+  if (p.way === l.way) return;
+  const fresh = !opened || !l.at;
+  p.way = l.way;
+  locate('way', null, true).then(j => { if (j.ok) { map.way(j.points); if (fresh) map.fit(); } });
+}
+function toTheMap() {
+  const c = view.querySelector('.map');
+  if (c) c.closest('.card').scrollIntoView({behavior: reduced ? 'auto' : 'smooth', block: 'start'});
+}
+const showOnMap = at => { map.go(at); toTheMap(); };
+
+const setPlace = (at, name) => locate('set', {at, name});
+/** What was just found by name, while the pin is still on it. */
+function nameOfPin() {
+  const f = ui.place.match;
+  if (!f) return '';
+  const [a, b] = [f.at, map.at()], k = 111195;
+  return Math.hypot((a[0] - b[0]) * k, (a[1] - b[1]) * k * Math.cos(a[0] * Math.PI / 180)) < 15 ? f.name : '';
+}
+const addStop = () => locate('stop_add', {at: map.at(), name: nameOfPin()});
+
+async function searchPlace() {
+  const p = ui.place, text = p.text.trim();
+  if (!text || p.asking) return;
+  if (document.activeElement) document.activeElement.blur();
+  p.asking = true; p.found = null;
+  render();
+  const j = await locate('search', {text});
+  p.asking = false;
+  if (j.ok && !j.found.length) toast('Nothing found for “' + text + '”.', true);
+  if (j.ok && j.found.length === 1) foundPlace(j.found[0]);
+  else if (j.ok && j.found.length) p.found = j.found;
+  render();
+}
+function foundPlace(f) {
+  ui.place.match = f; ui.place.found = null;
+  map.go(f.at);
+  render();
+}
+
+function mapCard() {
+  const l = S.location, p = ui.place, t = taskFor('location'), setting = t && t.running && t.title !== 'Plan a route';
+  const box = h('div', {class: 'map', 'data-k': 'map'});
+  box._own = true;            // `map` draws what's in it
+  return card(sectionTitle('pin', 'Pick a place'),
+    h('div', {class: 'linkrow'},
+      textInput('place', {type: 'search', placeholder: 'Search for a place', 'aria-label': 'Search for a place', value: p.text,
+                          enterkeyhint: 'search', oninput: e => { p.text = e.target.value; },
+                          onkeydown: e => { if (e.key === 'Enter') searchPlace(); }}),
+      h('button', {class: 'btn secondary', type: 'button', 'aria-label': 'Search', disabled: p.asking, onclick: searchPlace},
+        p.asking ? spinner() : icon('search'))),
+    p.found && h('div', {class: 'rows'},
+      p.found.map((f, i) => h('button', {class: 'row choice', type: 'button', 'data-k': i + f.name, onclick: () => foundPlace(f)}, icon('pin', 'accent'),
+        h('div', {class: 'grow text'}, h('div', {class: 'strong ellipsis'}, raw(f.name || fmtPlace(f.at))),
+          h('div', {class: 'meta ellipsis'}, raw(f.where))))),
+      h('button', {class: 'row choice', type: 'button', 'data-k': 'none', onclick: () => { p.found = null; render(); }},
+        h('span', {class: 'meta'}, 'None of these'))),
+    box,
+    h('div', {class: 'pinned'}, h('span', {class: 'at', id: 'pin-at', 'aria-label': 'The pin'}, fmtPlace(map.at())),
+      h('div', {class: 'btns'}, secondary('Add stop', addStop, {small: true, disabled: planPlays()}),
+        secondary('Save', savePlace, {small: true}))),
+    setting ? primary('Setting', null, {disabled: true}) : primary('Set location', () => setPlace(map.at(), ''), {icon: 'arrow', disabled: busy()}),
+    l.at && secondary('Reset to real location', () => locate('reset'), {disabled: setting}),
+    l.at && meta('Keep ' + HOST() + ' in the background while you need it: closing it, or quitting siboot X, gives this iPhone its own ' +
+                 'location back.'));
+}
+function placeName(title, at, now, done) {
+  localPopup({icon: 'bookmark', title, message: fmtPlace(at), ok: 'Save', onok: done,
+              input: {type: 'text', placeholder: 'Name', value: now, enterkeyhint: 'done'}});
+}
+function savePlace() {
+  const at = map.at();
+  placeName('Save this place', at, nameOfPin(), name => locate('place_save', {at, name}));
+}
+
+/** Whether the planned route is playing: its stops wait until it's done. */
+const planPlays = () => !!(S.location.playing && S.location.playing.planned);
+const moreButton = (label, onclick, disabled) => h('button', {class: 'more', type: 'button', 'aria-label': label, disabled, onclick}, icon('more'));
+const spot = (name, at) => h('div', {class: 'grow text'}, h('div', {class: 'strong ellipsis'}, name), h('div', {class: 'at ellipsis'}, fmtPlace(at)));
+/** Closes the popup, then does `what`. */
+const then = what => () => { closeLocal(); what(); };
+
+function plannerCard() {
+  const l = S.location, off = planPlays(), planned = l.planned, from = planned ? planned.start : l.from_here && l.at;
+  const modes = Object.keys(MODES), t = taskFor('location'), finding = t && t.running && t.title === 'Plan a route';
+  const enough = l.stops.length + (from ? 1 : 0) > 1;
+  const stopPopup = (s, i, n) => entryPopup('pin', s.name || 'Stop ' + (i + 1), kv('Stop', `${i + 1} of ${n}`), [
+    secondary('Show on map', then(() => showOnMap(s.at)), {icon: 'map'}),
+    i > 0 && secondary('Move up', then(() => locate('stop_move', {id: s.id, up: true})), {icon: 'up'}),
+    i < n - 1 && secondary('Move down', then(() => locate('stop_move', {id: s.id})), {icon: 'down'}),
+    secondary('Remove', then(() => locate('stop_remove', {id: s.id})), {icon: 'trash', danger: true})]);
+  return card(sectionTitle('signs', 'Plan a route'),
+    segment('Travel by', modes.map(m => [m, MODES[m][0]]), l.mode, m => { l.mode = m; render(); locate('choose', {mode: m}); }, off),
+    meta(MODES[l.mode][2]),
+    l.at && !off && h('div', {class: 'rows', 'data-k': 'from'}, toggleRow('from', 'Start where the device is', '', l.from_here,
+      on => locate('choose', {from_here: on}))),
+    !l.stops.length ? meta('Move the map so the pin is on a place, then tap Add stop. Add as many as you like: the route goes to each ' +
+                           'in order.') : [
+      h('div', {class: 'rows', 'data-k': 'stops'},
+        from && h('div', {class: 'row', 'data-k': 'here'}, h('span', {class: 'num here'}, icon('arrow')), spot('The device’s location', from)),
+        l.stops.map((s, i) => h('div', {class: 'row', 'data-k': 's' + s.id}, h('span', {class: 'num'}, i + 1),
+          spot(raw(s.name) || 'Stop ' + (i + 1), s.at), moreButton('Options for stop ' + (i + 1), () => stopPopup(s, i, l.stops.length), off)))),
+      h('div', {class: 'btns'}, secondary('Add stop', addStop, {small: true, icon: 'plus', disabled: off}),
+        secondary('Clear stops', () => locate('stops_clear'), {small: true, icon: 'trash', danger: true, disabled: off}))],
+    planned ? [wayRow(MODES[planned.mode][1], fmtLength(planned.distance) + ' · ' + fmtTime(planned.duration), aboutPlan(planned)),
+               playback(planned.mode)]
+      : [finding ? primary('Finding route', null, {disabled: true})
+                 : primary('Find route', () => locate('find'), {icon: 'route', disabled: busy() || !enough || !!l.playing}),
+         l.stops.length === 1 && !from && meta('Add one more stop to plan a route.')],
+    h('button', {class: 'linkish small', type: 'button', onclick: () => openLink(OSM)}, 'Routes from OpenStreetMap, © OpenStreetMap contributors'));
+}
+/** How much of a drive has its limits mapped, or the pace of any other route. */
+function aboutPlan({mapped, distance, duration}) {
+  if (mapped == null) return 'Average ' + fmtPace(duration ? distance / duration : 0);
+  return mapped >= 1 ? 'Speed limits are mapped for all of it.'
+                     : `Speed limits are mapped for ${Math.floor(mapped * 100)}% of it; the rest is estimated.`;
+}
+
+/** The way on the map: how long it is, a button that shows it whole and one that takes it away. */
+const wayRow = (ic, title, detail) => h('div', {class: 'req', 'data-k': 'way'}, icon(ic, 'accent'),
+  h('div', {class: 'grow text'}, h('div', {class: 'strong break'}, title), meta(detail)),
+  h('button', {class: 'more', type: 'button', 'aria-label': 'Show on map', onclick: () => { map.fit(); toTheMap(); }}, icon('map', 'thin')),
+  h('button', {class: 'more', type: 'button', 'aria-label': 'Remove', disabled: !!S.location.playing, onclick: () => locate('drop')}, icon('close', 'thin')));
+
+const picker = (label, now, options, pick, disabled) => h('label', {class: 'field', 'data-k': label}, h('span', {class: 'k'}, label),
+  h('select', {'aria-label': label, value: now, disabled, onchange: e => pick(e.target.value)},
+    options.map(([value, text]) => h('option', {value, selected: value === now}, text))), icon('updown', 'muted'));
+
+/** What a route does at its end, and Play; while it plays, how far it got, the road it's on, Pause and Stop. */
+function playback(mode) {
+  const l = S.location, p = l.playing;
+  const end = picker('At the end', l.end, Object.entries(ENDS), v => { l.end = v; locate('choose', {end: v}); });
+  if (!p) return [end, primary('Play route', () => locate('play'), {icon: 'play', disabled: busy()})];
+  return [h('div', {class: 'status', 'data-k': 'progress'}, bar(p.duration ? p.elapsed * 100 / p.duration : 100),
+      h('span', {class: 'meta clock'}, fmtClock(p.elapsed, p.duration) + ' of ' + fmtClock(p.duration, p.duration))),
+    p.road && roadBox(p.road, mode), end,
+    h('div', {class: 'btns'}, p.paused ? secondary('Resume', () => locate('resume'), {icon: 'play'})
+                                       : secondary('Pause', () => locate('pause'), {icon: 'pause'}),
+      secondary('Stop here', () => locate('stop'), {icon: 'stop'}))];
+}
+
+/** The road a route is on, with its limit's sign. Limits read as their signs do, other speeds in this region's units. */
+function roadBox({name, limit, speed}, mode) {
+  const [kind, value, miles] = limit || [], text = value != null && fmtSpeed(value, miles);
+  const look = {unlimited: 'none', estimated: 'guess'}[kind] || '';
+  return h('div', {class: 'road', 'data-k': 'road'},
+    kind ? h('span', {class: 'sign ' + look + (value > 99 ? ' long' : ''), 'aria-hidden': 'true'}, value)
+         : h('span', {class: 'sign off', 'aria-hidden': 'true'}, icon(MODES[mode][1])),
+    h('div', {class: 'grow text'}, h('div', {class: 'strong ellipsis'}, raw(name) || 'No street name'),
+      meta(kind === 'posted' ? 'Speed limit ' + text : kind === 'unlimited' ? 'No speed limit · going ' + fmtPace(speed)
+        : kind === 'estimated' ? 'No limit mapped · going ' + text : 'Going ' + fmtPace(speed))));
+}
+
+function placesCard() {
+  const off = busy(), {places} = S.location;
+  const options = p => entryPopup('bookmark', p.name, kv('Place', fmtPlace(p.at)), [
+    secondary('Show on map', then(() => showOnMap(p.at)), {icon: 'map'}),
+    secondary('Add as stop', then(() => locate('stop_add', {at: p.at, name: p.name})), {icon: 'plus', disabled: planPlays()}),
+    secondary('Rename', () => placeName('Rename this place', p.at, p.name, name => locate('place_rename', {id: p.id, name})), {icon: 'pencil'}),
+    secondary('Delete', then(() => locate('place_delete', {id: p.id})), {icon: 'trash', danger: true})]);
+  return card(sectionTitle('bookmark', 'Saved places'),
+    places.length ? h('div', {class: 'rows'}, places.map(p => h('div', {class: 'row', 'data-k': 'p' + p.id},
+      h('button', {class: 'spot grow', type: 'button', disabled: off, onclick: () => { map.go(p.at); setPlace(p.at, p.name); }},
+        icon('pin', 'accent'), spot(raw(p.name), p.at)),
+      moreButton('Options for ' + p.name, () => options(p)))))
+    : meta('Tap Save under the map to keep the spot under the pin. Tapping a saved place sets it straight away.'));
+}
+
+function routeCard() {
+  const l = S.location, r = l.route;
+  if (!r) {
+    return card(sectionTitle('route', 'Play a GPX route'),
+      meta('Import a GPX, KML or GeoJSON file, or a list of coordinates, and the device moves along it at the speed you pick, then ' +
+           'stays at its last point.'),
+      h('div', {class: 'btns'}, fileButton('Import GPX file', importRoute, {disabled: !!l.playing})));
+  }
+  const took = Object.fromEntries(r.speeds);
+  return card(sectionTitle('route', 'Play a GPX route'),
+    wayRow('route', raw(r.name), fmtLength(r.distance) + ' · ' + fmtTime(took[l.speed])),
+    picker('Speed', l.speed, r.speeds.map(([s]) => [s, paceOf(s)]), speed => { l.speed = speed; render(); locate('choose', {speed}); },
+           !!l.playing),
+    playback());
+}
+async function importRoute(file) {
+  ui.importing = true;
+  render();
+  const j = await sendFile('api/route?name=' + encodeURIComponent(file.name), file, {});
+  ui.importing = false;
+  if (!j.ok) toast(j.message, true);
+  if (j.place) map.go(j.place);
+  if (j.ok) toTheMap();
+  render();
+  pollSoon();
+}
+
+function locationBody() {
+  const said = taskBox('location');
+  if (said) said.classList.add('stuck');
+  return [said, mapCard(), plannerCard(), placesCard(), routeCard()];
+}
+
+const TOOL_BODIES = {apps: appsBody, certs: certsBody, pairing: pairingBody, devices: devicesBody, sidebyside: sideBySideBody, jit: jitBody,
                      entitlements: entitlementsBody, portal: portalBody, sources: sourcesBody, profiles: profilesBody};
 
 // -------------------------------------------------------------------- About
@@ -2665,9 +3865,9 @@ function aboutBody() {
   return [
     card(h('p', null, 'siboot X installs iLoader X, SideStore, LiveContainer, Madeira, AltStore or any IPA on this iPhone, ' +
                       'with no computer, and has iLoader X’s tools.'),
-      meta((IN_SWIPTERM() ? 'Experimental Swipterm build. Background execution and iOS connectivity depend on Swipterm. ' : IN_ISH() ? 'It runs in iSH and shows this page in Safari. Keep Location for iSH on Always so it keeps running. '
-                     : 'It runs in rootshell and shows this page in Safari. Keep rootshell’s Location Diary Mode on so it keeps running. ') +
-           'Side by Side and Location spoofing are only in iLoader X.')),
+      meta((IN_SWIPTERM() ? 'It runs in Swipterm. Run swipterm caffeinate to keep it running behind Safari.'
+                     : IN_ISH() ? 'It runs in iSH and shows this page in Safari. Keep Location for iSH on Always so it keeps running.'
+                     : 'It runs in rootshell and shows this page in Safari. Keep rootshell’s Location Diary Mode on so it keeps running.'))),
     card(sectionTitle('about', 'siboot X ' + S.version), taskBox('about'),
       h('div', {class: 'btns'}, secondary('Check for updates', () => act('update'), {icon: 'refresh', disabled: busy()}))),
     card(sectionTitle('heart', 'Thanks to'), h('div', {class: 'rows'},
@@ -2716,15 +3916,50 @@ function drawSheet() {
     el.getBoundingClientRect();
     el.classList.add('show');
   }
-  const sig = JSON.stringify([S.account, S.anisette, S.anisette_servers, S.anisette_added, ui.anisette && [ui.anisette.http, ui.anisette.busy, ui.anisette.error], ui.sheetRedraw,
+  const sig = JSON.stringify([S.account, S.accounts, S.anisette, S.anisette_servers, S.anisette_added, ui.anisette && [ui.anisette.http, ui.anisette.busy, ui.anisette.error], ui.sheetRedraw,
                              S.device, S.downloads, ui.log, ui.sizes, ui.checking, S.settings, S.direct, (S.devices || {}).target, S.enterprise, ui.switchFiles,
                              taskFor('settings'), taskFor('about'), S.version, busy(),
-                             ui.report && [ui.report.kind, ui.report.logs, ui.report.sent]]);
+                             ui.report && [ui.report.kind, ui.report.logs, ui.report.crashes, ui.report.sent], S.crashes, taskFor('crashes')]);
   if (el._body._sig !== sig) {
     const at = el._body._sig === undefined ? null : measure(el._body);
     patch(el._body, sig, settingsBody);
     flip(at);
   }
+}
+
+/** Settings › Apple ID: the saved ones (apple/accounts.py), a tap on one making it the one in use, as in iLoader X. */
+function accountCard() {
+  const a = S.account, several = S.accounts.length > 1;
+  const signs = x => !x.team ? 'Its team is asked for when it’s used.' :
+    (x.free == null ? '' : x.free ? 'Free · ' : 'Paid · ') + x.team_name + ' (' + x.team + ')';
+  // What the tools listed was the other one's: read again as their pages open.
+  const changed = () => ['tools/certs', 'tools/portal', 'tools/entitlements', 'ids'].forEach(k => { delete ui.loaded[k]; });
+  return card(sectionTitle('person', several ? 'Apple IDs' : 'Apple ID'),
+    several ? [meta('Installs and the tools use the one with the check mark. Refreshing or updating an app uses the one that signed it.'),
+      h('div', {class: 'rows'}, S.accounts.map(x => {
+        const on = x.email === a.email;
+        return h('button', {class: 'row choice' + (on ? ' on' : ''), type: 'button', 'data-k': x.email, 'aria-pressed': String(on),
+                            disabled: busy(), onclick: () => { if (!on) { changed(); act('account_use', {email: x.email}); } }},
+          h('div', {class: 'grow text'}, h('div', {class: 'strong break'}, x.email), h('div', {class: 'meta break'}, signs(x))),
+          on && icon('check', 'accent'));
+      }))]
+    : a.email ? h('div', {class: 'rows'}, kv('Apple ID', a.email), kv('Team', a.team ? a.team_name + ' (' + a.team + ')' : ''),
+                  kv('Type', a.free == null ? '' : a.free ? 'Free' : 'Paid'))
+              : meta('Not signed in.'),
+    h('div', {class: 'btns'},
+      secondary(a.email ? 'Add an Apple ID' : 'Sign in', () => { changed(); act('account_add'); }, {icon: a.email ? 'plus' : null, disabled: busy()}),
+      a.team && secondary('Change team', () => act('forget_team'), {disabled: busy()}),
+      a.email && secondary('Sign out', () => localPopup({title: 'Sign out of ' + a.email + '?', ok: 'Sign out', danger: true,
+        message: 'Installed apps keep working until they expire. Refreshing the ones it signed needs it again.',
+        onok: () => { changed(); act('sign_out', {email: a.email}); }}), {danger: true, disabled: busy()})));
+}
+
+const LOOPBACK_IP = '10.7.0.1';
+function deviceIp() {
+  localPopup({icon: 'link', title: 'Device IP', ok: 'Save',
+    message: 'Where Loopback finds this iPhone. Leave it at ' + LOOPBACK_IP + ' unless you changed LocalDevVPN’s addresses.',
+    input: {type: 'text', value: (S.settings || {}).device_ip || '', placeholder: LOOPBACK_IP, inputmode: 'decimal', enterkeyhint: 'done'},
+    check: async typed => (await act('settings', {settings: {device_ip: typed}})).ok === true});
 }
 
 function settingsBody() {
@@ -2771,14 +4006,7 @@ function settingsBody() {
           : (S.anisette || '') === u && icon('check', 'accent'));
   };
   return [
-    card(sectionTitle('person', 'Apple ID'),
-      a.email ? h('div', {class: 'rows'}, kv('Apple ID', a.email), kv('Team', a.team ? a.team_name + ' (' + a.team + ')' : ''),
-                  kv('Type', a.free == null ? '' : a.free ? 'Free' : 'Paid'))
-              : meta('Not signed in.'),
-      a.email && h('div', {class: 'btns'},
-        a.team && secondary('Change team', () => act('forget_team')),
-        secondary('Sign out', () => localPopup({title: 'Sign out?', ok: 'Sign out', danger: true,
-          message: 'Installed apps keep working until they expire.', onok: () => act('sign_out')}), {danger: true}))),
+    accountCard(),
     enterpriseCard(),
     switchCard(),
     onDeviceCard(),
@@ -2820,6 +4048,8 @@ function settingsBody() {
       h('div', {class: 'rows'},
         S.loopback ? kv('Loopback', d.vpn == null ? 'Not checked' : d.vpn ? (d.direct ? 'Not needed now' : 'On') : 'Off')
                    : kv('LocalDevVPN', d.vpn == null ? 'Not checked' : d.vpn ? (d.direct ? 'Not needed now' : 'Connected') : 'Off'),
+        h('button', {class: 'row choice', type: 'button', 'data-k': 'Device IP', onclick: deviceIp}, h('span', {class: 'grow'}, 'Device IP'),
+          h('span', {class: 'meta'}, (S.settings || {}).device_ip || LOOPBACK_IP), icon('chevron', 'muted')),
         toggleRow('pause_vpn', 'Pause to switch VPNs', 'Where Apple is only reached through a VPN of yours: an install stops before ' +
           'the sign-in, for you to turn it on, and again before installing, to go back to ' + (S.loopback ? 'Loopback' : 'LocalDevVPN') + '.',
           (S.settings || {}).pause_vpn, v => { saveSetting({pause_vpn: v}); })),
@@ -2841,12 +4071,14 @@ function settingsBody() {
     card(sectionTitle('person', 'SideStore, AltStore'),
       h('div', {class: 'rows'},
         toggleRow('store_sign_in', 'Open them signed in', 'SideStore installed with your Apple ID opens already signed in. It gets a ' +
-          'token for Apple’s developer portal and your certificate, not your password. A small library added to it moves them into its ' +
-          'Keychain the first time it opens, then deletes the file they came in: open it right after installing it.',
+          'token for Apple’s developer portal and your certificate, not your password. Where it can’t use siboot X’s own sign-in (one ' +
+          'made with this iPhone’s anisette, say), siboot X signs in once more for it: a code the first time, nothing after. A small ' +
+          'library added to it moves them into its Keychain the first time it opens, then deletes the file they came in: open it right ' +
+          'after installing it.',
           (S.settings || {}).store_sign_in !== false, v => { saveSetting({store_sign_in: v}); }),
-        (S.settings || {}).store_sign_in !== false && toggleRow('store_password', 'Hand over the password too', 'AltStore and older ' +
-          'SideStore builds sign in only with the password. siboot X never saves it: a store gets it if you typed it since siboot X ' +
-          'opened, and asks for it otherwise.', (S.settings || {}).store_password === true, v => { saveSetting({store_password: v}); }))),
+        (S.settings || {}).store_sign_in !== false && toggleRow('store_password', 'Hand over the password without asking', 'AltStore and older ' +
+          'SideStore builds sign in only with the password, and siboot X asks before handing it over. On: one you typed since siboot X ' +
+          'opened is handed over without asking. siboot X never saves it.', (S.settings || {}).store_password === true, v => { saveSetting({store_password: v}); }))),
     card(sectionTitle('sliders', 'Install options'),
       meta('The defaults for new installs; the Install tab changes them for one.'),
       h('div', {class: 'rows'},
@@ -2868,6 +4100,9 @@ function settingsBody() {
               : 'siboot X on the Home Screen opens full screen, without Safari’s bars, as BariStore’s icon does.')),
           !STANDALONE && secondary('How', fullScreenPopup, {small: true})))),
     colorsCard(),
+    card(sectionTitle('sound', 'Sounds'), h('div', {class: 'rows'},
+      toggleRow('sounds', 'Sound effects', 'For taps, and when something is done or needs you. Silent Mode mutes them.',
+        (S.settings || {}).sounds, v => { saveSetting({sounds: v}); }))),
     card(sectionTitle('file', 'Storage'),
       meta('The IPAs installed apps are signed from are stored: a refresh that signs an app again needs its IPA. ' +
            'The rest is cache.'),
@@ -2882,6 +4117,7 @@ function settingsBody() {
           onok: async () => { const j = await act('clear_ipas'); if (j.ok) toast(j.message); loadSizes(); }}),
           {danger: true, disabled: busy()}))),
     helpCard(),
+    crashCard(),
     card(sectionTitle('list', 'Log'),
       meta('One block of text to share when something fails. Never includes passwords, codes, tokens or keys; the ' +
            'email and UDID are shortened.'),
@@ -2905,6 +4141,13 @@ function settingsBody() {
                'Custom with the install options kept.'),
         cmdRow('sibootx install IPA --lc', 'Hands the IPA to LiveContainer instead (a link or a file). LiveContainer ' +
                'opens from this page, so siboot X must be running.'),
+        cmdRow('sibootx location PLACE', 'Sets this iPhone’s location: a saved place, an address or 45, 9. sibootx location reset gives its own back.'),
+        cmdRow('sibootx route from PLACE to PLACE', 'Moves along the way there; walk, cycle or drive after it. sibootx route FILE ' +
+               'goes along a GPX file, and sibootx route stop stops.'),
+        cmdRow('sibootx places', 'Lists the saved places; sibootx places add NAME PLACE saves one.'),
+        cmdRow('sibootx pairing save', 'Saves the pairing file; pairing import FILE takes one, pairing apps puts it into your apps.'),
+        cmdRow('sibootx devmode', 'Shows Developer Mode in Settings.'),
+        cmdRow('sibootx loopback', 'Says whether Loopback is on.'),
         cmdRow('sibootx update', 'Puts the published build in place of this one.'),
         cmdRow('sibootx log', 'Prints siboot X’s log, to share when something goes wrong.'),
         cmdRow('sibootx --version', 'Its version.'))),
@@ -2916,7 +4159,7 @@ function settingsBody() {
                    'Apps stay on the iPhone.', onok: async () => { const j = await act('reset'); if (j.ok) toast('siboot X is reset.'); }}),
           {danger: true, disabled: busy()}),
         secondary('Quit siboot X', () => localPopup({title: 'Quit siboot X?', ok: 'Quit', danger: true,
-          message: 'Type sibootx in ' + HOST() + ' to open it again.',
+          message: (S.location.at ? 'This iPhone goes back to its own location. ' : '') + 'Type sibootx in ' + HOST() + ' to open it again.',
           onok: async () => { quit = true; await act('quit'); }}), {danger: true}))),
   ];
 }
@@ -2947,12 +4190,31 @@ function colorsCard() {
     rows('color2', 'Secondary color', 'The page, cards, popups and quiet buttons use a faint shade of it.'));
 }
 
+/** Settings › Crash logs: those iOS keeps of the apps siboot X installs, what each says, and the file. */
+function crashCard() {
+  const show = async c => {
+    const j = await act('crash_log', {name: c.name});
+    if (!j.ok) return;
+    localPopup({icon: 'warn', title: c.app + ' crash', message: crashDate(c), extra: h('pre', {class: 'log'}, j.brief),
+      ok: 'Save the file', onok: () => saveFile(j.file), also: ['Copy', () => copyText(j.brief)]});
+  };
+  return card(sectionTitle('file', 'Crash logs'), taskBox('crashes'),
+    S.crashes && S.crashes.length > 0 && h('div', {class: 'rows'}, S.crashes.map(c =>
+      h('button', {class: 'row choice', type: 'button', 'data-k': c.name, onclick: () => show(c)},
+        h('span', {class: 'grow text'}, h('div', {class: 'strong'}, c.app), h('div', {class: 'meta'}, crashDate(c) + ' · ' + c.why)),
+        icon('chevron', 'muted')))),
+    h('div', {class: 'btns'}, secondary(S.crashes ? 'Look again' : 'Look for crash logs', () => act('crashes'),
+      {icon: 'search', disabled: busy() || !S.device.paired})),
+    meta('Those of ' + HOST() + ' and of the apps siboot X installs, from the last 30 days. Report a problem can send what they say.'));
+}
+const crashDate = c => new Date(c.date * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+
 /** Settings › Help (BariStore 1.3.4): Report a problem or Request or suggestion, written here and opened as a new
  *  GitHub issue on siboot X's repository. The Apple ID, names and the device's name never reach it; the log only with
  *  Send logs. */
 function helpCard() {
   const r = ui.report;
-  const pick = kind => { ui.report = {kind, title: '', text: '', logs: true, sent: null}; render(); };
+  const pick = kind => { ui.report = {kind, title: '', text: '', logs: true, crashes: true, sent: null}; render(); };
   if (!r) {
     return card(sectionTitle('help', 'Help'),
       meta('Something not working, or an idea? It goes to siboot X’s GitHub as a new issue, which you check and ' +
@@ -2962,7 +4224,8 @@ function helpCard() {
   }
   const bug = r.kind === 'bug';
   const send = async () => {
-    const j = await act('report', {kind: r.kind, title: r.title, text: r.text, logs: bug && r.logs});
+    const j = await act('report', {kind: r.kind, title: r.title, text: r.text, logs: bug && r.logs,
+                                  crashes: bug && r.crashes && (S.crashes || []).length > 0});
     if (!j.ok) return;
     r.sent = j;
     toast(j.message, !j.opened && !j.url);
@@ -2977,7 +4240,9 @@ function helpCard() {
       placeholder: bug ? 'What you did, what you expected, what happened.' : 'What it should do, and why.',
       oninput: e => { r.text = e.target.value; }}),
     bug && h('div', {class: 'rows'}, toggleRow('report-logs', 'Send logs', 'The log has no password, token or key.',
-      r.logs, v => { r.logs = v; render(); })),
+      r.logs, v => { r.logs = v; render(); }),
+      (S.crashes || []).length > 0 && toggleRow('report-crashes', 'Send crash logs', 'What the ' + S.crashes.length + ' found below say.',
+        r.crashes, v => { r.crashes = v; render(); })),
     h('div', {class: 'btns'}, primary(r.sent ? 'Make it again' : 'Continue on GitHub', send, {disabled: busy()}),
       r.sent && r.sent.url && !r.sent.opened && h('a', {class: 'btn secondary', href: r.sent.url, target: '_blank',
         rel: 'noopener'}, 'Open GitHub'),
@@ -3190,7 +4455,11 @@ function drawOverlay() {
   } else if (lost >= 3 || (!S && lost >= 1)) {
     sig = shape = 'lost';
     build = () => popup({icon: 'warn', tone: 'warning', title: 'siboot X isn’t answering',
-      body: h('p', {class: 'msg'}, 'Type sibootx in ' + HOST() + '. This page reconnects.'),
+      body: IN_ISH() ? [h('p', {class: 'msg'}, 'iOS stopped iSH, or siboot X has quit.'),
+                        steps(['Open iSH. If siboot X was only stopped, it goes on at once: come back here.',
+                               'If iSH shows its prompt (#), type sibootx.']),
+                        notes(['So that it doesn’t happen again: Settings › Privacy & Security › Location Services › iSH › Always, with Precise Location on. Don’t swipe iSH away.'])]
+                     : h('p', {class: 'msg'}, 'Type sibootx in ' + HOST() + '. This page reconnects.'),
       actions: secondary('Try again', poll)});
   } else if (!S) {
     sig = shape = 'none';
@@ -3241,7 +4510,7 @@ function drawOverlay() {
 function questionPopup(q) {
   const cancel = () => answer(q.id, null);
   if (q.kind === 'signin') {
-    const email = textInput('q-email', {type: 'email', placeholder: 'Apple ID', value: q.email, autocomplete: 'username', inputmode: 'email'});
+    const email = textInput('q-email', {type: 'email', placeholder: 'Apple ID', value: q.email, disabled: !!q.only, autocomplete: 'username', inputmode: 'email'});
     const pass = h('input', {class: 'field input', type: 'password', placeholder: 'Password', autocomplete: 'current-password',
                              'data-key': 'q-pass', enterkeyhint: 'go'});
     const send = () => {
@@ -3295,7 +4564,7 @@ function questionPopup(q) {
                     : [primary(q.button || 'Continue', () => answer(q.id, true)), secondary('Cancel', cancel)]});
   }
   return popup({icon: 'about', title: q.title, body: [q.message && h('p', {class: 'msg'}, q.message), steps(q.steps), notes(q.notes)],
-                actions: [primary(q.button || 'OK', () => answer(q.id, true)), secondary('Cancel', cancel)]});
+                actions: [primary(q.button || 'OK', () => answer(q.id, true)), secondary(q.cancel || 'Cancel', cancel)]});
 }
 
 function pairingPopup() {
@@ -3362,15 +4631,24 @@ function localBuild(l) {
   if (l.loopback && S.loopback) return loopbackPopup();
   let field = null;
   if (l.input) field = h('input', Object.assign({class: 'field input', 'data-key': 'local'}, l.input));
+  let checking = false;
   const ok = async () => {
     const value = field ? field.value : undefined;
-    closeLocal();
+    if (l.check) {              // it stays open until what was typed is right
+      if (checking) return;
+      checking = true;
+      const right = await l.check(value);
+      checking = false;
+      if (!right) return;
+    }
+    if (ui.local === l) closeLocal();
     if (l.onok) await l.onok(value);
   };
   if (field) field.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); });
   return popup({art: l.art, icon: l.art ? null : l.icon || (l.danger ? 'warn' : 'about'), tone: l.danger ? 'negative' : null,
                 title: l.title, body: [l.message && h('p', {class: 'msg'}, l.message), l.steps && steps(l.steps), l.extra, field],
-                actions: [button(l.ok || 'OK', ok, {primary: !l.danger, danger: l.danger}), secondary('Cancel', closeLocal)]});
+                actions: [button(l.ok || 'OK', ok, {primary: !l.danger, danger: l.danger}),
+                          l.also && secondary(l.also[0], () => { closeLocal(); l.also[1](); }), secondary('Cancel', closeLocal)]});
 }
 
 function runPopup() {

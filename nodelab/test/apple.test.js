@@ -100,6 +100,22 @@ test('a wrong password', async () => {
   await assert.rejects(login(new Apple('right'), 'wrong'), gsa.WrongPassword);
 });
 
+test("-20970 is asked again as Xcode, iloader 2.4.8's name", async () => {
+  const apple = new Apple('right'), names = [];
+  const answer = apple.plistPost.bind(apple);
+  apple.plistPost = (url, body, extra = {}) => {
+    const name = extra['X-Apple-Client-App-Name'];
+    names.push([name, body.Request.cpd.capp, body.Request.o]);
+    return answer(url, body, name === 'Xcode' ? extra : null);
+  };
+  assert.strictEqual((await login(apple))[0], 'logged_in');
+  assert.deepStrictEqual(names, [['siboot X', undefined, 'init'], ['Xcode', 'Xcode', 'init'], ['Xcode', 'Xcode', 'complete']]);
+  names.length = 0;
+  apple.plistPost = (url, body, extra) => { names.push(extra['X-Apple-Client-App-Name']); return answer(url, body); };
+  await assert.rejects(login(apple), gsa.WrongPassword);      // a typo in the address: twice, and no more
+  assert.deepStrictEqual(names, ['siboot X', 'Xcode']);
+});
+
 test('what comes next', async () => {
   let s = await login(new Apple('right', { status: { au: 'trustedDeviceSecondaryAuth' } }));
   assert.deepStrictEqual([s[0], s[2]], ['devices', false]);

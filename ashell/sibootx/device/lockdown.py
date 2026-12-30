@@ -152,13 +152,19 @@ class Conn:
         self.send(value)
         return self.recv()
 
-    def close(self):
-        # shutdown first: on Darwin close() leaves a thread blocked in recv
-        # on this socket waiting (the heartbeat's, on `stop`).
+    def hang_up(self):
+        """Ends the connection for a thread that's reading from it, which then
+        closes it. Closed from here as well, right after, Darwin's poll()
+        often doesn't return in that thread: it stayed until its timeout
+        (45 s), on a descriptor another connection could have by then
+        (siboot 2.6.0)."""
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except (OSError, ValueError):
             pass
+
+    def close(self):
+        self.hang_up()
         try:
             self.sock.close()
         except OSError:
@@ -282,6 +288,7 @@ class TlsStream:
         """The next application data. Raises TlsError."""
         while True:
             with self.lock:
+                writing = self.outgoing.pending
                 try:
                     data = self.tls.read(65536)
                 except ssl.SSLWantReadError:
@@ -290,7 +297,9 @@ class TlsStream:
                     data = b""
                 except ssl.SSLError as e:
                     raise TlsError(str(e)) from e
-            if self.outgoing.pending:
+                # What the writer made is the writer's to send: a reader never waits for an iPhone that isn't reading.
+                own = not writing and self.outgoing.pending
+            if own:
                 self._flush()
             if data is None:
                 self._fill()
@@ -378,7 +387,7 @@ class Heartbeat:
 
     def stop(self):
         self.stopping.set()
-        self.conn.close()
+        self.conn.hang_up()         # `_run` closes it
 
 
 _beats = {}

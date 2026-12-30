@@ -4,7 +4,9 @@
 //! X25519 secret from pair-verify. Client side only.
 
 use aes::cipher::generic_array::{typenum::U16, GenericArray};
-use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, BlockEncrypt, KeyInit, KeyIvInit};
+use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, InnerIvInit, KeyInit};
+#[cfg(any(not(feature = "ish"), test))]
+use aes::cipher::BlockEncrypt;
 use hmac::{Hmac, Mac};
 use sha2::Digest;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -141,8 +143,10 @@ enum Cipher {
 pub struct Keys {
     suite: Suite,
     mac: Vec<u8>,
-    key: Vec<u8>,
     cipher: Cipher,
+    /// The same key for iSH, where the tables are many times as fast.
+    #[cfg(feature = "ish")]
+    tables: crate::fast::gcm::Aes,
     seq: u64,
 }
 
@@ -153,6 +157,7 @@ pub struct Keys {
 /// record at a time, most of that work was wasted, and it was most of an
 /// upload's time on a slow CPU. `records`:
 /// (offset of the IV in `buf`, length of the padded plaintext after it).
+#[cfg(any(not(feature = "ish"), test))]
 fn cbc_lockstep<C: BlockEncrypt<BlockSize = U16>>(cipher: &C, buf: &mut [u8], records: &[(usize, usize)]) {
     const AT_ONCE: usize = 8;
     let mut blocks = [GenericArray::<u8, U16>::default(); AT_ONCE];
@@ -177,13 +182,32 @@ fn cbc_lockstep<C: BlockEncrypt<BlockSize = U16>>(cipher: &C, buf: &mut [u8], re
     }
 }
 
+/// `cbc_lockstep` by tables, a record at a time: they gain nothing from more.
+#[cfg(feature = "ish")]
+fn cbc_tables(aes: &crate::fast::gcm::Aes, buf: &mut [u8], records: &[(usize, usize)]) {
+    let word = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("four bytes"));
+    for &(iv, len) in records {
+        let (iv, rest) = buf[iv..iv + 16 + len].split_at_mut(16);
+        let mut last: [u32; 4] = std::array::from_fn(|i| word(&iv[i * 4..i * 4 + 4]));
+        for block in rest.chunks_exact_mut(16) {
+            last = aes.encrypt(std::array::from_fn(|i| last[i] ^ word(&block[i * 4..i * 4 + 4])));
+            for (b, w) in block.chunks_exact_mut(4).zip(last) {
+                b.copy_from_slice(&w.to_le_bytes());
+            }
+        }
+    }
+}
+
 impl Keys {
     fn new(suite: Suite, mac: &[u8], key: &[u8]) -> Keys {
         let cipher = match suite {
             Suite::Aes256Sha384 => Cipher::Aes256(aes::Aes256::new_from_slice(key).expect("a 32-byte key")),
             Suite::Aes128Sha => Cipher::Aes128(aes::Aes128::new_from_slice(key).expect("a 16-byte key")),
         };
-        Keys { suite, mac: mac.to_vec(), key: key.to_vec(), cipher, seq: 0 }
+        Keys { suite, mac: mac.to_vec(), cipher,
+               #[cfg(feature = "ish")]
+               tables: crate::fast::gcm::Aes::new(key),
+               seq: 0 }
     }
 
     /// `data` as records of `kind` (MAC-then-encrypt, a random IV each),
@@ -205,6 +229,9 @@ impl Keys {
             out.extend_from_slice(&mac);
             out.extend(std::iter::repeat_n((pad - 1) as u8, pad));
         }
+        #[cfg(feature = "ish")]
+        cbc_tables(&self.tables, out, &records);
+        #[cfg(not(feature = "ish"))]
         match &self.cipher {
             Cipher::Aes256(c) => cbc_lockstep(c, out, &records),
             Cipher::Aes128(c) => cbc_lockstep(c, out, &records),
@@ -217,11 +244,12 @@ impl Keys {
         }
         let (iv, cipher) = body.split_at(16);
         let mut data = cipher.to_vec();
-        match self.suite {
-            Suite::Aes256Sha384 => cbc::Decryptor::<aes::Aes256>::new_from_slices(&self.key, iv)
-                .unwrap().decrypt_padded_mut::<NoPadding>(&mut data).map_err(|_| io_err("TLS decrypt"))?,
-            Suite::Aes128Sha => cbc::Decryptor::<aes::Aes128>::new_from_slices(&self.key, iv)
-                .unwrap().decrypt_padded_mut::<NoPadding>(&mut data).map_err(|_| io_err("TLS decrypt"))?,
+        let iv = GenericArray::<u8, U16>::from_slice(iv);
+        match &self.cipher {
+            Cipher::Aes256(c) => cbc::Decryptor::<aes::Aes256>::inner_iv_init(c.clone(), iv)
+                .decrypt_padded_mut::<NoPadding>(&mut data).map_err(|_| io_err("TLS decrypt"))?,
+            Cipher::Aes128(c) => cbc::Decryptor::<aes::Aes128>::inner_iv_init(c.clone(), iv)
+                .decrypt_padded_mut::<NoPadding>(&mut data).map_err(|_| io_err("TLS decrypt"))?,
         };
         let pad = *data.last().unwrap() as usize + 1;
         let mac_len = self.suite.mac_len();
@@ -403,6 +431,7 @@ where R: AsyncRead + Unpin, W: AsyncWrite + Unpin
 mod tests {
     //! Interop with OpenSSL's s_server (an independent TLS 1.2 PSK server).
     use super::*;
+    use aes::cipher::KeyIvInit;
 
     async fn against_openssl(cipher: &str) {
         against_openssl_offering(cipher, BOTH, None).await.expect("handshake");
@@ -493,6 +522,28 @@ mod tests {
         }
     }
 
+    /// What is sealed, by either suite and in however many records, opens
+    /// with the crates' ciphers and MACs.
+    #[test]
+    fn sealed_opens() {
+        let data: Vec<u8> = (0..150_000).map(|_| rand::random()).collect();
+        for suite in [Suite::Aes256Sha384, Suite::Aes128Sha] {
+            let (mac, key) = (vec![9; suite.mac_len()], vec![7; suite.key_len()]);
+            let (mut there, mut here) = (Keys::new(suite, &mac, &key), Keys::new(suite, &mac, &key));
+            for len in [1, 15, 16, 1300, 16384, 16385, 70_000, 150_000] {
+                let (mut out, mut got) = (Vec::new(), Vec::new());
+                here.seal_into(CT_DATA, &data[..len], &mut out);
+                let mut rest = &out[..];
+                while !rest.is_empty() {
+                    let n = usize::from(u16::from_be_bytes([rest[3], rest[4]]));
+                    got.extend(there.open(rest[0], &rest[5..5 + n]).unwrap());
+                    rest = &rest[5 + n..];
+                }
+                assert!(got == data[..len], "{suite:?}, {len} bytes");
+            }
+        }
+    }
+
     /// Many records in one write (sealed together) reach OpenSSL intact.
     #[test]
     fn many_records_with_openssl() {
@@ -543,6 +594,15 @@ mod tests {
     #[test]
     fn aes128_sha_with_openssl() {
         crate::rt::block_on(against_openssl("PSK-AES128-CBC-SHA:@SECLEVEL=0"));
+    }
+}
+
+/// Seals `data` as an upload does, for `dev speed`.
+#[cfg(all(feature = "ish", any(debug_assertions, feature = "dev")))]
+pub fn sealing(data: &[u8]) {
+    let mut keys = Keys::new(Suite::Aes128Sha, &[9; 20], &[7; 16]);
+    for part in data.chunks(256 * 1024) {
+        keys.seal_into(CT_DATA, part, &mut Vec::with_capacity(part.len() + 4096));
     }
 }
 

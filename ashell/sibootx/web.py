@@ -33,6 +33,7 @@ import binascii
 import json
 import os
 import pkgutil
+import re
 import socket
 import threading
 import time
@@ -40,7 +41,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import app as app_mod
-from . import ashell, catalog, fullscreen, state, switch
+from . import ashell, catalog, fullscreen, location, maps, routes, sounds, state, switch
 from .apple import anisette
 from .device import direct, wireguard
 from .log import line as log
@@ -50,8 +51,8 @@ CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline
        "frame-ancestors 'none'")
 # iLoader X's art.
 ART = ("SibootLogo", "AppLogo", "SideStoreLogo", "LiveContainerLogo", "MadeiraLogo", "AltStoreLogo", "AppsLogo",
-       "CertsLogo", "EntitlementsLogo", "JITLogo", "PairingLogo", "SourcesLogo", "DownloadsLogo", "DevicesLogo", "ProfilesLogo",
-       "PortalLogo")
+       "CertsLogo", "EntitlementsLogo", "JITLogo", "PairingLogo", "SourcesLogo", "DownloadsLogo", "DevicesLogo", "SideBySideLogo", "ProfilesLogo",
+       "PortalLogo", "LocationLogo")
 HEAD_WAIT = 15      # a request's head must come this soon (browsers open connections ahead of need)
 BODY_WAIT = 60      # an upload that sends nothing for this long has stopped
 PIECE = 4 << 20
@@ -129,6 +130,9 @@ color:#111;background:#f2f2f7}@media(prefers-color-scheme:dark){body{color:#eee;
 h1{font-size:22px}a{color:#2669ed}</style></head><body><h1>siboot X has SideStore's certificate</h1>
 <p>Go back to %s: siboot X asks there before it signs with it.</p>
 <p><a href="/%s/#certs">Open siboot X here</a></p></body></html>"""
+
+
+ACTION_MOST = 8 << 20       # an action's bytes: Customize sends an icon at every size it has
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -217,6 +221,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404)
             return self._send(200, pkgutil.get_data(__package__, "assets/%s.png" % name), "image/png",
                               "private, max-age=86400")
+        picture = re.fullmatch(r"/map/(\d{1,2})/(\d{1,6})/(\d{1,6})\.png", route)
+        if picture:
+            try:
+                png, good = maps.tile(*map(int, picture.groups()))
+            except maps.MapError:
+                return self._send(404)
+            return self._send(200, png, "image/png", "private, max-age=%d" % good)
         if route == "/certificate":
             # SideStore's answer to sidestore://certificate?callback_template=…,
             # opened in Safari while the Picture in Picture keeps siboot X
@@ -231,14 +242,18 @@ class Handler(BaseHTTPRequestHandler):
                 app.note_failure("certs", "Use SideStore's certificate", app_mod.BUSY)
             return self._send(200, CERTIFICATE_PAGE % (ashell.app_name(), web.key), "text/html; charset=utf-8")
         if route == "/api/state":
-            return self._json(app.snapshot())
+            return self._json(app.snapshot(whole=query != "light"))
+        if route == "/api/catalog":
+            return self._json(app.sources_catalog())
         if route == "/api/ping":
             return self._json({"sibootx": True, "boot": app_mod.boot_id(), "busy": app.busy()})
         if route == "/api/icon":
-            # A picture the user chose as an app's icon (app-icons/), by its name.
-            from . import icons
-            name = (urllib.parse.parse_qs(query).get("name") or [""])[0]
-            data = icons.custom_icon(name)
+            # A picture the user chose as an app's icon: by its name (app-icons/), or by the app installed with
+            # it (Customize's).
+            from . import customize, icons
+            asked = urllib.parse.parse_qs(query)
+            its = (asked.get("app") or [""])[0]
+            data = customize.of_installed(its).icon() if its else icons.custom_icon((asked.get("name") or [""])[0])
             if data is None:
                 return self._send(404)
             return self._send(200, data, icons.kind(data) or "image/png")
@@ -282,15 +297,23 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin is not None and origin not in ["http://" + h for h in self._ours()]:
             return self._send(403)
-        route, _ = r
+        route, query = r
         app = self.server.web.app
         if route == "/api/upload":
             return self._json(self._upload(app))
+        if route == "/api/tweak":
+            return self._json(self._tweak(app, dict(urllib.parse.parse_qsl(query))))
+        if route == "/api/route":
+            return self._json(self._way(app, dict(urllib.parse.parse_qsl(query))))
         if route == "/api/hidden":
             # The page went hidden (a beacon): another app came in front (ashell.open_url).
             self._body(1 << 10)
             app.hidden_at = time.time()
             return self._send(204)
+        if route == "/api/sound":
+            self._body(1 << 10)
+            self._send(204)
+            return sounds.play(query)
         if route == "/api/switch":
             # Settings › Switching from another version?: the switch file's
             # text (or a file found in a-Shell's folder) and its password.
@@ -305,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/use":
             self._body(1 << 10)
             return self._json({})
-        body = self._body(1 << 20)
+        body = self._body(ACTION_MOST)
         if body is None:
             return
         if route == "/api/action" and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() == \
@@ -320,17 +343,62 @@ class Handler(BaseHTTPRequestHandler):
     def _upload(self, app):
         """An IPA picked from Files: written to downloads/Custom.ipa a few MB
         at a time (never all in memory), then read for what it is."""
+        if app.busy():
+            return {"ok": False, "message": app_mod.BUSY}
+        d = catalog.downloads_dir()
+        part = os.path.join(d, app_mod.CUSTOM_PART)
+        failure = self._received(part)
+        if failure is None and not catalog.is_zip(part):
+            os.remove(part)
+            failure = "That file isn't an IPA."
+        if failure:
+            return {"ok": False, "message": failure}
+        try:
+            return {"ok": True, "custom": app.set_custom(part)}
+        except Exception as e:
+            return {"ok": False, "message": str(e)}
+
+    def _tweak(self, app, q):
+        """A tweak picked on the Customize page, for the app `q` names."""
+        part = state.path("tweak.part")
+        failure = self._received(part)
+        if failure:
+            return {"ok": False, "message": failure}
+        try:
+            return dict(app.customizer.add_tweak(app_key(q), q.get("name", ""), part), ok=True)
+        except Exception as e:
+            log("customize: %s: %s" % (q.get("name"), e))
+            return {"ok": False, "message": app_mod.words(e)}
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+
+    def _way(self, app, q):
+        """A route picked on the Location page."""
+        part = state.path("route.part")
+        failure = self._received(part)
+        if failure:
+            return {"ok": False, "message": failure}
+        try:
+            with open(part, "rb") as f:
+                return dict(app.location.load(f.read(), os.path.basename(q.get("name") or "route")), ok=True)
+        except Exception as e:
+            log("location: a route wasn't read: %s" % e)
+            return {"ok": False, "message": app_mod.words(e)}
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+
+    def _received(self, part):
+        """Writes the file sent to `part` a few MB at a time (never all in
+        memory); why it couldn't, with nothing left of it, or None."""
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = 0
         if n <= 0:
-            return {"ok": False, "message": "The file is empty."}
-        if app.busy():
-            return {"ok": False, "message": app_mod.BUSY}
-        d = catalog.downloads_dir()
-        os.makedirs(d, exist_ok=True)
-        part, dest = os.path.join(d, "Custom.part"), os.path.join(d, "Custom.ipa")
+            return "The file is empty."
+        os.makedirs(os.path.dirname(part), exist_ok=True)
         self.connection.settimeout(BODY_WAIT)
         received, failure = 0, None
         with open(part, "wb") as f:
@@ -348,17 +416,9 @@ class Handler(BaseHTTPRequestHandler):
                     failure = "Couldn't save the file (is the iPhone full?)."
                     break
                 received += len(piece)
-        if failure is None and not catalog.is_zip(part):
-            failure = "That file isn't an IPA."
         if failure:
             os.remove(part)
-            return {"ok": False, "message": failure}
-        os.replace(part, dest)
-        try:
-            return {"ok": True, "custom": app.set_custom(dest)}
-        except Exception as e:
-            os.remove(dest)
-            return {"ok": False, "message": str(e)}
+        return failure
 
 
 class Share:
@@ -475,6 +535,16 @@ def _s(r, k):
     return v if isinstance(v, str) else ""
 
 
+def _dict(r, k):
+    v = r.get(k)
+    return v if isinstance(v, dict) else {}
+
+
+def app_key(r):
+    """The app a page of Customize is for: "custom", or one of iLoader X's builds."""
+    return catalog.from_key(_s(r, "app")) or catalog.CUSTOM
+
+
 def _index(r, k):
     v = r.get(k)
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
@@ -508,6 +578,35 @@ def switch_in(app, r):
     return done
 
 
+def locate(app, r, task):
+    """A tap on Tools › Location (location.py)."""
+    x, do, at, name, number = app.location, _s(r, "do"), r.get("at"), _s(r, "name"), _index(r, "id") or 0
+    if do == "set":
+        moved = x.move(at, name)
+        return {"ok": True, "message": moved} if moved else \
+            task("location", location.TITLE, lambda _: x.set(at, name))
+    if do in ("travel", "file"):        # a command's (commands.py)
+        return task("location", location.TITLE, lambda _: x.ask(r))
+    if do == "play":
+        return task("location", location.TITLE, lambda _: x.play())
+    if do == "find":
+        return task("location", "Plan a route", lambda _: x.find_route())
+    if do == "way":
+        return dict(x.drawn(), ok=True)
+    if do == "search":
+        text = _s(r, "text").strip()
+        typed = routes.coordinate(text)
+        return {"ok": True, "found": [{"at": list(typed), "name": "", "where": ""}] if typed else maps.search(text)}
+    return {"ok": True, "message": {
+        "reset": x.reset, "pause": x.pause, "resume": x.resume, "stop": x.stop, "drop": x.drop,
+        "choose": lambda: x.choose(_s(r, "mode"), r.get("from_here"), _s(r, "speed"), _s(r, "end")),
+        "stop_add": lambda: x.add_stop(at, name), "stop_remove": lambda: x.remove_stop(number),
+        "stop_move": lambda: x.move_stop(number, -1 if r.get("up") is True else 1), "stops_clear": x.clear_stops,
+        "place_save": lambda: x.save_place(name, at) and None, "place_rename": lambda: x.rename_place(number, name),
+        "place_delete": lambda: x.delete_place(number),
+    }[do]() or ""}
+
+
 def action(app, r, web):
     """What a tap on the page asks for. Long work runs as a task, and the page
     follows it in the state."""
@@ -522,7 +621,10 @@ def action(app, r, web):
             # Options: the theme, the black background, Full screen, Quick refresh and the install defaults
             # (BariStore's).
             before = state.settings()
-            state.save_settings(r.get("settings") if isinstance(r.get("settings"), dict) else {})
+            patch = dict(r.get("settings")) if isinstance(r.get("settings"), dict) else {}
+            if isinstance(patch.get("device_ip"), str):
+                app.set_loopback_ip(patch.pop("device_ip"))
+            state.save_settings(patch)
             after = state.settings()
             if after["full_screen"] != before["full_screen"]:
                 return {"ok": True, "own": web.full_screen(after["full_screen"], after["theme"])}
@@ -558,6 +660,21 @@ def action(app, r, web):
         if a == "answer":
             value = r.get("value")
             return {"ok": app.answer(_index(r, "id") or 0, value)}
+        if a == "location":
+            return locate(app, r, task)
+        if a == "customize":
+            return dict(app.customizer.open(app_key(r)), ok=True)
+        if a == "customize_get":
+            key = app_key(r)
+            return task("customize", "Downloading %s" % catalog.SHORT[key], lambda x: x.customizer.fetch(key))
+        if a == "customize_set":
+            return dict(app.customizer.set(app_key(r), _dict(r, "choices")), ok=True)
+        if a == "customize_icon":
+            return dict(app.customizer.set_icon(app_key(r), _dict(r, "pictures")), ok=True)
+        if a == "customize_entitlements":
+            return dict(app.customizer.set_entitlements(app_key(r), _s(r, "name"), _s(r, "data")), ok=True)
+        if a == "customize_reset":
+            return dict(app.customizer.reset(app_key(r)), ok=True)
         if a == "custom_link":
             url = _s(r, "url").strip()
             return task("install", "Downloading the IPA", lambda x: x.custom_from_link(url))
@@ -685,7 +802,12 @@ def action(app, r, web):
             key, index = _s(r, "key"), _index(r, "index") or 0
             return task("install", "Downloading from the source", lambda x: x.source_download(key, index))
         if a == "sign_out":
-            app.sign_out()
+            app.sign_out(_s(r, "email"))
+            return ok
+        if a == "account_add":
+            return task("settings", "Add an Apple ID", lambda x: x.add_account())
+        if a == "account_use":
+            app.use_account(_s(r, "email"))
             return ok
         if a == "forget_team":
             app.forget_team()
@@ -824,8 +946,12 @@ def action(app, r, web):
             return {"ok": True, "message": app.report(a == "checks")}
         if a == "report":
             out = app.report_issue("bug" if _s(r, "kind") == "bug" else "idea", _s(r, "title"), _s(r, "text"),
-                             r.get("logs") is True)
+                                   r.get("logs") is True, r.get("crashes") is True)
             return dict(out, ok=True)
+        if a == "crashes":
+            return task("crashes", "Looking for crash logs", lambda x: x.find_crashes())
+        if a == "crash_log":
+            return dict(app.crash_log(_s(r, "name")), ok=True)
         if a == "open_shortcuts":
             return {"ok": app.open_app("shortcuts://")}
         if a == "quit":

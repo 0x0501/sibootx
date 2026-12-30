@@ -19,7 +19,9 @@
 > keeps several certificates of your own and has Mobile Data Mode through Clash Meta apps that take every
 > route, quicker and after a restart too ([below](#whats-new-in-192)), 1.10.0 reaches the iPhone without a
 > VPN with a Lockdown pairing file and has SideInstaller 2.7.0's changes ([below](#whats-new-in-1100)), 1.10.1 has a developer portal and makes
-> anisette on the iPhone itself ([below](#whats-new-in-1101)), and it
+> anisette on the iPhone itself ([below](#whats-new-in-1101)), 1.10.2 signs and sends with far less work for iSH, watches
+> that iOS keeps it running behind Safari, and has Customize, Side by Side and Location
+> ([below](#whats-new-in-1102)), and it
 > keeps the iPhone through an install (a tunnel that goes is opened again and the upload goes on where it
 > stopped), with iLoader X 1.6's JIT ([below](#whats-new-in-140)).
 
@@ -43,14 +45,111 @@ runs Alpine Linux for x86 by emulating it.
 > for rootshell doesn't run in it, so on an iPhone kept up to date iSH is
 > where siboot X runs.
 
+## What's new in 1.10.2
+
+Faster installs, a page that always answers, iSH kept running behind Safari, a sign-in Apple takes the first time, and
+all of siboot X 2.11.2 for a-Shell. What has run on an iPhone and what hasn't is [below](#whats-been-tested).
+
+### Much less work for the iPhone
+
+iSH emulates its processor, and what siboot X calculates (hashes, encryption, compression) costs many times what it would
+in an app. On an iPhone, iLoader X went over at 0.5 MB/s before this and at 3.9 MB/s after.
+
+| In iSH's own code, on a Linux computer (not an iPhone) | Before | 1.10.2 |
+|---|---|---|
+| Encrypting what goes to the iPhone, Direct Connection (AES-128-GCM) | 0.35 MB/s | 5.7 MB/s |
+| Hashing an app's pages (SHA-256) | 1.1 MB/s | 5.1 MB/s |
+| Signing and packing iLoader X, the first time: processor time | 82 s | 56 s, on three threads |
+| The same IPA again | 82 s | 10 s |
+| iLoader X, signed | 30.2 MB | 27.1 MB |
+
+- **Encryption by tables**, for Direct Connection, Loopback's tunnel and every download and sign-in.
+- **Four pages, or four files, hashed at a time**, and signing on three threads.
+- **What didn't change isn't packed again.** Signing changes the beginning and the end of an executable: what lies
+  between goes into the signed IPA as it was packed. That's quicker, and there's less to send.
+- **An IPA already signed is remembered.** A refresh, or a second try, of the same file hashes only what changed. An
+  install iOS refuses makes siboot X forget it, and the next one starts from nothing.
+- **Pauses.** After 45 seconds of the processor in a minute, siboot X rests in between. iOS is said to end apps that use
+  more than 80 % for a minute in the background; Apple documents no figure, and whether that's what stopped iSH in the
+  middle of an install isn't known.
+
+The calculations that use the processor's SSE2 are checked against the usual ones as siboot X starts using them: iSH gets
+a few of its instructions wrong, and where a result differs siboot X goes on the slow way and the log says so.
+
+### A page that always answers
+
+**The page is answered while an app is being signed.** Until now siboot X took the page's requests only once the signing
+was done, half a minute later, and the page said it had stopped until Try again. In iSH's own code, on a computer: no
+answer in more than a minute before, one in 0.2 seconds now, 1.6 at most.
+
+### iSH kept running behind Safari
+
+iOS lets iSH run in the background only while iSH reads the location, and iSH has no other way to ask. siboot X keeps that
+going now where it used to stop by itself, and says so when it can't:
+
+- iOS pauses the location of an iPhone that lies still, and iSH never asks for it again: siboot X does, within seconds.
+- The terminal says **iSH keeps running behind Safari** once a position has come, or what to turn on. The page shows the
+  same at the top for as long as iOS would stop iSH, and for how long it did (30 seconds or more; the log has the shorter
+  ones, and how much of the processor siboot X had used).
+- When iSH has been stopped, the page says "siboot X isn't answering" within about 20 seconds, instead of waiting for ever.
+- An iPhone that says nothing for a minute counts as a lost connection; before, siboot X waited for it without an end.
+- With Direct Connection set up, a task that can't reach the iPhone says to join Wi-Fi or turn on Personal Hotspot, not
+  only Loopback, which is the backup.
+
+It needs **Settings › Privacy & Security › Location Services › iSH**: **Always**, with **Precise Location** on. No app can
+turn those on for you, and without them iOS stops iSH whatever siboot X does. Don't swipe iSH away either. The location is
+only used to stay awake: nothing is kept or sent. iOS can still stop iSH now and then, and an install goes on from there.
+
+### As siboot X 2.11.2 for a-Shell
+
+[How each works](../ashell/README.md#whats-new-in-2112), written again in Rust, with the same words on the page:
+
+- **Sign-in that Apple takes the first time**: a new anisette identity is made with a serial number shaped like a Mac's,
+  as [iloader](https://github.com/nab138/iloader) found, so -29004 no longer comes (20 of 20 new identities taken, 1 of
+  21 without it, with made-up accounts). When Apple answers siboot X's own name with -20970, it's asked once more as
+  Xcode, before the password is sent. Sign-ins that work go on as they are. Everyone's identities say that same number:
+  the day Apple refuses it, the next ones are made without it, after two refused in a sign-in or at once when Apple
+  won't make one with it (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1 and SideInstaller). What Apple says
+  while an identity is made is now in the message.
+- **SideStore's own sign-in passes too**, for the day it needs one: after **Not now**, or signed out. The install saves in
+  SideStore the serial number of the identity it's given, or `C02000000000` when it's given none: without one Apple
+  refuses (-29004) nearly every identity it makes (from [siboot](https://github.com/FrizzleM/siboot) 2.6.1). SideStore
+  0.7.0 throws such settings away at its first launch; SignInCourier puts them back ([more](../ashell/README.md#sidestore-and-altstore-open-signed-in)).
+- **Very large sources**: a source with thousands of apps (11,000 in SideInstaller's #280) froze the page. It now shows 60
+  apps at first, with **Show more** and a search, and asks for the list only when it changed, no longer every second (ten
+  megabytes each time with that source; now a few kilobytes).
+- **Installs over Direct Connection on iOS 28** no longer stop: one packet in each TLS record, at most 64 KB on its way,
+  and a tunnel that falls silent is given up after 10 seconds, the upload going on over a new one from what the iPhone has.
+- **Customize** (Install tab, a build › Customize): an app's name, icon, version, tweaks and what it declares, changed
+  before it's signed and kept for its refreshes. The icon, the name, the identifier, the minimum iOS and the app's files
+  in Files are only there now, no longer in Install options ([what moved](../ashell/README.md#install-options-and-customize)).
+  A tweak that hooks with Substrate gets [ElleKit](../rootshell/THIRD_PARTY_NOTICES.md#ellekit).
+- **Tools › Side by Side** sets up someone else's iPhone step by step.
+- **Tools › Location**: this iPhone's location on a map, saved places, and routes along streets or from a file. It lasts
+  while siboot X runs, which doesn't quit by itself meanwhile. The map, the search and the routes come from
+  [public servers](../rootshell/THIRD_PARTY_NOTICES.md#the-map-in-tools--location), which see what's asked of them.
+- **Several Apple IDs** (Settings › Apple IDs), each refreshing the apps it signed.
+- **Crash logs** (Settings): those of the apps siboot X installs, read over the tunnel, to look at, save or send with a
+  report.
+- **Sounds** (Settings › Sound effects, on to begin with): played by the page.
+- **Signing**: 64-bit universal files (`fat64`) are signed, LiveContainer2 and LiveContainer3 share apps with LiveContainer,
+  and [BariStore](https://github.com/barismd/BariStore) 1.7.2's fixes: a library whose signature is damaged is signed, not
+  left out; a refresh signs an app again when another tool installed it since; an anisette server that doesn't answer in
+  time is asked once more.
+- **Downloads that go on where they stopped**, the new [commands](#running-it), a log without UDIDs, Apple IDs or
+  names, and **Settings › Backup connection › Device IP**.
+
 ## What's new in 1.10.1
 
 As siboot X 2.11.1 for a-Shell ([how each works](../ashell/README.md#whats-new-in-2111)), with the same words on the page:
 
 - **Tools › Developer portal**: the team's devices, App IDs and app groups; registers a device, creates and deletes App
   IDs and app groups, saves an App ID's provisioning profile as a file.
-- **SideStore and AltStore open signed in** (Settings › SideStore, AltStore): with the developer-portal token where the
-  build takes one; with the password only when you allowed it and typed it since siboot X opened.
+- **SideStore and AltStore open signed in** (Settings › SideStore, AltStore): with a developer-portal token where the
+  build takes one; with the password only when you allow it. Since 1.10.2 the token comes from a sign-in made for the
+  store, as SideStore 0.7.0 can't use siboot X's: Apple sends one more code, once
+  ([how](../ashell/README.md#sidestore-and-altstore-open-signed-in)). It worked on an iPhone from a-Shell, for
+  SideStore inside LiveContainer; from iSH it hasn't been tried yet.
 - **Anisette made on this iPhone** (Settings › Anisette server), beside the servers and only when chosen: macOS's own
   ADI daemon, downloaded from Apple and run by `../rootshell/mac-adi`, iLoader X's x86-64 interpreter in Rust. In iSH
   that's one emulator inside another, on a thread of its own so that the page goes on; how long a code takes on an
@@ -406,7 +505,7 @@ As siboot X 2.10.0 for a-Shell ([details](../ashell/README.md#whats-new-in-2100)
   to the Wi-Fi's broadcast address and to every address of the subnet, as iSH can't join a multicast
   group; rootshell asks the mDNS group. Another iPhone's files are in `~/.sibootx/devices/<UDID>/`.
 - **Install options** for the app's Info.plist: a name, every device (UISupportedDevices left out),
-  Documents in Files, a minimum iOS.
+  Documents in Files, a minimum iOS (since 1.10.2 all but every device are in Customize).
 - **Tools › Profiles**, a new tool: the iPhone's provisioning profiles, and Remove for those that
   can go.
 - **`sibootx install IPA [--lc]`** in iSH's terminal.
@@ -755,7 +854,7 @@ Everything [siboot X for a-Shell](../ashell#readme) 2.3.0 took from BariStore 1.
   (network, tunnel, anisette, a test sign-in: one block of text to share, without passwords or keys);
   **Reset siboot X**; and an install that stopped half-way (iSH closed) is said at the next start.
 - **Install options** (Install tab) and **an app's own** (My apps): remove extensions, Increased
-  Memory Limit off, a custom App ID, your own icon, LiveContainer2 / LiveContainer3 copies; **Sign
+  Memory Limit off, an App ID to reuse, your own icon (My apps), LiveContainer2 / LiveContainer3 copies; **Sign
   again** applies a change.
 - **Updates** (My apps): apps from your sources update over themselves (App ID, data and options
   kept), one by one or **Update all**; a beta track per app when its source has one; a newer siboot X
@@ -796,8 +895,8 @@ Needs iOS 27 or later, Wi-Fi (once paired, mobile data too, with Clash Mi or Cla
    ([the same Loopback.yaml](https://iamgasgass.github.io/iLoaderX/loopback.html#clashmeta)), or turn it on in
    WireGuard. siboot X shows WireGuard's way when it's off (Settings › Backup connection › **Set up Loopback**
    too). LocalDevVPN, taken down from the App Store, still works where it's installed.
-3. **Location for iSH: Always.** iSH asks the first time siboot X starts; or
-   Settings › Privacy & Security › Location Services › iSH. It's what keeps
+3. **Location for iSH: Always, with Precise Location on.** iSH asks the first time siboot X starts (tap **Allow While
+   Using App**), then choose **Always** in Settings › Privacy & Security › Location Services › iSH. It's what keeps
    siboot X running while you're in Safari, Files or Settings. siboot X reads
    the location only to stay awake: nothing is kept or sent.
 4. **Local Network:** tap **Allow** when iSH asks.
@@ -838,6 +937,11 @@ command in `/usr/local/bin`.
 | `sibootx openjit lc APP` | Opens an app inside LiveContainer with JIT at once (APP: its identifier, as Tools › JIT › In LiveContainer shows it); a script name after it picks the script. |
 | `sibootx install IPA` | Signs and installs an IPA, by its https link or a file, as the Install tab's Custom with the install options kept; through the running siboot X when there is one, else without the page ([more](#whats-new-in-190)). |
 | `sibootx install IPA --lc` | Hands the IPA to LiveContainer instead (a link or a file). LiveContainer opens from siboot X's page, so siboot X must be running: open it, then run this again. |
+| `sibootx location PLACE` | Sets this iPhone's location: a saved place's name, an address, or coordinates; `location` alone says where it's set, `location reset` gives its own back. With no siboot X running, the command holds it until Ctrl-C. |
+| `sibootx places` | The saved places; `places add NAME PLACE`, `places remove NAME`. |
+| `sibootx route from PLACE to PLACE` | Moves along streets, `walk`, `cycle` or `drive` after it; `route FILE [SPEED]` goes along a GPX, KML, GeoJSON or CSV file, `route stop` stops. |
+| `sibootx pairing save [FOLDER]` | Saves the pairing file; `pairing import FILE` takes one, `pairing apps` puts it into the apps that use it. |
+| `sibootx devmode`, `sibootx loopback` | Shows Developer Mode in Settings; says whether Loopback is on. |
 | `sibootx update` | Puts the published build in place of this one (also About › Check for updates). |
 | `sibootx expiry` | Prints when the apps siboot X installed expire, soonest first; `--json` for a Shortcut. |
 | `sibootx log` | Prints siboot X's log. |
@@ -890,6 +994,13 @@ rather than zlib-rs's (which also picks SIMD by CPUID: the `zlib-rs` feature,
 on for rootshell, off here) and TLS is rustls with RustCrypto's pure-Rust
 provider, no assembly. It's a static musl binary: iSH needs no package.
 
+`src/fast` is the exception: SHA-1, SHA-256 and GCM's hash with SSE2, in functions of their own. Every SSE2 instruction
+was run in iSH and on a real processor, and iSH gets these wrong: shifts by a register's count, `shufps` and `shufpd`,
+`movhlps`, `movlhps` and `movmskps`. The compiler picks some of them by itself to move words between lanes, so lanes are
+taken apart in functions built without SSE2. Each kernel checks itself against RustCrypto the first time (`sound`).
+
+`--features ish,dev` adds `sibootx dev speed`, what each calculation does in a second, and `sibootx dev sign`.
+
 The `ish` feature changes, against rootshell's build: pairing is a file
 import (`app.rs`, `pairing_question`); sockets are the system's
 (`src/rootshell/native.rs`, as in tests), with TLS in `src/rootshell/tls.rs`
@@ -908,7 +1019,7 @@ dependency tree is the same, its features the same.
 
 ## Tests
 
-Rootshell's 81 tests and 3 of the DNS code, three ways:
+Rootshell's tests and iSH's own, three ways:
 
 ```sh
 cargo test --no-default-features --features ish
@@ -923,7 +1034,7 @@ shell, as in the app: iSH's Linux build crashes when PID 1 exits with
 threads blocked, which can't happen in the app):
 
 ```sh
-mkdir -p root/bin root/tmp && cp target/i586-unknown-linux-musl/release/deps/siboot-<hash> root/bin/siboot-tests
+mkdir -p root/bin root/tmp && cp target/i586-unknown-linux-musl/release/deps/sibootx-<hash> root/bin/siboot-tests
 cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 --skip openssl \
   --skip csr_verifies --skip signature_in_one_pass --skip redirects_chunks --skip a_lost_connection \
   --skip signs_and_packs --skip opens_ours_and_openssls'
@@ -931,6 +1042,17 @@ cd root && ../ish/build/ish -r . /bin/sh -c '/bin/siboot-tests --test-threads=1 
 
 ## What's been tested
 
+- **siboot X 1.10.2 for iSH** (28 December 2026): on an iPhone with iOS 27, over Direct Connection, with builds made on
+  the way to this version: iLoader X signed in 33 seconds, pauses included, was sent at 3.9 MB/s and installed. iOS
+  stopped iSH during the installs of the builds before that one, once for 117 seconds, and each went on from where it was;
+  not in the last one, where the page lost siboot X while it signed. **Not yet run on an iPhone:** the page's answers
+  while it signs, the later pauses, and Side by Side, Customize, Location, crash logs and several Apple IDs. On Linux:
+  every test; the page asked every 0.6 seconds while iSH's own code signs iLoader X; in the same code, for x86 and for
+  ARM64 as on an iPhone, the tests of the new calculations; the new pages in Chromium, served by the i586 binary, with
+  stand-ins for the map's servers.
+  The Sources page with 11,000 made-up apps in Chromium; making identities without the serial number, on a made-up Apple
+  that refuses it (the real one takes it); what SideStore is set to and the library it carries, on made-up ones. None has
+  run on an iPhone yet.
 - **siboot X 1.10.1 for iSH** (26 December 2026): on Linux, then confirmed working on an iPhone by its owner, as said
   [above](#whats-new-in-1101).
 - **siboot X 1.10.0 for iSH** (25 December 2026): confirmed working on an iPhone, Direct Connection included. On

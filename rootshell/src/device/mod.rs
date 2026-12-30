@@ -3,6 +3,7 @@
 
 pub mod jit;
 pub mod direct;
+pub mod dvt;
 pub mod lockdown;
 pub mod rppairing;
 pub mod services;

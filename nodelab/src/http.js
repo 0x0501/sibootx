@@ -17,9 +17,11 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const resources = require('./resources');
 const sock = require('./sock');
+const { job } = require('./util');
 
 class HttpError extends Error {
-  constructor(message, timeout = false) { super(message); this.timeout = timeout; }
+  /** `final`: asking again would only get the same (an address that isn't one, a certificate that isn't trusted). */
+  constructor(message, timeout = false, final = false) { super(message); this.timeout = timeout; this.final = final; }
 }
 
 function derToPem(der) {
@@ -105,7 +107,9 @@ class Response {
   /** The next piece of the body (an empty Buffer at its end). */
   async chunk(size = 1 << 20, ms = 60000) {
     try {
-      return await this.reader.readSome(size, ms);
+      const piece = await this.reader.readSome(size, ms);
+      if (!piece.length && this.stopped) throw new Error('it was stopped');       // not the end of the body
+      return piece;
     } catch (e) {
       this.close();
       throw new HttpError('the answer broke off: ' + cause(e), e.name === 'TimeoutError' || e instanceof Error && /timed out/.test(e.message));
@@ -127,6 +131,12 @@ class Response {
     }
   }
   close() { try { this.res.destroy(); } catch (e) { /* gone */ } }
+
+  /** A Cancel of the install or task this belongs to ends it, in the middle of a piece too. */
+  stoppable() {
+    const its = job.getStore();
+    if (its && its.cancel) its.cancel.wait().then(() => { this.stopped = true; this.close(); });
+  }
 }
 
 /** A stream looks enough like a socket for sock.Conn. */
@@ -160,9 +170,9 @@ class Client {
     if (typeof body === 'string') body = Buffer.from(body);
     for (let i = 0; i <= redirects; i++) {
       let u;
-      try { u = new URL(url); } catch (e) { throw new HttpError('not a web address: ' + String(url).slice(0, 80)); }
+      try { u = new URL(url); } catch (e) { throw new HttpError('not a web address: ' + String(url).slice(0, 80), false, true); }
       if (!['http:', 'https:'].includes(u.protocol) || !u.hostname) {
-        throw new HttpError('not a web address: ' + String(url).slice(0, 80));
+        throw new HttpError('not a web address: ' + String(url).slice(0, 80), false, true);
       }
       const resp = await this.send(u, method, headers, body, timeout, url);
       if (follow && [301, 302, 303, 307, 308].includes(resp.status) && resp.headers.get('Location')) {
@@ -174,7 +184,7 @@ class Client {
       }
       return resp;
     }
-    throw new HttpError('too many redirects');
+    throw new HttpError('too many redirects', false, true);
   }
 
   send(u, method, headers, body, timeout, url, attempt = 0) {
@@ -198,7 +208,7 @@ class Client {
           this.send(u, method, headers, body, timeout, url, 1).then(resolve, reject);
           return;
         }
-        reject(new HttpError(cause(e), e.code === 'ETIMEDOUT'));
+        reject(new HttpError(cause(e), e.code === 'ETIMEDOUT', /CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(e.code || '')));
       });
       req.end(body || undefined);
     });

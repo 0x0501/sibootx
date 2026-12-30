@@ -82,7 +82,16 @@ const DEFAULTS = { theme: 'system', oled: false, increased_memory: true, remove_
   // store_sign_in: a SideStore or AltStore installed here opens signed in (courier.js); store_password: with the
   // password, for those that take only that. anisette_before: the server to go back to from this iPhone's own engine.
   // anisette_client: what that engine says it is (apple/clientconfig.js); keep_anisette_client: a reset of adi.pb leaves it.
-  store_sign_in: true, store_password: false, anisette_client: {}, keep_anisette_client: true };
+  // sounds: the page's sound effects; device_ip: where the loopback finds this iPhone ('': 10.7.0.1), for a LocalDevVPN
+  // whose addresses were changed.
+  store_sign_in: true, store_password: false, anisette_client: {}, keep_anisette_client: true, device_ip: '', sounds: true };
+
+/** The IPv4 address typed ("10.7.0.1/32" too), or ''. With commas too: in many countries that's all an iPhone's number
+ *  keyboard has. */
+function ipv4(text) {
+  const m = /^((?:\d{1,3}\.){3}\d{1,3})(?:\/\d+)?$/.exec(text.trim().replace(/,/g, '.')), parts = m ? m[1].split('.').map(Number) : [256];
+  return Math.max(...parts) < 256 ? parts.join('.') : '';
+}
 
 function typeOf(v) { return Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v; }
 
@@ -98,6 +107,7 @@ function settings() {
   const s = JSON.parse(JSON.stringify(DEFAULTS));
   try { merge(s, JSON.parse(fs.readFileSync(p('settings.json'), 'utf8'))); } catch (e) { /* defaults */ }
   if (!['system', 'light', 'dark'].includes(s.theme)) s.theme = 'system';
+  s.device_ip = ipv4(s.device_ip);
   for (const k of ['color', 'color2']) if (!/^[0-9A-Fa-f]{6}$/.test(s[k])) s[k] = '';
   return s;
 }
@@ -109,5 +119,5 @@ function saveSettings(patch) {
   return s;
 }
 
-module.exports = { home, rootFolder, path: p, exports: exports_, removeTree, writePrivate, readText,
+module.exports = { home, rootFolder, path: p, exports: exports_, removeTree, writePrivate, readText, ipv4,
   DEFAULTS, settings, saveSettings };

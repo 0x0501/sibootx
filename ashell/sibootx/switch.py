@@ -220,6 +220,7 @@ def forget_current():
     """siboot X's own files the switch replaces (the reset list): whatever was
     set up here before is gone, the downloads stay."""
     from . import enterprise, icons
+    from .apple import accounts
     for name in EXACT + ("signing-key.previous.der", "anisette-choice", "host.plist", "lc-apps.json"):
         try:
             os.remove(state.path(name))
@@ -227,10 +228,11 @@ def forget_current():
             pass
     try:
         for name in os.listdir(state.home()):
-            if name.startswith("anisette-"):
+            if name.startswith(("anisette-", "store-sign-in-")):
                 os.remove(state.path(name))
     except OSError:
         pass
+    accounts.forget_all()
     state.remove_tree(icons.custom_dir())
     enterprise.forget()
 

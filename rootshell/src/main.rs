@@ -17,25 +17,35 @@
 mod app;
 mod apple;
 mod catalog;
+mod commands;
 mod courier;
+mod crashes;
+mod customize;
 mod der;
+mod deb;
 mod device;
 mod devices;
 mod doctor;
 mod enterprise;
 mod expiry;
+#[cfg(feature = "ish")]
+mod fast;
 mod handoff;
 mod http;
 mod install;
 mod ios;
 mod lcapps;
 mod log;
+mod location;
+mod maps;
 mod mdns;
 mod net;
 mod netlinks;
 mod pairing;
+mod planner;
 mod png;
 mod rootshell;
+mod routes;
 mod rt;
 mod sign;
 mod siphash;
@@ -43,6 +53,9 @@ mod sources;
 mod srp;
 mod state;
 mod switch;
+#[cfg(test)]
+mod testweb;
+mod tweaks;
 mod update;
 mod web;
 
@@ -86,6 +99,29 @@ sibootx install IPA [--lc]
                  LiveContainer
 sibootx expiry [--json]
                  when apps expire
+sibootx location [PLACE | reset]
+                 where it is, or
+                 set it: a saved
+                 place, 45, 9 or
+                 a search
+sibootx places [add NAME PLACE |
+                remove NAME]
+                 the saved places
+sibootx route FILE [SPEED]
+                 move as in a file
+                 (walk, cycle,
+                 drive, recorded)
+sibootx route [from PLACE]
+        to PLACE [SPEED]
+sibootx route stop
+sibootx pairing save [FOLDER]
+sibootx pairing import FILE
+sibootx pairing apps
+                 put it into your
+                 apps
+sibootx devmode  show Developer
+                 Mode in Settings
+sibootx loopback on or off
 sibootx update   update siboot X
 sibootx log      print the log
 sibootx --version";
@@ -102,6 +138,8 @@ enum Command {
     /// openjit lc APP [script]`, an app inside LiveContainer (its identifier
     /// as Tools › JIT › In LiveContainer shows it).
     OpenJit { app: String, script: Option<String>, lc: bool },
+    /// The others (commands.rs), with their words.
+    Other(Vec<String>),
     /// `sibootx install IPA [--lc]`: an IPA, by its link or a file, signed
     /// and installed as the Install tab's Custom, or handed to LiveContainer.
     InstallIpa { target: String, lc: bool },
@@ -140,6 +178,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             .ok_or_else(|| "install takes an IPA's https link or a file, and --lc to put it in LiveContainer".into()),
         ["expiry"] => Ok(Command::Expiry { json: false }),
         ["expiry", "--json"] => Ok(Command::Expiry { json: true }),
+        [first, ..] if commands::KNOWN.contains(first) => Ok(Command::Other(args.to_vec())),
         ["-V" | "--version"] => Ok(Command::Version),
         ["-h" | "--help" | "help"] => Ok(Command::Help),
         ["verify", file, sha] => Ok(Command::Verify { file: file.to_string(), sha256: sha.to_ascii_lowercase() }),
@@ -160,7 +199,7 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("--join") {
         return rt::block_on(join(&args[1..]));
     }
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "dev"))]
     if args.first().map(String::as_str) == Some("dev") {
         return match dev(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
@@ -271,6 +310,13 @@ fn main() -> ExitCode {
             code
         }),
         Ok(Command::InstallIpa { target, lc }) => rt::block_on(install_ipa(target, lc)),
+        Ok(Command::Other(words)) => rt::block_on(async move {
+            let there = match Running::load() {
+                Some(r) if answers(&r).await => Some(r),
+                _ => None,
+            };
+            commands::run(&words, there).await
+        }),
         Ok(Command::Update) => rt::block_on(async {
             match update::run(&|line| say(&line)).await {
                 Ok(msg) => {
@@ -326,6 +372,28 @@ impl Running {
         let text = std::fs::read_to_string(state::path("running")).ok()?;
         let mut parts = text.split_whitespace();
         Some(Running { port: parts.next()?.parse().ok()?, key: parts.next()?.to_string() })
+    }
+
+    /// Where this siboot X will answer: as the last one did, while the port
+    /// is free.
+    fn next() -> Running {
+        let saved = Running::load();
+        Running {
+            port: free_port(saved.as_ref().map(|r| r.port)),
+            key: saved.map(|r| r.key).filter(|k| k.len() == 32).unwrap_or_else(|| hex::encode(rand::random::<[u8; 16]>())),
+        }
+    }
+
+    /// What it answers at `path`, or None.
+    async fn get(&self, path: &str) -> Option<serde_json::Value> {
+        let client = http::Client::builder().timeout(Duration::from_secs(8)).fresh_connections().build();
+        client.get(format!("{}{path}", self.url())).send().await.ok()?.json().await.ok()
+    }
+
+    /// Its answer to what the page would send.
+    async fn action(&self, request: &serde_json::Value) -> Option<serde_json::Value> {
+        let client = http::Client::builder().timeout(Duration::from_secs(20)).fresh_connections().build();
+        client.post(format!("{}api/action", self.url())).json(request).send().await.ok()?.json().await.ok()
     }
 
     fn save(&self) {
@@ -689,10 +757,12 @@ const CHECKLIST: &[&str] = &[
     "2. Loopback: On, on Wi-Fi",
     "   (in WireGuard: siboot X shows",
     "   how)",
-    "3. Location for iSH: Always",
-    "   (keeps siboot X running behind",
-    "   Safari: iSH asks, or Settings",
-    "   › Privacy › Location Services)",
+    "3. Location for iSH: Always,",
+    "   with Precise Location on",
+    "   (or iOS stops siboot X behind",
+    "   Safari. iSH asks: Allow While",
+    "   Using, then in Settings ›",
+    "   Privacy › Location Services)",
     "4. Local Network: Allow",
     "   (when iSH asks)",
     "5. The first time: a pairing file",
@@ -772,10 +842,7 @@ async fn open() -> i32 {
     say(&style(DIM, "by iamgasgass"));
     say("");
     first_start();
-    let running = Running {
-        port: free_port(saved.as_ref().map(|r| r.port)),
-        key: saved.map(|r| r.key).filter(|k| k.len() == 32).unwrap_or_else(|| hex::encode(rand::random::<[u8; 16]>())),
-    };
+    let running = Running::next();
     let listener = match net::TcpListener::bind(running.port) {
         Ok(l) => l,
         Err(e) => {
@@ -809,8 +876,45 @@ async fn open() -> i32 {
     say(if cfg!(feature = "swipterm") { "siboot X runs in Swipterm. It quits" } else if cfg!(feature = "ish") { "siboot X runs in iSH. It quits" } else { "siboot X runs in this tab. It quits" });
     say(&style(DIM, "after 10 idle minutes, with Quit"));
     say(&style(DIM, "in its Settings, or with Ctrl-C."));
-    web::serve(app::App::new(), listener, running.key).await;
+    #[cfg(feature = "ish")]
+    rt::spawn(say_background());
+    let _ = web::serve(app::App::new(), listener, running.key).await;
     0
+}
+
+/// Whether iSH keeps running behind Safari, said in the terminal while it's
+/// still in front: iOS gives a position within seconds where it's allowed.
+/// Otherwise what to turn on, and again once it's on.
+#[cfg(feature = "ish")]
+async fn say_background() {
+    use rootshell::keepalive;
+    for _ in 0..24 {
+        if keepalive::working() || keepalive::missing() {
+            break;
+        }
+        rt::time::sleep(Duration::from_millis(500)).await;
+    }
+    if !keepalive::working() {
+        say("");
+        if keepalive::missing() {
+            say(&style(BOLD, "! This iSH can't run behind"));
+            say(&style(BOLD, "  Safari. Update it from the App"));
+            say(&style(BOLD, "  Store."));
+            return;
+        }
+        say(&style(BOLD, "! iOS will stop iSH behind"));
+        say(&style(BOLD, "  Safari. Set it now:"));
+        say("  Settings › Privacy & Security");
+        say("  › Location Services › iSH");
+        say("  › Always, Precise Location: On");
+        while !keepalive::working() {
+            rt::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    say("");
+    say(&style(GREEN, "✓ iSH keeps running behind Safari"));
+    say(&style(DIM, "  while Location for iSH is on"));
+    say(&style(DIM, "  Always. Don't swipe iSH away."));
 }
 
 /// The `sibootx` command, as `sibootx install` puts it in rootshell's startup
@@ -893,14 +997,69 @@ fn with_command(old: &str) -> String {
     kept
 }
 
+/// `sibootx dev speed`: what each part of an install's work costs here.
+#[cfg(any(debug_assertions, feature = "dev"))]
+fn speed() -> Result<(), String> {
+    use std::io::{Read, Write};
+    let data: Vec<u8> = { let mut x = 1u32; (0..2 << 20).map(|i: u32| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); if i % 3 == 0 { (x >> 24) as u8 } else { (i >> 6) as u8 } }).collect() };
+    let mb = data.len() as f64 / 1e6;
+    let timed = |name: &str, f: &mut dyn FnMut()| {
+        let t = std::time::Instant::now();
+        f();
+        say(&format!("{name:<18} {:8.2} MB/s", mb / t.elapsed().as_secs_f64()));
+    };
+    timed("sha256 pages", &mut || { sign::codesign::page_hashes(&data, |_| None); });
+    {
+        use rsa::pkcs8::DecodePrivateKey;
+        let key = rsa::RsaPrivateKey::from_pkcs8_der(&std::fs::read("k.der").unwrap()).unwrap();
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            std::hint::black_box(key.sign(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &[7; 32]).unwrap());
+            say(&format!("RSA signature {:.3} s", t.elapsed().as_secs_f64()));
+        }
+    }
+    #[cfg(feature = "ish")]
+    timed("both of 4 files", &mut || { fast::files::digests(&data.chunks(data.len() / 4).collect::<Vec<_>>()); });
+    timed("sha1", &mut || { use sha1::Digest; std::hint::black_box(sha1::Sha1::digest(&data)); });
+    timed("sha256", &mut || { use sha2::Digest; std::hint::black_box(sha2::Sha256::digest(&data)); });
+    timed("crc32", &mut || { let mut c = flate2::Crc::new(); c.update(&data); std::hint::black_box(c.sum()); });
+    let mut packed = Vec::new();
+    for level in [1, 6] {
+        timed(&format!("deflate {level}"), &mut || { let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level)); z.write_all(&data).unwrap(); packed = z.finish().unwrap(); });
+    }
+    timed("inflate", &mut || { let mut out = Vec::new(); flate2::read::DeflateDecoder::new(&packed[..]).read_to_end(&mut out).unwrap(); });
+    timed("copy", &mut || { std::hint::black_box(data.clone()); });
+    {
+        use aes_gcm::aead::{AeadInPlace, KeyInit};
+        let a = aes_gcm::Aes128Gcm::new(&[7; 16].into());
+        let b = aes_gcm::Aes256Gcm::new(&[7; 32].into());
+        let c = chacha20poly1305::ChaCha20Poly1305::new(&[7; 32].into());
+        timed("aes-128-gcm", &mut || for part in data.chunks(16384) { a.encrypt_in_place(&[1; 12].into(), b"", &mut part.to_vec()).unwrap(); });
+        timed("aes-256-gcm", &mut || for part in data.chunks(16384) { b.encrypt_in_place(&[1; 12].into(), b"", &mut part.to_vec()).unwrap(); });
+        timed("chacha20-poly1305", &mut || for part in data.chunks(16384) { c.encrypt_in_place(&[1; 12].into(), b"", &mut part.to_vec()).unwrap(); });
+    }
+    #[cfg(feature = "ish")]
+    timed("tls-psk", &mut || device::tls_psk::sealing(&data));
+    #[cfg(feature = "ish")]
+    for bytes in [16, 32] {
+        let gcm = fast::gcm::Gcm::new(&vec![7; bytes]);
+        timed(&format!("fast aes-{}-gcm", bytes * 8), &mut || for part in data.chunks(16384) { std::hint::black_box(gcm.seal(&[1; 12], b"", &mut part.to_vec())); });
+    }
+    timed("tcp checksum", &mut || for part in data.chunks(8132) { std::hint::black_box(device::tcp::checksum(&[part])); });
+    Ok(())
+}
+
 /// `sibootx dev sign <in.ipa> <out.ipa> <cert.der> <key.pk8.der> <team>`
 /// (debug builds only): signs an IPA as an install does, with a stand-in
 /// profile and the entitlements every profile has, for checking the
 /// signatures off the iPhone.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "dev"))]
 fn dev(args: &[String]) -> Result<(), String> {
     use plist::Value;
     use sign::bundle::{self, Kind, Plan, Signing};
+    if args.first().is_some_and(|a| a == "speed") {
+        return speed();
+    }
     let usage = "dev sign <in.ipa> <out.ipa> <cert.der> <key.pk8.der> <team>";
     let [what, input, output, cert, key, team] = args else { return Err(usage.into()) };
     if what != "sign" {
@@ -911,8 +1070,13 @@ fn dev(args: &[String]) -> Result<(), String> {
         use rsa::pkcs8::DecodePrivateKey;
         rsa::RsaPrivateKey::from_pkcs8_der(&std::fs::read(key).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
     };
+    #[cfg(feature = "ish")]
+    let cpu = || rt::cpu::spent().as_secs_f64();
+    #[cfg(not(feature = "ish"))]
+    let cpu = || 0.0;
     let started = std::time::Instant::now();
     let mut ipa = bundle::Ipa::read(std::path::Path::new(input), &|_, _| {})?;
+    say(&format!("read in {:.1} s, CPU {:.1} s", started.elapsed().as_secs_f64(), cpu()));
     let main = ipa.main_app()?;
     let main_new = install::new_identifier(&main.id, team);
     let mut entitlements = plist::Dictionary::new();
@@ -932,8 +1096,9 @@ fn dev(args: &[String]) -> Result<(), String> {
         bundles: planned, info_edits: Default::default(), add_files: vec![], loads: Default::default(),
     };
     bundle::sign(&mut ipa, &plan, &mut |n, t| say(&format!("signed {n} of {t}")))?;
+    say(&format!("signed at {:.1} s, CPU {:.1} s", started.elapsed().as_secs_f64(), cpu()));
     let size = ipa.write(std::path::Path::new(output))?;
-    say(&format!("{size} bytes in {:.1} s", started.elapsed().as_secs_f64()));
+    say(&format!("{size} bytes in {:.1} s, CPU {:.1} s", started.elapsed().as_secs_f64(), cpu()));
     Ok(())
 }
 

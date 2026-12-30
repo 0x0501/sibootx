@@ -30,6 +30,7 @@ import queue
 import selectors
 import socket
 import struct
+import sys
 import threading
 import time
 import uuid
@@ -45,6 +46,14 @@ PAIRING_PORT = 49152
 
 # The apps that loop 10.7.0.1 back to this iPhone.
 WIREGUARD, LOCALDEVVPN = "WireGuard", "LocalDevVPN"
+
+
+
+def loopback_ip():
+    """Where the loopback finds this iPhone: 10.7.0.1, or Settings' Device IP
+    for a LocalDevVPN whose addresses were changed."""
+    return state.settings()["device_ip"] or LOOPBACK
+
 
 NO_VPN = "Loopback isn't on. Turn it on in WireGuard, then try again."
 NO_ROUTE = "No connection to the device. Join Wi-Fi and turn on Loopback in WireGuard."
@@ -137,7 +146,7 @@ def lockdown_endpoint():
     host, _, port = v.rpartition(":")
     if host and port.isdigit():
         return LockdownAt(host, int(port))
-    return LockdownAt(LOOPBACK, lockdown.PORT)
+    return LockdownAt(loopback_ip(), lockdown.PORT)
 
 
 def tcp_echo(host, wait):
@@ -182,13 +191,13 @@ def vpn_up(tries=2, quiet=False):
             time.sleep(0.3)
         wait = 5.0 if at and (netinfo.discover_vpn() or {}).get("kind") == WIREGUARD else 0.8
         try:
-            if tcp_echo(LOOPBACK, wait):
+            if tcp_echo(loopback_ip(), wait):
                 return True
             if not quiet:
-                log("device: nothing came back from %s" % LOOPBACK)
+                log("device: nothing came back from %s" % loopback_ip())
         except OSError as e:
             if not quiet:
-                log("device: %s: %s" % (LOOPBACK, e))
+                log("device: %s: %s" % (loopback_ip(), e))
     return False
 
 
@@ -682,7 +691,7 @@ class _Search:
             rounds += 1
             silent, links = False, None
             for port in known:
-                k = knock(LOOPBACK, port, 5)
+                k = knock(loopback_ip(), port, 5)
                 if k == ANSWERED:
                     if rounds > 1:
                         log("device: %d answers in Airplane Mode after %.1f s" % (port, time.monotonic() - started))
@@ -707,10 +716,10 @@ class _Search:
             raise NoRoute(NO_ROUTE)
         tried = list(known)
         for port in advertised_ports():
-            if port not in tried and knock(LOOPBACK, port, 5) == ANSWERED:
+            if port not in tried and knock(loopback_ip(), port, 5) == ANSWERED:
                 log("device: the pairing service answers on %d (mDNS)" % port)
                 _save_port(port, "")
-                return LOOPBACK, port
+                return loopback_ip(), port
             tried.append(port)
         log("device: %d is not the pairing service; searching the other dynamic ports" % PAIRING_PORT)
         started = time.monotonic()
@@ -723,15 +732,15 @@ class _Search:
             return self._known(e.port, saved)
         log("device: searched %d ports in %.0f s" % (len(ports), time.monotonic() - started))
         if found is None:
-            raise OpenError(REFUSED_IN_AIRPLANE_MODE % (LOOPBACK, known[0]) if airplane else NOT_FOUND)
+            raise OpenError(REFUSED_IN_AIRPLANE_MODE % (loopback_ip(), known[0]) if airplane else NOT_FOUND)
         log("device: the pairing service answers on %d" % found)
         _save_port(found, "")
-        return LOOPBACK, found
+        return loopback_ip(), found
 
     def _known(self, port, saved):
         if port == PAIRING_PORT and saved:
             _forget_port("")
-        return LOOPBACK, port
+        return loopback_ip(), port
 
     def _not_on_mobile_data(self, port):
         """The network now, after `port` refused. On mobile data alone every
@@ -741,7 +750,7 @@ class _Search:
         links = netinfo.links()
         if links.mobile_only:
             log("device: on mobile data, not Wi-Fi (%s): not searching the other ports" % links.summary())
-            raise RefusedOnMobileData(REFUSED_ON_MOBILE_DATA % (LOOPBACK, port))
+            raise RefusedOnMobileData(REFUSED_ON_MOBILE_DATA % (loopback_ip(), port))
         return links
 
     def _watching(self, known):
@@ -755,7 +764,7 @@ class _Search:
             if time.monotonic() - last[0] < 1:
                 return
             for port in known:
-                k = knock(LOOPBACK, port, 2)
+                k = knock(loopback_ip(), port, 2)
                 if k == ANSWERED:
                     raise _Opened(port)
                 if k == SILENT:
@@ -861,7 +870,7 @@ def _sweep(ports, progress, window=64, rate=250, wait=2.0, host=None):
     most of them (a user's log: the search ended with "Join Wi-Fi and connect
     LocalDevVPN" though both were on)."""
     total, answered = len(ports), [False]
-    host = host or LOOPBACK
+    host = host or loopback_ip()
 
     def accepted(batch, window, rate, offset):
         silent = []
@@ -883,7 +892,7 @@ def _sweep(ports, progress, window=64, rate=250, wait=2.0, host=None):
 def _connects(ports, window, rate, wait, silent, answered, done, host=None):
     """Yields the ports that accept a connection; `silent` gets those that
     did not answer, `answered[0]` turns True when any did."""
-    host = host or LOOPBACK
+    host = host or loopback_ip()
     sel = selectors.DefaultSelector()
     pending = {}
     left = iter(ports)
@@ -937,6 +946,10 @@ def _connects(ports, window, rate, wait, silent, answered, done, host=None):
             sel.unregister(s)
             s.close()
         sel.close()
+
+
+# sys/socket.h on Darwin: the bytes to read, and those the other end hasn't taken yet.
+SO_NREAD, SO_NWRITE = 0x1020, 0x1024
 
 
 class Tunnel:
@@ -1072,9 +1085,25 @@ class Tunnel:
         self.rsd_port = rsd_port
         self.outgoing = queue.Queue()
         self.stack = Stack(client, server, int(mtu), self.outgoing.put)
+        self.came = time.monotonic()
+        self.writing = 0            # since when a write to the tunnel waits; 0: none does
+        self.stack.sending = self._sending
         self.closed = False
         threading.Thread(target=self._read, args=(reader, rest), daemon=True, name="tunnel-in").start()
         threading.Thread(target=self._write, args=(writer,), daemon=True, name="tunnel-out").start()
+
+    def _sending(self):
+        """Which side of the tunnel stopped, for the log: what waits in its socket, on Darwin."""
+        since, now = self.writing, time.monotonic()
+        out = ", a write to it waits since %d s" % (now - since) if since else ", everything was sent"
+        out += ", its last bytes %d s ago" % (now - self.came)
+        if sys.platform in ("darwin", "ios"):
+            try:
+                unread, unsent = (self.sock.getsockopt(socket.SOL_SOCKET, o) for o in (SO_NREAD, SO_NWRITE))
+                out += "; iOS hasn't taken %d bytes, siboot X hasn't read %d" % (unsent, unread)
+            except (OSError, AttributeError):
+                pass
+        return out
 
     def _read(self, reader, rest):
         assembler = Reassembler()
@@ -1083,41 +1112,43 @@ class Tunnel:
         while True:
             try:
                 data = reader.read()
-            except tls_psk.TlsError as e:
+            except Exception as e:      # whatever it is, nobody reads from now on
                 if not self.closed:
-                    log("device: tunnel closed: %s" % e)
+                    log("device: tunnel closed: %s" % (e if isinstance(e, tls_psk.TlsError) else repr(e)))
                 self.stack.link_down("the tunnel closed: %s" % e)
                 self.outgoing.put(None)
                 return
+            self.came = time.monotonic()
             for p in assembler.push(data):
                 self.stack.deliver(p)
 
     def _write(self, writer):
+        """One packet a write, so one a TLS record, as idevice and iOS's own tools send them. Joined, packets were cut
+        where a record ended, and iOS 28's tunnel stopped for good at the end of a megabyte."""
         while True:
-            first = self.outgoing.get()
-            if first is None:
+            packet = self.outgoing.get()
+            if packet is None:
                 return
-            batch = [first]
-            size = len(first)
-            while size < 256 * 1024:
-                try:
-                    p = self.outgoing.get_nowait()
-                except queue.Empty:
-                    break
-                if p is None:
-                    self.outgoing.put(None)
-                    break
-                batch.append(p)
-                size += len(p)
+            self.writing = time.monotonic()
             try:
-                writer.write(b"".join(batch))
-            except tls_psk.TlsError:
+                writer.write(packet)
+            except Exception as e:      # or everything after it would wait for good
+                if not self.closed:
+                    log("device: the tunnel stopped sending: %s" % (e if isinstance(e, tls_psk.TlsError) else repr(e)))
+                self.stack.link_down("the tunnel closed: %s" % e)
                 return
+            self.writing = 0
 
     def close(self):
         self.closed = True
         for c in (getattr(self, "sock", None), getattr(self, "control", None)):
             if c is not None:
+                try:
+                    # Darwin: a thread that reads or writes it isn't woken by close() alone (lockdown.Conn.hang_up).
+                    if c is getattr(self, "sock", None):
+                        c.shutdown(socket.SHUT_RDWR)
+                except (OSError, ValueError):
+                    pass
                 try:
                     c.close()
                 except OSError:

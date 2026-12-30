@@ -94,3 +94,48 @@ function unzip(p) {
 }
 
 Object.assign(module.exports, { selfSigned, record, unzip });
+
+/** Patches for one test (`patch(owner, name, value)`), put back by `patch.restore()`. */
+function patcher() {
+  const saved = [];
+  const patch = (owner, name, value) => { saved.push([owner, name, Object.getOwnPropertyDescriptor(owner, name)]); owner[name] = value; };
+  patch.restore = () => {
+    for (const [owner, name, d] of saved.splice(0).reverse()) if (d) Object.defineProperty(owner, name, d); else delete owner[name];
+  };
+  return patch;
+}
+
+/** What `cond` answers, once it's something. */
+async function until(cond, what, ms = 10000) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    const got = await cond();
+    if (got) return got;
+    await new Promise(r => setTimeout(r, 5));
+  }
+  throw new Error('timed out: ' + what);
+}
+
+/** `siboot`'s task to its end: its card. */
+const ended = siboot => until(() => { const { task } = siboot.snapshot(); return !siboot.busy() && task && !task.running && task; }, "the task's end");
+
+/** The page's server for `siboot`: {port, key, ask(method, path, body) → [status, headers, body], act(request) → JSON}. */
+async function pageOf(siboot) {
+  const web = require('../src/web');
+  const port = await new Promise(resolve => {
+    const s = require('net').createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
+  });
+  const key = 'c'.repeat(32), server = new web.Web(siboot, port, key, () => {});
+  await server.start();
+  const ask = (method, p, body = null, headers = {}) => new Promise((resolve, reject) => {
+    const r = httpMod.request({ host: '127.0.0.1', port, path: `/${key}/${p}`, method, headers: { ...headers, 'Content-Length': body ? Buffer.byteLength(body) : 0 } }, res => {
+      const parts = [];
+      res.on('data', d => parts.push(d)).on('end', () => resolve([res.statusCode, res.headers, Buffer.concat(parts)]));
+    });
+    r.on('error', reject);
+    r.end(body || undefined);
+  });
+  const act = async r => JSON.parse((await ask('POST', 'api/action', JSON.stringify(r), { 'Content-Type': 'application/json' }))[2]);
+  return { port, key, server, ask, act, stop: () => server.stop() };
+}
+
+Object.assign(module.exports, { patcher, until, ended, pageOf });

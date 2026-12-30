@@ -25,7 +25,7 @@ sys.path.insert(0, HERE)
 import helpers  # noqa: E402
 from helpers import identity, macho, make_ipa, scratch  # noqa: E402
 from sibootx import app as app_mod, catalog, courier, expiry, handoff, install, main, state, web  # noqa: E402
-from sibootx.apple import anisette, clientconfig, gsa, portal  # noqa: E402
+from sibootx.apple import accounts, anisette, clientconfig, gsa, portal  # noqa: E402
 from sibootx.device import services  # noqa: E402
 from sibootx.macadi import Adi, AdiError, NOT_PROVISIONED, x86  # noqa: E402
 from sibootx.sign import bundle, codesign  # noqa: E402
@@ -162,7 +162,7 @@ class OnThisIPhone(Patched):
 
     def test_each_engine_keeps_its_own_sign_in(self):
         app = app_mod.App()
-        name = app_mod.SIGN_IN_FILES[0]
+        name = accounts.SIGN_IN[0]
         with open(state.path(name), "w") as f:
             f.write("the servers'")
         read = lambda: state.read_text(name) or None
@@ -227,6 +227,17 @@ class ClientConfiguration(Patched):
         adv = {"client_info": "<MacBookPro18,3> <Mac OS X;26.6;25F84> <x>", "user_agent": "akd"}
         self.assertEqual(anisette.Anisette("https://ani.example", anisette.claim_info(anisette.CURRENT_MAC, adv)).info,
                          anisette.claim_info(anisette.CURRENT_MAC, None))
+
+    def test_an_identity_is_made_with_a_macs_serial_number(self):
+        """What -29004 was about: Apple refuses one made without, or with SideStore's 0."""
+        app = app_mod.App()
+        sent = lambda a: a._provisioning_headers(a.serial())["X-Apple-I-SRL-NO"]
+        server = anisette.Anisette("https://ani.example", anisette.claim_info(anisette.CURRENT_MAC, None))
+        self.assertEqual((sent(server), sent(anisette.OnDevice())), ("C02000000000", "C02000000000"))
+        for own, told in (("0", "C02000000000"), ("X", "C02000000000"), ("C02ABCDEFGHJ", "C02ABCDEFGHJ")):
+            app.set_anisette_client({"customSerialNumber": own})
+            self.assertEqual(sent(anisette.OnDevice()), told)
+            self.assertEqual(sent(server), "C02000000000")
 
     def test_what_couldnt_be_sent_is_refused(self):
         app = app_mod.App()
@@ -375,10 +386,10 @@ class Courier(Patched):
             self.assertEqual(courier.limits_active_apps(ios), limited, ios)
 
     def test_what_an_install_may_do(self):
-        choice = lambda on, token, password: courier.Choice(on, token, password)
+        choice = lambda on, token, password: courier.Choice(on, lambda: token or None, lambda name: "pw" if password else "")
         self.assertEqual(choice(True, True, False).takes(catalog.SIDESTORE, True), (True, True))
         self.assertEqual(choice(True, True, False).takes(catalog.SIDESTORE, False), (False, False))
-        self.assertEqual(choice(True, False, False).takes(catalog.SIDESTORE, True), (False, False))
+        self.assertEqual(choice(True, False, True).takes(catalog.SIDESTORE, True), (False, True))
         self.assertEqual(choice(True, True, True).takes(catalog.ALTSTORE, True), (True, False))
         self.assertEqual(choice(False, True, True).takes(catalog.SIDESTORE, True)[0], False)
 
@@ -414,6 +425,8 @@ class Courier(Patched):
         ipa = bundle.Ipa(src)
         self.assertEqual(ipa.can_load("Payload/S.app/S", courier.LOAD_PATH, courier.TOKEN_MARKER), (True, True))
         self.assertEqual(ipa.can_load("Payload/S.app/S", "@executable_path/" + "x" * 900, b"nowhere"), (True, False))
+        self.assertEqual(ipa.can_load("Payload/S.app/S", courier.LOAD_PATH, b"nowhere", courier.TOKEN_MARKER),
+                         (True, False, True))
         plan = bundle.Plan(who, {"Payload/S.app": bundle.Signing("com.x", b"profile", {})}, {},
                            [("Payload/S.app/Frameworks/" + courier.LIBRARY, courier.library())],
                            {"Payload/S.app": courier.LOAD_PATH})

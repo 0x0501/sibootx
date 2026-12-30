@@ -13,7 +13,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use super::anisette::{self, Anisette, Claim, ClientInfo, Headers, SERVERS};
-use super::clientconfig;
+use super::{clientconfig, storelogin};
 use crate::{logf, srp, state};
 
 const URL_BAG: &str = "https://gsa.apple.com/grandslam/GsService2/lookup";
@@ -68,7 +68,9 @@ const MAX_MISMATCHED: usize = 2;
 /// On this iPhone's own engine, which has no second server to go on with and
 /// asks nobody but Apple: on 2026-12-26 Apple took 3 of 93 new identities, so
 /// twenty failed about every second time. A hundred fail about once in 25;
-/// the average is two minutes.
+/// the average is two minutes. Both are from before an identity was made with
+/// a serial number (`anisette::SERIAL`): on 2026-12-27 Apple took the first one
+/// each time, and these are only what's left if it changes its mind again.
 const MAX_ON_DEVICE: u32 = 100;
 /// What an answer gsa.apple.com didn't give starts with.
 const NO_APPLE: &str = "gsa.apple.com: ";
@@ -142,9 +144,14 @@ pub struct GrandSlam {
     renewing: tokio::sync::Mutex<()>,
 }
 
+fn status_code(response: &Dictionary) -> i64 {
+    response.get("Status").and_then(Value::as_dictionary).and_then(|s| s.get("ec"))
+        .and_then(Value::as_signed_integer).unwrap_or(0)
+}
+
 fn check(response: &Dictionary) -> Result<(), LoginError> {
     let status = response.get("Status").and_then(Value::as_dictionary);
-    let code = status.and_then(|s| s.get("ec")).and_then(Value::as_signed_integer).unwrap_or(0);
+    let code = status_code(response);
     if code == 0 {
         return Ok(());
     }
@@ -166,11 +173,42 @@ fn check(response: &Dictionary) -> Result<(), LoginError> {
 /// since 2026-12-25 Apple answers an `init` that names none with -20970,
 /// whatever the address (SideInstaller 2.7.1). The other requests are read
 /// without a name.
-fn app_headers() -> crate::http::HeaderMap {
+/// `xcode`: what iloader names since 2.4.8, there and in `cpd`, asked once
+/// more with when Apple answers siboot X's own name with -20970. That answer
+/// comes before the password is sent, so asking again risks no lock.
+fn app_headers(xcode: bool) -> crate::http::HeaderMap {
     let mut h = crate::http::HeaderMap::new();
-    h.insert("X-Apple-I-Client-Bundle-Id", "com.iamgasgass.sibootx");
-    h.insert("X-Apple-Client-App-Name", "siboot X");
+    h.insert("X-Apple-I-Client-Bundle-Id", if xcode { "com.apple.dt.Xcode" } else { "com.iamgasgass.sibootx" });
+    h.insert("X-Apple-Client-App-Name", if xcode { "Xcode" } else { "siboot X" });
     h
+}
+
+fn cpd_as(headers: &Headers, xcode: bool) -> Dictionary {
+    let mut d = headers.cpd();
+    if xcode {
+        d.insert("capp".into(), Value::String("Xcode".into()));
+    }
+    d
+}
+
+#[cfg(test)]
+impl GrandSlam {
+    /// One whose provisioning is at `url`.
+    pub fn for_tests_at(url: &str) -> GrandSlam {
+        let mut gs = GrandSlam::for_tests();
+        for key in ["midStartProvisioning", "midFinishProvisioning"] {
+            gs.bag.insert(key.into(), Value::String(url.into()));
+        }
+        gs
+    }
+
+    /// One that asks nobody.
+    pub fn for_tests() -> GrandSlam {
+        let adv = ClientInfo { client_info: "<MacBookPro18,3> <Mac OS X;26.6;25F84> <x>".into(), user_agent: "akd".into(), ..Default::default() };
+        let anisette = Anisette::new("https://a.example", &adv, Claim::Advertised).unwrap();
+        GrandSlam { http: http_client(), info: anisette.info.clone(), anisette: tokio::sync::Mutex::new(anisette),
+                    bag: Dictionary::new(), recent: Default::default(), renewed: Default::default(), renewing: Default::default() }
+    }
 }
 
 impl GrandSlam {
@@ -187,9 +225,13 @@ impl GrandSlam {
     }
 
     pub async fn connect(server: &str, advertised: &ClientInfo, claim: Claim) -> Result<GrandSlam, String> {
+        GrandSlam::connect_as(Anisette::new(server, advertised, claim)
+            .ok_or_else(|| format!("{server} cannot sign in as {}", claim.name()))?).await
+    }
+
+    /// With the identity given.
+    pub async fn connect_as(anisette: Anisette) -> Result<GrandSlam, String> {
         let http = http_client();
-        let anisette = Anisette::new(server, advertised, claim)
-            .ok_or_else(|| format!("{server} cannot sign in as {}", claim.name()))?;
         let info = anisette.info.clone();
         let mut gs = GrandSlam { http, anisette: tokio::sync::Mutex::new(anisette), info, bag: Dictionary::new(),
                                  recent: std::sync::Mutex::new(None), renewed: std::sync::Mutex::new(None),
@@ -314,7 +356,7 @@ impl GrandSlam {
 }
 
 /// What a signed-in account keeps (no password).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Account {
     pub email: String,
     pub adsid: String,
@@ -329,6 +371,10 @@ pub struct Account {
 
 impl Account {
     pub fn save(&self) -> std::io::Result<()> {
+        state::write_private(&state::path("account.plist"), &crate::pairing::record::plist_xml(&self.fields()))
+    }
+
+    pub fn fields(&self) -> Dictionary {
         let mut d = Dictionary::new();
         let s = |v: &str| Value::String(v.into());
         d.insert("email".into(), s(&self.email));
@@ -340,11 +386,15 @@ impl Account {
         d.insert("lastName".into(), s(&self.last_name));
         d.insert("xcodeToken".into(), s(&self.xcode_token));
         d.insert("xcodeExpiry".into(), Value::Integer(self.xcode_expiry_ms.into()));
-        state::write_private(&state::path("account.plist"), &crate::pairing::record::plist_xml(&d))
+        d
     }
 
     pub fn load() -> Option<Account> {
-        let d = plist::from_file::<_, Value>(state::path("account.plist")).ok()?.into_dictionary()?;
+        Account::of(plist::from_file::<_, Value>(state::path("account.plist")).ok()?.as_dictionary()?)
+    }
+
+    /// What `fields` gave; None without an email.
+    pub fn of(d: &Dictionary) -> Option<Account> {
         let s = |k: &str| d.get(k).and_then(Value::as_string).unwrap_or("").to_string();
         let b = |k: &str| d.get(k).and_then(Value::as_data).map(<[u8]>::to_vec).unwrap_or_default();
         Some(Account {
@@ -391,23 +441,28 @@ async fn srp_login(gs: &GrandSlam, email: &str, password: &str) -> Result<Stage,
     let group = srp::Group::rfc5054_2048_sha256();
     let client = srp::Client::new(&group);
 
-    let init = |headers: &Headers| {
+    let init = |headers: &Headers, xcode: bool| {
         let mut init = Dictionary::new();
         init.insert("A2k".into(), Value::Data(client.public()));
-        init.insert("cpd".into(), Value::Dictionary(headers.cpd()));
+        init.insert("cpd".into(), Value::Dictionary(cpd_as(headers, xcode)));
         init.insert("o".into(), Value::String("init".into()));
         init.insert("ps".into(), Value::Array(vec![Value::String("s2k".into()), Value::String("s2k_fo".into())]));
         init.insert("u".into(), Value::String(email.into()));
         request_body(init)
     };
-    let mut r1 = gs.plist_post(&url, &init(&headers), Some(app_headers())).await.map_err(gsa_failure)?;
+    let mut r1 = gs.plist_post(&url, &init(&headers, false), Some(app_headers(false))).await.map_err(gsa_failure)?;
     // Windows-library servers get hsc 434 (-22421) on a machine's first
     // sign-in, with resync data for ADI; once applied, the same request works.
     let mut headers = headers;
     if let Some(sim) = resync_sim(&r1) {
         logf!("gsa: Apple asked for an anisette resync (hsc 434)");
         headers = gs.resync(&sim).await.map_err(other)?;
-        r1 = gs.plist_post(&url, &init(&headers), Some(app_headers())).await.map_err(gsa_failure)?;
+        r1 = gs.plist_post(&url, &init(&headers, false), Some(app_headers(false))).await.map_err(gsa_failure)?;
+    }
+    let xcode = status_code(&r1) == -20970;
+    if xcode {
+        logf!("gsa: Apple answered -20970 to siboot X's name; asking once more with Xcode's");
+        r1 = gs.plist_post(&url, &init(&headers, true), Some(app_headers(true))).await.map_err(gsa_failure)?;
     }
     check(&r1)?;
     let data = |d: &Dictionary, k: &str| d.get(k).and_then(Value::as_data).map(<[u8]>::to_vec)
@@ -430,10 +485,10 @@ async fn srp_login(gs: &GrandSlam, email: &str, password: &str) -> Result<Stage,
     let mut complete = Dictionary::new();
     complete.insert("M1".into(), Value::Data(session.proof.clone()));
     complete.insert("c".into(), Value::String(c));
-    complete.insert("cpd".into(), Value::Dictionary(headers.cpd()));
+    complete.insert("cpd".into(), Value::Dictionary(cpd_as(&headers, xcode)));
     complete.insert("o".into(), Value::String("complete".into()));
     complete.insert("u".into(), Value::String(email.into()));
-    let r2 = gs.plist_post(&url, &request_body(complete), Some(app_headers())).await.map_err(gsa_failure)?;
+    let r2 = gs.plist_post(&url, &request_body(complete), Some(app_headers(xcode))).await.map_err(gsa_failure)?;
     check(&r2)?;
     if !session.verify_server(&data(&r2, "M2")?) {
         return Err(other("Apple's server proof did not verify"));
@@ -857,12 +912,22 @@ impl Route {
 pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn(String))
     -> Result<(GrandSlam, Account), LoginError>
 {
+    login_for(email, password, ask, status, None).await
+}
+
+/// `login`, for siboot X or for a store (storelogin.rs): then through the
+/// servers it asks, with an identity made for it, and siboot X's own sign-in
+/// stays as it is.
+pub async fn login_for(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn(String), store: Option<storelogin::Kind>)
+    -> Result<(GrandSlam, Account), LoginError>
+{
     let email = email.trim().to_lowercase();
     let mut last = LoginError::Other("no anisette server answered".into());
     let (mut refused, mut no_code): (Vec<Claim>, Vec<Claim>) = (Vec::new(), Vec::new());
     let (mut attempts, mut unreachable, mut mismatched) = (0, 0, 0);
-    let saved = Route::saved();
-    for server in candidate_servers().await {
+    let saved = Route::saved().filter(|_| store.is_none());
+    let servers = if store.is_some() { storelogin::servers().await } else { candidate_servers().await };
+    for server in servers {
         let http = http_client();
         let advertised = match Anisette::advertised(&http, &server).await {
             Ok(a) => a,
@@ -875,7 +940,7 @@ pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn
                 continue;
             }
         };
-        let mut claims = if server == anisette::ON_DEVICE { vec![Claim::CurrentMac] } else { Claim::ALL.to_vec() };
+        let mut claims = if store.is_some() || server == anisette::ON_DEVICE { vec![Claim::CurrentMac] } else { Claim::ALL.to_vec() };
         if let Some(r) = saved.as_ref().filter(|r| r.server == server && claims.contains(&r.claim)) {
             claims.retain(|c| *c != r.claim);
             claims.insert(0, r.claim);
@@ -884,7 +949,14 @@ pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn
             if refused.iter().filter(|c| **c == claim).count() >= 2 || no_code.contains(&claim) {
                 continue;
             }
-            let gs = match GrandSlam::connect(&server, &advertised, claim).await {
+            let connected = match store {
+                None => GrandSlam::connect(&server, &advertised, claim).await,
+                Some(kind) => match kind.identity(&server, &advertised) {
+                    Some(identity) => GrandSlam::connect_as(identity).await,
+                    None => continue,
+                },
+            };
+            let gs = match connected {
                 Ok(gs) => gs,
                 Err(e) => {
                     logf!("gsa: {e}");
@@ -906,11 +978,13 @@ pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn
                    else { format!("Signing in to Apple (attempt {attempts})") });
             logf!("gsa: trying {host} as {} ({})", claim.name(), gs.info.client_info);
             let signed_in = past_mismatch(host, || login_on(&gs, &email, password, ask),
-                                          || async { gs.anisette.lock().await.forget() }, status).await;
+                                          || async { gs.anisette.lock().await.refuse() }, status).await;
             match signed_in {
                 Ok(account) => {
                     anisette::note_answer(&server, true);
-                    Route { server: server.clone(), claim }.save(&advertised);
+                    if store.is_none() {
+                        Route { server: server.clone(), claim }.save(&advertised);
+                    }
                     return Ok((gs, account));
                 }
                 Err(LoginError::ServiceRefused(why)) => {
@@ -930,7 +1004,7 @@ pub async fn login(email: &str, password: &str, ask: &CodeAsker, status: &dyn Fn
                 }
                 Err(e @ (LoginError::WrongPassword(_) | LoginError::Stop(_) | LoginError::Cancelled)) => return Err(e),
                 Err(LoginError::IdentityMismatch(_)) => {
-                    last = LoginError::IdentityMismatch(anisette::chosen().is_some());
+                    last = LoginError::IdentityMismatch(store.is_none() && anisette::chosen().is_some());
                     mismatched += 1;
                     if mismatched >= MAX_MISMATCHED {
                         return Err(last);
@@ -1022,21 +1096,33 @@ async fn candidate_servers() -> Vec<String> {
         return vec![server];
     }
     let mut list = anisette::candidates(Route::saved().map(|r| r.server).as_deref(), &anisette::failing());
-    let live = async {
-        let v: serde_json::Value = crate::http::shared().get(SERVER_LIST)
-            .timeout(std::time::Duration::from_secs(10)).send().await.ok()?.json().await.ok()?;
-        Some(v.get("servers")?.as_array()?.iter()
-            .filter(|s| matches!(s.get("kind").and_then(|k| k.as_u64()), Some(1 | 2)))
-            .filter_map(|s| s.get("address")?.as_str().map(|a| a.trim_end_matches('/').to_string()))
-            .filter(|a| a.starts_with("https://"))
-            .collect::<Vec<_>>())
-    };
-    for s in live.await.unwrap_or_default() {
+    for s in live_servers(&[1, 2]).await {
         if !list.contains(&s) {
             list.push(s);
         }
     }
     list
+}
+
+/// SideStore's live list, those of `kinds`; empty when it doesn't answer.
+pub async fn live_servers(kinds: &[u64]) -> Vec<String> {
+    let live = async {
+        let v: serde_json::Value = crate::http::shared().get(SERVER_LIST)
+            .timeout(std::time::Duration::from_secs(10)).send().await.ok()?.json().await.ok()?;
+        Some(v.get("servers")?.as_array()?.iter()
+            .filter(|s| s.get("kind").and_then(|k| k.as_u64()).is_some_and(|k| kinds.contains(&k)))
+            .filter_map(|s| s.get("address")?.as_str().map(|a| a.trim_end_matches('/').to_string()))
+            .filter(|a| a.starts_with("https://"))
+            .collect::<Vec<_>>())
+    };
+    live.await.unwrap_or_default()
+}
+
+/// Whether Apple takes `password`, for an app that signs in with it alone:
+/// the exchange that needs no code, on the sign-in at hand.
+#[cfg_attr(test, allow(dead_code))]
+pub async fn password_works(gs: &GrandSlam, email: &str, password: &str) -> Result<(), LoginError> {
+    srp_login(gs, email, password).await.map(|_| ())
 }
 
 
@@ -1122,10 +1208,7 @@ mod tests {
     #[test]
     fn a_renewed_or_ended_sign_in() {
         let _home = crate::state::test_home();
-        let adv = ClientInfo { client_info: "<MacBookPro18,3> <Mac OS X;26.6;25F84> <x>".into(), user_agent: "akd".into(), ..Default::default() };
-        let anisette = Anisette::new("https://a.example", &adv, Claim::Advertised).unwrap();
-        let gs = GrandSlam { http: http_client(), info: anisette.info.clone(), anisette: tokio::sync::Mutex::new(anisette),
-            bag: Dictionary::new(), recent: Default::default(), renewed: Default::default(), renewing: Default::default() };
+        let gs = GrandSlam::for_tests();
         let old = Account { email: "a@b.c".into(), adsid: "1".into(), idms_token: "idms".into(), session_key: vec![1], c: vec![2],
             first_name: String::new(), last_name: String::new(), xcode_token: "old".into(), xcode_expiry_ms: u64::MAX };
         assert_eq!(gs.current(&old).xcode_token, "old");

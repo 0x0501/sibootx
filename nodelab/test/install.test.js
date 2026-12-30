@@ -40,11 +40,12 @@ class FakePortal {
   }
 }
 
-async function sign(files, { build = null, refuseMemory = false, teamFree = true, appIds = [], opts = null, memory = '' } = {}) {
+async function sign(files, { build = null, refuseMemory = false, teamFree = true, appIds = [], opts = null, memory = '', gives = null } = {}) {
   const src = await h.makeIpa(require('path').join(h.scratch('in'), 'in.ipa'), files);
   const fake = new FakePortal(refuseMemory, memory);
   const team = new portal.Team('TEAM123456', 'Test', '', teamFree);
   const ctx = new install.Context(fake, team, '00008140-TEST', 'Test iPhone', async () => null, () => {}, () => {});
+  ctx.courier = gives;
   const sh = new install.Shared(cert, [...appIds]);
   const record = h.record();
   const prepared = await install.sign(ctx, sh, src, build, record, opts);
@@ -128,14 +129,53 @@ test('LiveContainer2 made as LiveContainer makes it', opt, async () => {
     ['Payload/LiveContainer.app/LiveContainer', h.macho(0x8000), 0o755],
     ['Payload/LiveContainer.app/PlugIns/X.appex/Info.plist', h.info('com.kdt.livecontainer.X', 'X'), 0o644],
     ['Payload/LiveContainer.app/PlugIns/X.appex/X', h.macho(0x8000), 0o755]];
-  const { prepared, out } = await sign(lc, { opts: new install.Options(false, true, '', '', 'LiveContainer2') });
+  const { prepared, fake, out } = await sign(lc, { opts: new install.Options(false, true, '', '', 'LiveContainer2') });
   assert.strictEqual(prepared.bundleId, 'com.kdt.LiveContainer2.TEAM123456');
   const i = plist.loads(out['Payload/LiveContainer.app/Info.plist']);
   assert.deepStrictEqual([i.CFBundleDisplayName, i.CFBundleExecutable, i.CFBundleURLTypes[0].CFBundleURLSchemes], ['LiveContainer2', 'LiveContainer2', ['livecontainer2']]);
   assert.strictEqual(i.PrimaryLiveContainerTeamId, 'TEAM123456');
   assert.ok('Payload/LiveContainer.app/LiveContainer2' in out);
+  // Set up as LiveContainer is: its keychain groups, and the app group it shares apps through.
+  assert.ok(out['Payload/LiveContainer.app/LiveContainer2'].includes('TEAM123456.com.kdt.livecontainer.shared.127'));
+  const shared = f => f.calls.filter(c => c[0] === 'assignGroup').map(c => c[2]);
+  assert.deepStrictEqual(shared(fake), ['GRP-group.com.kdt.livecontainer.TEAM123456']);
+  assert.deepStrictEqual(shared((await sign(lc)).fake), shared(fake));
+  const inside = [['Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/Info.plist', h.info('com.SideStore.SideStore', 'SideStoreApp'), 0o644],
+    ['Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStoreApp', h.macho(0x8000), 0o755]];
+  const carried = await sign([...lc, ...inside], { opts: new install.Options(false, true, '', '', 'LiveContainer3') });
+  assert.deepStrictEqual(shared(carried.fake), ['GRP-group.com.SideStore.SideStore.TEAM123456']);
+  assert.ok(!Object.keys(carried.out).some(n => n.includes('SideStoreApp')));
   assert.ok(!Object.keys(out).some(n => n.includes('PlugIns/')));
   await assert.rejects(sign(APP_WITH_WIDGET, { opts: new install.Options(false, true, '', '', 'LiveContainer3') }), install.InstallError);
+});
+
+test('the store finds the library it loads', opt, async () => {
+  // LiveContainer opens SideStore out of a framework, which dyld then takes for the app: what SideStore loads is looked
+  // for from its own binary, or it would open without it and say nothing.
+  const courier = require('../src/courier'), catalog = require('../src/catalog');
+  const exe = Buffer.from(h.macho(0x8000));
+  courier.TOKEN_MARKER.copy(exe, 0x1800);
+  const lc = 'Payload/LiveContainer.app', guest = lc + '/Frameworks/SideStoreApp.framework', alone = 'Payload/SideStore.app';
+  const store = dir => [[dir + '/Info.plist', h.info('com.SideStore.SideStore', 'SideStore'), 0o644], [dir + '/SideStore', exe, 0o755]];
+  const inside = [[lc + '/Info.plist', h.info('com.kdt.livecontainer', 'LiveContainer'), 0o644], [lc + '/LiveContainer', h.macho(0x8000), 0o755], ...store(guest)];
+  for (const [files, build, dir] of [[inside, catalog.LIVECONTAINER, guest], [store(alone), catalog.SIDESTORE, alone]]) {
+    const { prepared, out } = await sign(files, { build, gives: new courier.Choice(true, async () => ({}), async () => '') });
+    assert.ok(prepared.opensSignedIn && prepared.takesToken);
+    assert.ok(out[dir + '/SideStore'].includes(courier.LOAD_PATH));
+    const library = courier.LOAD_PATH.replace('@loader_path', dir);
+    assert.deepStrictEqual(Object.keys(out).filter(n => n.endsWith(courier.LIBRARY)), [library]);
+    const seal = plist.loads(out[dir + '/_CodeSignature/CodeResources']).files2['Frameworks/' + courier.LIBRARY];
+    assert.ok(Buffer.from(seal.hash2).equals(nodeCrypto.createHash('sha256').update(out[library]).digest()));
+    // Not given a sign-in, it carries the library only when its first launch resets the settings it's given.
+    const resets = Buffer.from(exe);
+    courier.RESET_MARKER.copy(resets, 0x1900);
+    const newer = [...files.slice(0, -1), [dir + '/SideStore', resets, 0o755]];
+    for (const [on, content, carries] of [[true, files, false], [true, newer, true], [false, newer, false]]) {
+      const asks = await sign(content, { build, gives: new courier.Choice(on, async () => null, async () => '') });
+      assert.deepStrictEqual([asks.prepared.carriesLibrary, asks.prepared.opensSignedIn], [carries, false]);
+      assert.deepStrictEqual(Object.keys(asks.out).filter(n => n.endsWith(courier.LIBRARY)), carries ? [library] : []);
+    }
+  }
 });
 
 test('options are kept with the app', () => {
@@ -220,4 +260,19 @@ test('a free team out of App IDs', opt, async () => {
   assert.deepStrictEqual(install.appIdCost(sh, 'com.example.a', team), [1, 3, 1900000000]);
   assert.strictEqual(install.appIdCost(sh, 'com.x1', team), null);
   assert.strictEqual(install.appIdCost(sh, 'com.example.a', new portal.Team('T', '', '', false)), null);
+});
+
+test('what the Customize page changed is signed; what the app was is remembered', opt, async () => {
+  const customize = require('../src/customize'), path = require('path');
+  const kept = new customize.Kept(path.join(h.scratch('kept'), 'k'));
+  kept.change({ name: 'Mine', bundle_id: 'net.mine', version: '9', version_of: '1.0' });
+  kept.setEntitlements('x.plist', plist.dumps({ 'com.apple.x': 1, 'keychain-access-groups': ['ABCDE12345.a'] }));
+  const src = await h.makeIpa(path.join(h.scratch('in'), 'in.ipa'), APP_WITH_WIDGET);
+  const ctx = new install.Context(new FakePortal(), new portal.Team('TEAM123456', 'Test', '', true), '00008140-TEST', 'Test iPhone', async () => null, () => {}, () => {});
+  const prepared = await install.sign(ctx, new install.Shared(cert, []), src, null, h.record(), null, '', kept);
+  assert.deepStrictEqual([prepared.name, prepared.bundleId, prepared.originalId, prepared.version, prepared.shownVersion],
+    ['Mine', 'net.mine.TEAM123456', 'com.example.emu', '1.0', '9']);
+  const out = h.unzip(prepared.ipa), exe = out['Payload/Emu.app/Emu'].toString('latin1');
+  assert.ok(exe.includes('com.apple.x') && exe.includes('TEAM123456.a'));
+  assert.strictEqual(plist.loads(out['Payload/Emu.app/PlugIns/W.appex/Info.plist']).CFBundleIdentifier, 'net.mine.TEAM123456.Widget');
 });

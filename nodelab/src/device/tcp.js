@@ -7,17 +7,30 @@
 // Scope: active open, in-order delivery with an out-of-order queue, our window
 // fixed at 64 KiB (window scale option with shift 0), the peer's window scaled
 // as its SYN-ACK says (RFC 7323), at most 1 MiB in flight, MSS from the tunnel
-// MTU (at most 8192 - 60) and the SYN-ACK, timer-based retransmission of the
-// oldest unacknowledged segment with exponential back-off, and fast
-// retransmit on the third duplicate ACK.
+// MTU (at most 8192 - 60) and the SYN-ACK.
+//
+// On iOS 28 a tunnel can stop for good after a megabyte sent at once: it stays
+// open, and nothing comes back, whatever is sent again (December 2026). So at
+// most 64 KiB are in flight, and a tunnel that says nothing for 10 s while
+// something is awaited is given up: the next one sends less, in the smallest
+// packets (PACES).
+//
+// Lost segments go again at the third duplicate acknowledgment, or when the
+// timer runs out, and then each at the acknowledgment that shows it missing
+// (NewReno, RFC 6582); what's in flight halves then (RFC 5681).
 
 const crypto = require('crypto');
 const { TimeoutError } = require('../util');
+const { line: log } = require('../log');
 
 const FIN = 0x01, SYN = 0x02, RST = 0x04, PSH = 0x08, ACK = 0x10;
 const OUR_WINDOW = 65535;
 const SEND_BUFFER = 1 << 20;
-const SEND_WINDOW = 1 << 20;
+// [bytes in flight at most, whatever the peer's window says; bytes a packet at most]: the first until a tunnel falls
+// silent, then the next, for as long as siboot X runs.
+const PACES = [[64 << 10, 8192], [32 << 10, 1280], [16 << 10, 1280]];
+const FIRST_RTO = 0.2;      // seconds: the iPhone is this one, or on the same Wi-Fi
+const pacing = { step: 0, silence: 10 };    // seconds
 const DEFAULT_MSS = 1220;
 const TICK = 50;
 
@@ -102,7 +115,7 @@ class Waiters {
 }
 
 class Conn {
-  constructor(localPort, remotePort, iss) {
+  constructor(localPort, remotePort, iss, window) {
     this.localPort = localPort; this.remotePort = remotePort;
     this.established = false; this.iss = iss;
     this.sndUna = iss; this.sndNxt = (iss + 1) >>> 0; this.rcvNxt = 0;
@@ -110,7 +123,7 @@ class Conn {
     this.out = new SendBuf();
     this.ooo = new Map();
     const t = now();
-    this.rto = 0.4; this.retransmitAt = t + 1; this.synDeadline = t + 10;
+    this.rto = FIRST_RTO; this.retransmitAt = t + 1; this.synDeadline = t + 10;
     this.finSent = false; this.finReceived = false;
     this.closing = null;
     this.incoming = []; this.incomingLen = 0;
@@ -118,7 +131,16 @@ class Conn {
     this.error = null;
     this.changed = new Waiters();
     this.dupAcks = 0;
-    this.recover = null;
+    // In flight at most now, where its growth slows down, and what had been sent when a segment was missing.
+    this.pace = window; this.enough = window; this.recover = null;
+    this.resent = 0;
+    // When something came last, and how often the oldest segment went again since.
+    this.heard = now(); this.unanswered = 0;
+  }
+  /** A segment didn't arrive: half as much in flight from now on. */
+  missing() {
+    this.enough = Math.max(this.inFlight() >>> 1, 4 * this.mss);
+    this.recover = this.sndNxt;
   }
   inFlight() { return Math.min((this.sndNxt - this.sndUna) >>> 0, this.out.length); }
 }
@@ -149,7 +171,11 @@ class TcpConn {
       if (c.error) throw new TcpError(c.error);
       if (c.eof) throw new TcpError('the device closed the connection');
       const left = end - now();
-      if (left <= 0) throw new TimeoutError('the device did not answer in time');
+      if (left <= 0) {
+        log(`device: port ${c.remotePort} said nothing for ${timeout} s: ${c.inFlight()} bytes on their way, ${c.out.length - c.inFlight()} `
+          + `waiting; it takes ${c.peerWindow}, ${c.pace} at once, ${c.resent} segments sent again`);
+        throw new TimeoutError('the device did not answer in time');
+      }
       await c.changed.wait(Math.min(left, 1) * 1000);
     }
   }
@@ -181,6 +207,9 @@ class TcpConn {
     return this.readExact(Math.min(max, c.incomingLen), timeout);
   }
 
+  /** How many segments had to go again. */
+  get resent() { return this.c.resent; }
+
   close() { this.stack.close(this.c); }
 }
 
@@ -189,7 +218,11 @@ class TcpConn {
 class Stack {
   constructor(local, remote, mtu, send) {
     this.local = local; this.remote = remote;
-    this.maxMss = Math.min(Math.max(mtu, 1280), 8192) - 60;
+    const [window, packet] = PACES[pacing.step];
+    this.window = window;
+    this.maxMss = Math.min(Math.max(mtu, 1280), packet) - 60;
+    this.heard = now();
+    this.sending = () => '';    // what the link says of its sending side, for the log
     this.send = send;
     this.conns = new Map();
     this.down = null;
@@ -230,17 +263,42 @@ class Stack {
   pump(c) {
     if (!c.established) return;
     let sent = c.inFlight(), seq = c.sndNxt, moved = false;
-    const window = Math.min(c.peerWindow, SEND_WINDOW);
+    const window = Math.min(c.peerWindow, c.pace);
     while (sent < c.out.length) {
       const room = window - sent;
       if (room <= 0) break;
       const n = Math.min(c.out.length - sent, c.mss, room);
+      if (sent && n < Math.min(c.out.length - sent, c.mss)) break;   // no small segments: the rest once there's room for a whole one
       this.segment(c, ACK | PSH, seq, c.out.range(sent, sent + n));
       seq = (seq + n) >>> 0;
       sent += n;
       moved = true;
     }
     if (moved) { c.sndNxt = seq; c.retransmitAt = now() + c.rto; }
+  }
+
+  /** The oldest segment that isn't acknowledged, again. */
+  resend(c) {
+    this.segment(c, ACK | PSH, c.sndUna, c.out.range(0, Math.min(c.inFlight(), c.mss)));
+    c.resent++;
+    c.retransmitAt = now() + c.rto;
+  }
+
+  /** Paces what follows, once `acked` more bytes arrived; none, in a `plain` acknowledgment: a segment came after
+   *  one that's missing. */
+  acknowledged(c, acked, plain) {
+    if (acked) {
+      c.dupAcks = 0; c.rto = FIRST_RTO;
+      c.retransmitAt = now() + c.rto;
+      if (c.recover === null) {
+        c.pace = Math.min(c.pace + (c.pace < c.enough ? acked : Math.max(Math.floor(c.mss * acked / c.pace), 1)), this.window);
+      } else if (lt(c.sndUna, c.recover) && c.inFlight()) this.resend(c);
+      else { c.recover = null; c.pace = c.enough; }
+    } else if (plain && c.inFlight() && ++c.dupAcks === 3 && c.recover === null) {
+      c.missing();
+      c.pace = c.enough;
+      this.resend(c);
+    }
   }
 
   fail(c, why) {
@@ -253,7 +311,7 @@ class Stack {
     if (this.down) throw new TcpError(this.down);
     let local;
     do { local = 40000 + crypto.randomInt(20000); } while (this.conns.has(local));
-    const c = new Conn(local, port, crypto.randomBytes(4).readUInt32BE(0));
+    const c = new Conn(local, port, crypto.randomBytes(4).readUInt32BE(0), this.window);
     this.conns.set(local, c);
     this.ticking();
     this.segment(c, SYN, c.iss, Buffer.alloc(0), this.synOptions());
@@ -284,6 +342,8 @@ class Stack {
     const payload = t.subarray(off);
     const c = this.conns.get(dst);
     if (!c || c.remotePort !== src) return;
+    c.heard = this.heard = now();
+    c.unanswered = 0;
     if (flags & RST) { this.fail(c, 'the device reset the connection'); return; }
     if (!c.established) {
       if (flags & SYN && flags & ACK && ack === ((c.iss + 1) >>> 0)) {
@@ -300,26 +360,10 @@ class Stack {
     }
     if (flags & ACK && le(c.sndUna, ack) && le(ack, c.sndNxt)) {
       const acked = (ack - c.sndUna) >>> 0;
-      // Fast retransmit (RFC 5681): the third duplicate ACK resends the
-      // oldest segment at once instead of waiting for the timer.
-      // NewReno (RFC 6582): until everything sent before it is acknowledged,
-      // each partial ACK resends the next hole too.
-      let resend = false;
-      if (!acked && !payload.length && !(flags & (SYN | FIN)) && c.inFlight()) {
-        if (++c.dupAcks === 3 && c.recover === null) { resend = true; c.recover = c.sndNxt; }
-      } else if (acked) {
-        c.dupAcks = 0;
-        if (c.recover !== null) {
-          if (lt(ack, c.recover)) resend = true; else c.recover = null;
-        }
-      }
       c.out.consume(acked);
       c.sndUna = ack;
-      if (resend && c.inFlight()) {
-        this.segment(c, ACK | PSH, c.sndUna, c.out.range(0, Math.min(c.inFlight(), c.mss)));
-        c.retransmitAt = now() + c.rto;
-      }
-      if (acked && !resend) { c.rto = 0.4; c.retransmitAt = now() + c.rto; } else if (acked) c.rto = 0.4;
+      // A window that grew is news of its own: the service read what it had.
+      this.acknowledged(c, acked, !payload.length && !(flags & (SYN | FIN)) && window * 2 ** c.peerShift <= c.peerWindow);
       c.peerWindow = window * 2 ** c.peerShift;
       if (c.out.length < SEND_BUFFER) c.changed.notifyAll();
       if (c.closing !== null && !c.out.length) { this.close(c); return; }
@@ -372,11 +416,32 @@ class Stack {
       }
       const inFlight = c.inFlight();
       if (inFlight && t >= c.retransmitAt) {
-        this.segment(c, ACK | PSH, c.sndUna, c.out.range(0, Math.min(inFlight, c.mss)));
-        c.rto = Math.min(c.rto * 2, 4.0);
-        c.retransmitAt = t + c.rto;
+        if (c.recover === null) c.missing();
+        c.pace = 2 * c.mss; c.rto = Math.min(c.rto * 2, 4.0);
+        this.resend(c);
+        if (++c.unanswered >= 3 && t - c.heard >= pacing.silence) {
+          this.silent(c, t);
+          if (this.stopped) return;
+        }
+      } else if (!inFlight && c.out.length && !c.peerWindow) {
+        // The iPhone takes nothing now. One byte asks again: the word that it does would be lost for good.
+        if (t >= c.retransmitAt) {
+          this.segment(c, ACK | PSH, c.sndNxt, c.out.range(0, 1));
+          c.sndNxt = (c.sndNxt + 1) >>> 0;
+          c.retransmitAt = t + c.rto;
+        }
       } else if (inFlight < c.out.length) this.pump(c);
     }
+  }
+
+  /** Gives up on a connection that answers nothing, and on the tunnel when nothing else came either. */
+  silent(c, t) {
+    log(`device: port ${c.remotePort}: nothing for ${Math.floor(t - c.heard)} s, ${c.inFlight()} bytes on their way, `
+      + `${c.out.length - c.inFlight()} waiting; packets of ${c.mss + 60}, ${this.window} at once; the tunnel's last packet `
+      + `${Math.floor(t - this.heard)} s ago${this.sending()}`);
+    pacing.step = Math.min(pacing.step + 1, PACES.length - 1);
+    if (t - this.heard >= pacing.silence) this.linkDown('the tunnel fell silent');
+    else this.fail(c, 'the device stopped answering');
   }
 
   /** FIN once everything written has been acknowledged (or after 15 s). */
@@ -385,6 +450,10 @@ class Stack {
     if (!c.established) { this.conns.delete(c.localPort); return; }
     if (c.closing === null) c.closing = now();
     if (!c.out.length || now() - c.closing > 15) {
+      if (c.resent) {
+        log(`device: port ${c.remotePort}: ${c.resent} segments sent again, ${c.out.length} bytes not taken; it takes ${c.peerWindow}, `
+          + `${c.pace} at once`);
+      }
       if (!c.finSent) { c.finSent = true; this.segment(c, FIN | ACK, c.sndNxt); }
       this.conns.delete(c.localPort);
       c.error = c.error || 'connection closed';
@@ -419,4 +488,4 @@ class Reassembler {
   }
 }
 
-module.exports = { Stack, TcpConn, TcpError, Reassembler, checksum, tcpOption, FIN, SYN, RST, PSH, ACK };
+module.exports = { pacing, PACES, Stack, TcpConn, TcpError, Reassembler, checksum, tcpOption, FIN, SYN, RST, PSH, ACK };

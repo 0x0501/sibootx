@@ -112,9 +112,29 @@ class Headers:
         return Headers(self.pairs)
 
 
+# The download each thread is reading (thread id -> its socket), for `hang_up`.
+_reading = {}
+
+
+def hang_up(thread):
+    """Ends the download `thread` is reading, at once: one whose server went
+    quiet would hold it, and siboot X with it, until its time limit. Only what
+    says it may be (`Response.stoppable`): an answer of Apple's can be the
+    only copy of what it just made."""
+    sock = _reading.get(thread)
+    if sock is None:
+        return
+    try:
+        # The plain socket's: a TLS socket's own would take the TLS object from the thread reading it.
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
 class Response:
-    def __init__(self, raw, conn, url, release):
+    def __init__(self, raw, conn, url, release, sock=None):
         self.raw = raw
+        self._sock, self._reader = sock, None
         self.status = raw.status
         self.url = url
         self.headers = Headers(raw.getheaders())
@@ -149,7 +169,8 @@ class Response:
                 # http.client's read1 ends quietly where the connection did, before what Content-Length promised.
                 if self.raw.length or self._inflating and not self._inflate.eof:
                     self.close(False)
-                    raise HttpError("the answer broke off: the server closed the connection")
+                    raise HttpError("the answer broke off: the server closed the connection") \
+                        from ConnectionError("closed")
                 self._done = True
                 tail = self._inflate.flush() if self._inflate is not None else b""
                 self.close(not self.raw.will_close)
@@ -179,8 +200,24 @@ class Response:
         except ValueError as e:
             raise HttpError("the answer is not JSON (%s)" % e) from e
 
+    def stoppable(self):
+        """A download, which `hang_up` may end from here on."""
+        if self._conn is not None and self._sock is not None:
+            self._reader = threading.get_ident()
+            _reading[self._reader] = self._sock
+
+    def patience(self, seconds):
+        """How long a read waits for more of the body."""
+        if self._sock is not None:
+            self._sock.settimeout(seconds)
+
     def close(self, keep=False):
+        if self._reader is not None:
+            _reading.pop(self._reader, None)
+            self._reader = None
         if self._conn is not None:
+            if not self._done:
+                self.raw.close()        # it may hold the socket by itself (Connection: close)
             self._release(self._conn, keep and self._done)
             self._conn = None
 
@@ -291,6 +328,7 @@ class Client:
                 if body is not None or method in ("POST", "PUT", "PATCH"):
                     conn.putheader("Content-Length", str(len(body or b"")))
                 conn.endheaders(body)
+                sock = conn.sock
                 raw = conn.getresponse()
             except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as e:
                 conn.close()
@@ -300,7 +338,7 @@ class Client:
             except Exception as e:
                 conn.close()
                 raise HttpError(cause(e), isinstance(e, (socket.timeout, TimeoutError))) from e
-            return Response(raw, conn, url, self._release_to(key))
+            return Response(raw, conn, url, self._release_to(key), sock)
         raise HttpError("no answer")
 
     def get(self, url, **kw):

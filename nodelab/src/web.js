@@ -38,6 +38,9 @@ const catalog = require('./catalog');
 const anisette = require('./apple/anisette');
 const resources = require('./resources');
 const direct = require('./device/direct');
+const location = require('./location');
+const maps = require('./maps');
+const routes = require('./routes');
 const state = require('./state');
 const switchMod = require('./switch');
 const { line: log } = require('./log');
@@ -48,9 +51,10 @@ const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-i
   "frame-ancestors 'none'";
 // iLoader X's art.
 const ART = ['SibootLogo', 'AppLogo', 'SideStoreLogo', 'LiveContainerLogo', 'MadeiraLogo', 'AltStoreLogo', 'AppsLogo',
-  'CertsLogo', 'EntitlementsLogo', 'JITLogo', 'PairingLogo', 'SourcesLogo', 'DownloadsLogo', 'DevicesLogo', 'ProfilesLogo',
-  'PortalLogo'];
+  'CertsLogo', 'EntitlementsLogo', 'JITLogo', 'PairingLogo', 'SourcesLogo', 'DownloadsLogo', 'DevicesLogo', 'SideBySideLogo', 'ProfilesLogo',
+  'PortalLogo', 'LocationLogo'];
 const HEAD_WAIT = 15;       // a request's head must come this soon (browsers open connections ahead of need)
+const ACTION_MOST = 8 << 20; // an action's bytes: Customize sends an icon at every size it has
 const BODY_WAIT = 60;       // an upload that sends nothing for this long has stopped
 // Links siboot X may hand to iOS (`open_url`): the apps it installs and hands over to, Shortcuts and web pages
 // (About's credits, the App Store).
@@ -141,6 +145,10 @@ Share.port = 0;
 const str = (r, k) => (typeof r[k] === 'string' ? r[k] : '');
 const index = (r, k) => (Number.isInteger(r[k]) && r[k] >= 0 ? r[k] : null);
 
+const dict = (r, k) => (r[k] && typeof r[k] === 'object' && !Array.isArray(r[k]) ? r[k] : {});
+/** The app a page of Customize is for: "custom", or one of iLoader X's builds. */
+const appKey = r => catalog.fromKey(str(r, 'app')) || catalog.CUSTOM;
+
 /** A task started (true) or refused (false: busy), or an error (string). */
 function reply(startedOrError) {
   if (startedOrError === true) return { ok: true };
@@ -177,6 +185,41 @@ function saveFile(name, data) {
   return `Saved in Files: On My iPhone › ${host.appName()} › root › sibootx › ${name}`;
 }
 
+/** A tap on Tools › Location (location.js). */
+async function locate(app, r, task) {
+  const x = app.location, what = str(r, 'do'), { at } = r, name = str(r, 'name'), number = index(r, 'id') || 0;
+  const begin = job => task('location', location.TITLE, job);
+  switch (what) {
+    case 'set': {
+      const moved = await x.move(at, name);
+      return moved ? { ok: true, message: moved } : begin(() => x.set(at, name));
+    }
+    case 'travel': case 'file': return begin(() => x.ask(r));          // a command's (commands.js)
+    case 'play': return begin(() => x.play());
+    case 'find': return task('location', 'Plan a route', () => x.findRoute());
+    case 'way': return { ...x.drawn(), ok: true };
+    case 'search': {
+      const typed = routes.coordinate(str(r, 'text').trim());
+      return { ok: true, found: typed ? [{ at: typed, name: '', where: '' }] : await maps.search(str(r, 'text').trim()) };
+    }
+    case 'reset': return { ok: true, message: await x.reset() };
+    case 'pause': x.pause(); break;
+    case 'resume': x.resume(); break;
+    case 'stop': x.stop(); break;
+    case 'drop': x.drop(); break;
+    case 'choose': x.choose({ mode: str(r, 'mode'), fromHere: r.from_here, speed: str(r, 'speed'), end: str(r, 'end') }); break;
+    case 'stop_add': x.addStop(at, name); break;
+    case 'stop_remove': x.removeStop(number); break;
+    case 'stop_move': x.moveStop(number, r.up === true ? -1 : 1); break;
+    case 'stops_clear': x.clearStops(); break;
+    case 'place_save': x.savePlace(name, at); break;
+    case 'place_rename': x.renamePlace(number, name); break;
+    case 'place_delete': x.deletePlace(number); break;
+    default: return { ok: false, message: `siboot X doesn't know “${what}”.` };
+  }
+  return { ok: true, message: '' };
+}
+
 /** What a tap on the page asks for. Long work runs as a task, and the page follows it in the state. */
 async function action(app, r, web) {
   const a = str(r, 'action');
@@ -195,7 +238,9 @@ async function action(app, r, web) {
       case 'settings': {
         // Options: the theme, the black background and the install defaults (BariStore's).
         const before = state.settings().direct_connection;
-        state.saveSettings(r.settings && typeof r.settings === 'object' && !Array.isArray(r.settings) ? r.settings : {});
+        const patch = { ...dict(r, 'settings') };
+        if (typeof patch.device_ip === 'string') { await app.setLoopbackIp(patch.device_ip); delete patch.device_ip; }
+        state.saveSettings(patch);
         if (state.settings().direct_connection !== before) {
           log('direct: turned ' + (before ? 'off' : 'on'));
           direct.goAhead();
@@ -214,6 +259,16 @@ async function action(app, r, web) {
       case 'dismiss': app.dismiss(); return ok;
       case 'answer': return { ok: app.answer(index(r, 'id') || 0, r.value === undefined ? null : r.value) };
       case 'opened': return { ok: app.opened(index(r, 'id') || 0, r.value) };
+      case 'location': return await locate(app, r, task);
+      case 'customize': return { ...await app.customizer.open(appKey(r)), ok: true };
+      case 'customize_get': {
+        const key = appKey(r);
+        return task('customize', 'Downloading ' + catalog.SHORT[key], x => x.customizer.fetch(key));
+      }
+      case 'customize_set': return { ...await app.customizer.set(appKey(r), dict(r, 'choices')), ok: true };
+      case 'customize_icon': return { ...await app.customizer.setIcon(appKey(r), dict(r, 'pictures')), ok: true };
+      case 'customize_entitlements': return { ...await app.customizer.setEntitlements(appKey(r), str(r, 'name'), str(r, 'data')), ok: true };
+      case 'customize_reset': return { ...await app.customizer.reset(appKey(r)), ok: true };
       case 'custom_link': {
         const url = str(r, 'url').trim();
         return task('install', 'Downloading the IPA', x => x.customFromLink(url));
@@ -310,7 +365,9 @@ async function action(app, r, web) {
         const key = str(r, 'key'), i = index(r, 'index') || 0;
         return task('install', 'Downloading from the source', x => x.sourceDownload(key, i));
       }
-      case 'sign_out': app.signOut(); return ok;
+      case 'sign_out': await app.signOut(str(r, 'email')); return ok;
+      case 'account_add': return task('settings', 'Add an Apple ID', x => x.addAccount());
+      case 'account_use': await app.useAccount(str(r, 'email')); return ok;
       case 'forget_team': app.forgetTeam(); return ok;
       case 'forget_pairing': await app.forgetPairing(); return ok;
       case 'anisette': return failureOf(() => app.setAnisette(str(r, 'url')));
@@ -412,9 +469,11 @@ async function action(app, r, web) {
         // sign-in through the anisette server, which takes a moment.
         return { ok: true, message: await app.report(a === 'checks') };
       case 'report': {
-        const out = await app.reportIssue(str(r, 'kind') === 'bug' ? 'bug' : 'idea', str(r, 'title'), str(r, 'text'), r.logs === true);
+        const out = await app.reportIssue(str(r, 'kind') === 'bug' ? 'bug' : 'idea', str(r, 'title'), str(r, 'text'), r.logs === true, r.crashes === true);
         return { ...out, ok: true };
       }
+      case 'crashes': return task('crashes', 'Looking for crash logs', x => x.findCrashes());
+      case 'crash_log': return { ...app.crashLog(str(r, 'name')), ok: true };
       case 'quit':
         log('quit from the page');
         setTimeout(() => web.quit(), 300);
@@ -542,7 +601,7 @@ class Web {
     return send(res, 405);
   }
 
-  get(req, res) {
+  async get(req, res) {
     const hostHeader = req.headers.host || '';
     if ((req.url || '').startsWith('/share/') && (hostHeader.startsWith('127.0.0.1:') || hostHeader.startsWith('localhost:'))) {
       return this.share(req, res, req.url.slice('/share/'.length));
@@ -558,6 +617,15 @@ class Web {
       if (!ART.includes(name)) return send(res, 404);
       return send(res, 200, resources.get(`assets/${name}.png`), 'image/png', 'private, max-age=86400');
     }
+    const picture = /^\/map\/(\d{1,2})\/(\d{1,6})\/(\d{1,6})\.png$/.exec(route);
+    if (picture) {
+      let png, good;
+      try { [png, good] = await maps.tile(...picture.slice(1).map(Number)); } catch (e) {
+        if (!(e instanceof maps.MapError)) throw e;
+        return send(res, 404);
+      }
+      return send(res, 200, png, 'image/png', `private, max-age=${good}`);
+    }
     if (route === '/certificate') {
       // SideStore's answer to sidestore://certificate?callback_template=…, opened in Safari while the Picture in
       // Picture keeps siboot X running: checked as a task, and nothing changes until the user says yes to its
@@ -572,14 +640,15 @@ class Web {
     }
     if (route === '/api/state') {
       this.welcomeUntil = 0;      // the page found: the address without its key says nothing more this run
-      return json(res, app.snapshot());
+      return json(res, app.snapshot(query !== 'light'));
     }
+    if (route === '/api/catalog') return json(res, app.sourcesCatalog());
     if (route === '/api/ping') return json(res, { sibootx: true, boot: appMod.bootId(), busy: app.busy() });
     if (route === '/api/icon') {
-      // A picture the user chose as an app's icon (app-icons/), by its name.
+      // A picture the user chose as an app's icon: by its name (app-icons/), or by the app installed with it (Customize's).
       const icons = require('./icons');
-      const name = new URLSearchParams(query).get('name') || '';
-      const data = icons.customIcon(name);
+      const asked = new URLSearchParams(query), its = asked.get('app');
+      const data = its ? require('./customize').ofInstalled(its).icon() : icons.customIcon(asked.get('name') || '');
       if (data === null) return send(res, 404);
       return send(res, 200, data, icons.kind(data) || 'image/png');
     }
@@ -618,9 +687,11 @@ class Web {
     if (r === null) return drain(req);
     const origin = req.headers.origin;
     if (origin !== undefined && !this.ours().map(h => 'http://' + h).includes(origin)) { drain(req); return send(res, 403); }
-    const [route] = r;
+    const [route, query] = r;
     const app = this.app;
     if (route === '/api/upload') return json(res, await this.upload(req, app));
+    if (route === '/api/tweak') return json(res, await this.tweak(req, app, Object.fromEntries(new URLSearchParams(query))));
+    if (route === '/api/route') return json(res, await this.way(req, app, Object.fromEntries(new URLSearchParams(query))));
     if (route === '/api/hidden') {
       // The page went hidden (a beacon): another app came in front (app.openApp).
       await body(req, 1 << 10);
@@ -642,7 +713,7 @@ class Web {
       this.welcomeUntil = Date.now() + this.welcomeFor;
       return json(res, { ok: true, door: this.door !== null });
     }
-    const data = await body(req, 1 << 20);
+    const data = await body(req, ACTION_MOST);
     if (data === null) return send(res, 413);
     const kind = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     if (route === '/api/action' && kind === 'application/json') return json(res, await action(app, parseJson(data), this));
@@ -652,14 +723,42 @@ class Web {
   /** An IPA picked from Files: written to downloads/Custom.ipa as it comes
    *  (never all in memory), then read for what it is. */
   async upload(req, app) {
+    if (app.busy()) { drain(req); return { ok: false, message: appMod.BUSY }; }
+    const part = path.join(catalog.downloadsDir(), appMod.CUSTOM_PART);
+    let failure = await this.received(req, part);
+    if (failure === null && !catalog.isZip(part)) { fs.unlinkSync(part); failure = "That file isn't an IPA."; }
+    if (failure) return { ok: false, message: failure };
+    try { return { ok: true, custom: app.setCustom(part) }; } catch (e) { return { ok: false, message: e.message }; }
+  }
+
+  /** A tweak picked on the Customize page, for the app `q` names. */
+  tweak(req, app, q) {
+    return this.picked(req, 'tweak.part', `customize: ${q.name}: `, part => app.customizer.addTweak(appKey(q), q.name || '', part));
+  }
+
+  /** A route picked on the Location page. */
+  way(req, app, q) {
+    return this.picked(req, 'route.part', "location: a route wasn't read: ",
+      part => app.location.load(fs.readFileSync(part), path.basename(q.name || 'route')));
+  }
+
+  /** A small file sent, kept as `name` only while `f(path)` reads it: its answer. */
+  async picked(req, name, said, f) {
+    const part = state.path(name), failure = await this.received(req, part);
+    if (failure) return { ok: false, message: failure };
+    try { return { ...await f(part), ok: true }; } catch (e) {
+      log(said + e.message);
+      return { ok: false, message: appMod.words(e) };
+    } finally { try { fs.unlinkSync(part); } catch (e) { /* taken */ } }
+  }
+
+  /** Writes the file sent to `part` as it comes; why it couldn't, with nothing left of it, or null. */
+  async received(req, part) {
     // Its length when the browser said it (it does), else whatever comes until the end (chunked).
     const declared = req.headers['content-length'] !== undefined ? parseInt(req.headers['content-length'], 10) : -1;
-    if (declared === 0 || Number.isNaN(declared)) { drain(req); return { ok: false, message: 'The file is empty.' }; }
-    if (app.busy()) { drain(req); return { ok: false, message: appMod.BUSY }; }
-    const d = catalog.downloadsDir();
-    fs.mkdirSync(d, { recursive: true });
-    const part = path.join(d, 'Custom.part'), dest = path.join(d, 'Custom.ipa');
-    let failure = await new Promise(resolve => {
+    if (declared === 0 || Number.isNaN(declared)) { drain(req); return 'The file is empty.'; }
+    fs.mkdirSync(path.dirname(part), { recursive: true });
+    const failure = await new Promise(resolve => {
       const out = fs.createWriteStream(part);
       let received = 0, settled = false;
       const end = why => { if (!settled) { settled = true; resolve(why); } };
@@ -675,16 +774,8 @@ class Web {
       req.on('close', () => { if (!req.complete) out.end(() => end('Sending stopped before the end.')); });
       out.on('error', () => { req.destroy(); end("Couldn't save the file (is the iPhone full?)."); });
     });
-    if (failure === null && !catalog.isZip(part)) failure = "That file isn't an IPA.";
-    if (failure) {
-      try { fs.unlinkSync(part); } catch (e) { /* gone */ }
-      return { ok: false, message: failure };
-    }
-    fs.renameSync(part, dest);
-    try { return { ok: true, custom: app.setCustom(dest) }; } catch (e) {
-      try { fs.unlinkSync(dest); } catch (err) { /* gone */ }
-      return { ok: false, message: e.message };
-    }
+    if (failure) { try { fs.unlinkSync(part); } catch (e) { /* gone */ } }
+    return failure;
   }
 }
 

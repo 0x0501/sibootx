@@ -1,6 +1,6 @@
 [package]
 name = "sibootx"
-version = "1.10.1"
+version = "1.10.2"
 edition = "2021"
 description = "siboot X: installs iLoader X onto the iPhone it runs on, from rootshell or iSH (App Store): pairs, signs and installs on the iPhone itself, and hands iLoader X its pairing and certificate"
 license = "MIT"
@@ -30,8 +30,9 @@ base64 = "0.22"
 hex = "0.4"
 rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
-sha1 = "0.10"
-sha2 = "0.10"
+# "compress": hashing on from a state of one's own (src/fast/files.rs).
+sha1 = { version = "0.10", features = ["compress"] }
+sha2 = { version = "0.10", features = ["compress"] }
 hmac = "0.12"
 hkdf = "0.12"
 pbkdf2 = "0.12"
@@ -52,6 +53,13 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # Gzip answers (http.rs) and the IPA's zip entries. zlib-rs inflates about
 # twice as fast as miniz_oxide.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Tools › Location reads GPX and KML with the XML reader `plist` brings along, and coordinates with regular expressions.
+quick-xml = "0.42"
+regex-lite = "0.1"
+# What a tweak's .deb is packed with, all pure Rust.
+lzma-rs = "0.3"
+ruzstd = { version = "0.8", default-features = false, features = ["std"] }
+bzip2-rs = "0.1"
 # iSH's build only (`--features ish`, ../ish): rootshell lends siboot X its
 # TLS, iSH lends none, so TLS is rustls with RustCrypto's pure-Rust
 # algorithms (no assembly, no CPU features iSH's emulated x86 lacks), trusting
@@ -62,6 +70,8 @@ webpki-roots = { version = "1", optional = true }
 # iSH's build: dlmalloc (pure Rust) in place of musl's allocator, which maps
 # and unmaps memory at many allocations; every such call is emulated by iSH.
 dlmalloc = { version = "0.2", features = ["global"], optional = true }
+# flate2's own inflate, asked where each deflate block begins (src/fast/deflate.rs).
+miniz_oxide = { version = "0.9", features = ["block-boundary"], optional = true }
 
 [features]
 default = ["zlib-rs"]
@@ -69,9 +79,11 @@ default = ["zlib-rs"]
 # emulates only part of it, so iSH's build inflates with miniz_oxide.
 zlib-rs = ["flate2/zlib-rs"]
 # siboot X for iSH (App Store): a 32-bit x86 Linux binary (../ish/README.md).
-ish = ["dep:webpki-roots", "dep:dlmalloc"]
+ish = ["dep:webpki-roots", "dep:dlmalloc", "dep:miniz_oxide"]
 # Native AArch64 Alpine build for Swipterm; reuse the Linux socket/TLS backend.
 swipterm = ["ish"]
+# `sibootx dev …` in a release build, to measure it in iSH (never published).
+dev = []
 
 [profile.release]
 opt-level = 3

@@ -12,16 +12,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
-use crate::apple::{anisette, clientconfig, gsa, portal};
+use crate::apple::{accounts, anisette, clientconfig, gsa, portal, storelogin};
 use crate::catalog::{self, Build, Channel, Release};
+use crate::customize::{self, Kept};
 use crate::device::{direct, jit, services, session::{self, OpenError, Session}};
 use crate::handoff::{self, SignIn};
 use crate::install::{self, Installed};
 use crate::pairing::{flow, imported, record::PairingRecord};
-use crate::{courier, devices, expiry, lcapps, logf, rt, sources, state};
+use crate::{courier, crashes, devices, expiry, lcapps, logf, rt, sources, state};
 
+/// An IPA on its way into downloads/Custom.ipa.
+pub const CUSTOM_PART: &str = "Custom.part";
+
+mod customizer;
 mod direct_link;
+mod identities;
 mod mobile;
+mod store;
 use direct_link::{direct_view, keep_for_direct};
 use mobile::Need;
 
@@ -171,10 +178,14 @@ pub struct Question {
     pub steps: Vec<String>,
     pub notes: Vec<String>,
     pub button: String,
+    /// A confirm's other button, when it isn't Cancel.
+    pub cancel: String,
     pub email: String,
     /// A pairing question that also takes a pairing file picked on the
     /// page: answered `{"import": <base64>}`.
     pub import: bool,
+    /// Only this Apple ID will do: it can't be changed.
+    pub only: bool,
     /// A guide with Turn on Loopback's buttons too (WireGuard's App Store
     /// page, Save Loopback.conf).
     pub loopback: bool,
@@ -244,6 +255,10 @@ pub struct Custom {
 struct Inner {
     device: DeviceInfo,
     account: AccountInfo,
+    /// Every Apple ID signed in here (Settings › Apple ID).
+    accounts: Vec<accounts::Saved>,
+    /// Crash logs found, for the page (`find_crashes`).
+    crashes: Option<Json>,
     choice: Option<Choice>,
     custom: Option<Custom>,
     run: Run,
@@ -275,6 +290,8 @@ struct Inner {
     /// Whether the connected iPhone has TXM (JIT memory made by the debugger).
     jit_txm: bool,
     catalog: Vec<sources::App>,
+    /// `about` what's installed, of the catalog it was made from.
+    near: Option<(NearOf, Vec<sources::App>)>,
     sources: Vec<sources::Source>,
     refreshing: bool,
     /// The Install tab's Install options for the next install, over the
@@ -306,12 +323,23 @@ pub fn anisette_client() -> Json {
 
 /// The Apple ID's saved sign-in, and what the other anisette engine's is
 /// called while it waits.
-const SIGN_IN_FILES: [&str; 3] = ["account.plist", "team", "anisette-server"];
-const AWAY: &str = "anisette-away-";
 const BUSY: &str = "siboot X is busy. Try again when it’s done.";
 
-/// Changes with every new catalog (`App::snapshot_having`).
+/// Counts the catalogs (`catalog_rev`).
 static CATALOG_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Changes with every new catalog, and with every start: the page keeps the
+/// one it has while siboot X starts again.
+fn catalog_rev() -> u64 {
+    static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let start = START.get_or_init(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64).unwrap_or(0));
+    start + CATALOG_REV.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What `Inner::near` was made from: where the catalog is, how long and
+/// which, and the apps looked for in it.
+type NearOf = (usize, usize, u64, Vec<String>);
 
 #[derive(Clone)]
 pub struct App {
@@ -319,8 +347,11 @@ pub struct App {
     session: Arc<AsyncMutex<Option<Arc<Session>>>>,
     apple: Arc<AsyncMutex<Option<Arc<Apple>>>>,
     /// The Apple ID and password typed since siboot X opened: only
-    /// `store_password` reads it, and it's nowhere but in memory.
+    /// a store's sign-in reads it (app/store.rs), and it's nowhere but in
+    /// memory.
     typed: Arc<Mutex<Option<(String, String)>>>,
+    /// Why the store being installed has no sign-in.
+    store_note: Arc<Mutex<String>>,
     busy: Arc<AsyncMutex<()>>,
     run_handle: Arc<Mutex<Option<rt::JoinHandle<()>>>>,
     task_handle: Arc<Mutex<Option<rt::JoinHandle<()>>>>,
@@ -330,6 +361,13 @@ pub struct App {
     quiet_next: Arc<AtomicBool>,
     dialing: Arc<AtomicBool>,
     watching: Arc<AtomicBool>,
+    /// Tools › Location.
+    pub location: crate::location::Location,
+    pub customizer: customizer::Customizer,
+    /// What `find_crashes` read.
+    crash_logs: Arc<Mutex<Vec<crashes::Report>>>,
+    /// The Apple ID that has to sign now, whatever else is typed (identities.rs).
+    only: Arc<Mutex<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -411,11 +449,15 @@ fn not_paired() -> String {
 
 impl App {
     pub fn new() -> App {
+        if let Err(e) = accounts::recover() {
+            logf!("accounts: {e}");
+        }
         let app = App {
             inner: Arc::new(Mutex::new(Inner::default())),
             session: Arc::default(),
             apple: Arc::default(),
             typed: Arc::default(),
+            store_note: Arc::default(),
             busy: Arc::default(),
             run_handle: Arc::default(),
             task_handle: Arc::default(),
@@ -423,6 +465,10 @@ impl App {
             quiet_next: Arc::default(),
             dialing: Arc::default(),
             watching: Arc::default(),
+            location: crate::location::Location::default(),
+            customizer: Default::default(),
+            crash_logs: Default::default(),
+            only: Default::default(),
         };
         {
             let mut i = lock(&app.inner);
@@ -447,16 +493,28 @@ impl App {
     // ------------------------------------------------------------ the page
 
     pub fn snapshot(&self) -> Json {
-        self.snapshot_having(None)
+        self.snapshot_with(true)
     }
 
-    /// The state for the page, without the catalog when the page has it
-    /// already (`have`: the `catalog_rev` it got last). The catalog is most
-    /// of the state, and the page asks every 0.6 s while a task runs: in iSH,
-    /// writing it out each time took from the upload.
-    pub fn snapshot_having(&self, have: Option<u64>) -> Json {
-        let rev = CATALOG_REV.load(std::sync::atomic::Ordering::Relaxed);
+    /// The sources' apps, for the page: asked for when `catalog_rev` changed.
+    /// Written out as it is: a source can list thousands.
+    pub fn sources_catalog(&self) -> Vec<u8> {
+        #[derive(serde::Serialize)]
+        struct Catalog<'a> {
+            rev: u64,
+            catalog: &'a [sources::App],
+        }
         let i = lock(&self.inner);
+        serde_json::to_vec(&Catalog { rev: catalog_rev(), catalog: &i.catalog }).unwrap_or_default()
+    }
+
+    /// The state, with the sources' apps when `whole`. The page's own comes
+    /// without: they're most of the state, and the page asks every 0.6 s
+    /// while a task runs; in iSH, writing them out each time took from the
+    /// upload.
+    pub fn snapshot_with(&self, whole: bool) -> Json {
+        let rev = catalog_rev();
+        let mut i = lock(&self.inner);
         let choice = i.choice.clone().unwrap_or(Choice { build: Build::ILoaderX, channel: Channel::Stable, version: None });
         let builds: Vec<Json> = Build::ALL.iter().map(|b| json!({
             "key": b.key(), "name": b.name(), "short": b.short(),
@@ -467,9 +525,22 @@ impl App {
             "name": k.build.name(), "channel": k.channel, "version": k.version, "size": k.size,
         })).collect();
         let installed = install::installed();
-        let updates = sources_updates(&i.catalog, &installed, &ios_of(&i.device));
+        let near_of = (i.catalog.as_ptr() as usize, i.catalog.len(), rev, wanted(&installed));
+        if i.near.as_ref().is_none_or(|(of, _)| *of != near_of) {
+            let near = about(&i.catalog, &near_of.3);
+            i.near = Some((near_of, near));
+        }
+        let near = i.near.as_ref().map(|(_, near)| near.as_slice()).unwrap_or_default();
+        let updates = sources_updates(near, &installed, &ios_of(&i.device));
         let tracks: serde_json::Map<String, Json> = installed.iter()
-            .map(|e| (e.bundle_id.clone(), json!(tracks(&i.catalog, e)))).collect();
+            .map(|e| (e.bundle_id.clone(), json!(tracks(near, e)))).collect();
+        let customized = self.customizer.changed(i.custom.as_ref());
+        // `own_icon`: the picture is Customize's, asked for by the app (api/icon?app=).
+        let installed: Vec<Json> = installed.iter().map(|e| {
+            let mut j = json!(e);
+            j["own_icon"] = json!(customize::of_installed(&e.bundle_id).has_icon());
+            j
+        }).collect();
         let mut out = json!({
             "version": env!("CARGO_PKG_VERSION"),
             "boot": boot_id(),
@@ -504,7 +575,7 @@ impl App {
             "jit_txm": i.jit_txm,
             "sources": i.sources,
             "suggested": sources::suggested(&i.sources),
-            "catalog": if have == Some(rev) { Json::Null } else { json!(i.catalog) },
+            "catalog": if whole { json!(i.catalog) } else { Json::Null },
             "catalog_rev": rev,
             "refreshing": i.refreshing,
             "updates": updates,
@@ -520,6 +591,8 @@ impl App {
             "settings": state::settings(),
             "options": install_options(&i.options),
         });
+        out["accounts"] = json!(i.accounts);
+        out["crashes"] = json!(i.crashes);
         // Tools › Devices (beside: the macro's recursion has its limit).
         out["devices"] = devices_view();
         // iLoader X's anisette list, with each server's library.
@@ -534,6 +607,10 @@ impl App {
         out["this_ios"] = json!(crate::ios::text());
         // iSH's: the page has no Direct Connection without it.
         out["direct"] = direct_view();
+        out["location"] = self.location.shown();
+        out["customized"] = customized;
+        // The page plays its own (web.html).
+        out["sounds"] = json!(false);
         out
     }
 
@@ -588,14 +665,19 @@ impl App {
     /// A tool's failure that came without a task to show it in (SideStore's
     /// answer while siboot X was busy): shown unless a task is running.
     pub fn note_failure(&self, tool: &str, title: &str, error: &str) {
-        logf!("{tool}: {error}");
+        self.note(tool, title, error, "");
+    }
+
+    /// What a tool has to say with no task to show it in (a route's end).
+    pub fn note(&self, tool: &str, title: &str, error: &str, result: &str) {
+        logf!("{tool}: {}", if error.is_empty() { result } else { error });
         let mut i = lock(&self.inner);
         if !i.task.as_ref().is_some_and(|t| t.running) {
-            i.task = Some(Task { tool: tool.into(), title: title.into(), error: error.into(), ..Default::default() });
+            i.task = Some(Task { tool: tool.into(), title: title.into(), error: error.into(), result: result.into(), ..Default::default() });
         }
     }
 
-    fn status(&self, text: impl Into<String>) {
+    pub fn status(&self, text: impl Into<String>) {
         let text = text.into();
         let mut i = lock(&self.inner);
         if i.run.running {
@@ -608,14 +690,25 @@ impl App {
     }
 
     fn progress(&self, text: impl Into<String>, pct: u32) {
-        let text = text.into();
+        self.show_progress(text.into(), Some(pct));
+    }
+
+    /// A `progress` for catalog::fetch: a percentage, or only how much has
+    /// arrived when the server doesn't say how much there is.
+    fn downloading(&self, what: &str) -> impl Fn(u64, u64) + 'static {
+        let (app, what) = (self.clone(), what.to_string());
+        move |done, total| app.show_progress(format!("Downloading {what}{}", catalog::amount(done, total)),
+                                             (done * 100).checked_div(total).map(|p| p as u32))
+    }
+
+    fn show_progress(&self, text: String, pct: Option<u32>) {
         let mut i = lock(&self.inner);
         if i.run.running {
             i.run.status = text;
-            i.run.progress = Some(pct.min(100));
+            i.run.progress = pct.map(|p| p.min(100));
         } else if let Some(t) = i.task.as_mut() {
             t.status = text;
-            t.progress = Some(pct.min(100));
+            t.progress = pct.map(|p| p.min(100));
         }
     }
 
@@ -641,7 +734,8 @@ impl App {
             let _guard = app.busy.lock().await;
             logf!("task: {title}");
             app.mobile_begin(&title, quiet, "Cancelled.");
-            let result = job(app.clone()).await;
+            let started = std::time::SystemTime::now();
+            let result = job(app.clone()).await.map_err(|e| with_hold(e, started));
             let skipped = app.mobile_finish();
             mark_task(None);
             let mut i = lock(&app.inner);
@@ -786,7 +880,7 @@ impl App {
             None if direct_only => return Ok(None),
             None => self.dial(&record, kept, &move |pct| {
                 me.progress(format!("{} ({pct}%).", session::SEARCHING), pct);
-            }).await?,
+            }).await.map_err(|e| self.name_other_network(e))?,
         });
         let values = services::device_values(&s).await.unwrap_or_default();
         let dm = services::developer_mode(&s).await.ok().flatten();
@@ -826,7 +920,7 @@ impl App {
     /// ended on, for what comes after (the hand-off).
     async fn install_prepared(&self, prepared: &install::Prepared, progress: &dyn Fn(&str, u32))
                               -> Result<Arc<Session>, String> {
-        const LOST_TRIES: u32 = 4;
+        const LOST_TRIES: u32 = 8;
         let remote = services::staging_path();
         let size = std::fs::metadata(&prepared.ipa).map_or(0, |m| m.len());
         let mut before = None;
@@ -858,13 +952,16 @@ impl App {
                     logf!("install: the connection went ({why}); a new tunnel, try {lost} of {LOST_TRIES}");
                     *self.session.lock().await = None;
                     self.status(format!("Connecting to the iPhone again ({lost}/{LOST_TRIES})"));
-                    rt::time::sleep(Duration::from_millis(500 * u64::from(lost))).await;
+                    rt::time::sleep(Duration::from_millis(500 * u64::from(lost.min(4)))).await;
                     if let (true, Some(before)) = (sent, &before) {
                         if let Some(s) = self.confirm_landed(prepared, before, size).await {
                             logf!("install: {} is on the iPhone: the lost answer was only the answer", prepared.name);
                             break Ok(s);
                         }
                     }
+                }
+                Err(services::Fault::Lost(why)) => {
+                    break Err(format!("the connection to the iPhone stopped while the app was being sent ({why}). Try again"))
                 }
                 Err(f) => break Err(f.text()),
             }
@@ -915,7 +1012,7 @@ impl App {
     /// the app without them, signed again from `path` and installed. What
     /// was installed, with the options it was signed with.
     async fn install_or_ask(&self, signer: &mut Signer, path: &std::path::Path, build: Option<Build>,
-                            mut prepared: install::Prepared, mut opts: install::Options,
+                            kept: &Kept, mut prepared: install::Prepared, mut opts: install::Options,
                             progress: &dyn Fn(&str, u32))
                             -> Result<(install::Prepared, install::Options, Arc<Session>), String> {
         loop {
@@ -927,7 +1024,7 @@ impl App {
                         return Err(why);
                     };
                     opts = again;
-                    prepared = self.sign_with(signer, path, build, &opts).await.map_err(|e| sign_failure(&e).0)?;
+                    prepared = self.sign_with(signer, path, build, &opts, kept).await.map_err(|e| sign_failure(&e).0)?;
                 }
             }
         }
@@ -1211,7 +1308,7 @@ impl App {
         let saved = gsa::Account::load();
         if saved.is_some() {
             self.status("Signing in with the saved sign-in");
-            match gsa::resume().await {
+            match identities::resume().await {
                 Ok(pair) => {
                     let pair = Arc::new(pair);
                     *guard = Some(pair.clone());
@@ -1220,48 +1317,19 @@ impl App {
                 Err(e) => logf!("apple: the saved sign-in didn't work ({e}); asking for the password"),
             }
         }
-        let email = saved.map(|a| a.email).unwrap_or_default();
-        let answer = self.ask(Question {
-            kind: "signin".into(), title: "Sign in with your Apple ID".into(), email,
-            message: "Your password goes only to Apple and is never saved.".into(),
-            ..Default::default()
-        }).await.ok_or("Sign-in cancelled.")?;
-        let email = answer["email"].as_str().unwrap_or("").trim().to_lowercase();
-        let password = answer["password"].as_str().unwrap_or("").to_string();
-        if email.is_empty() || password.is_empty() {
-            return Err("Sign-in cancelled.".into());
-        }
-        let app = self.clone();
-        let ask: Box<gsa::CodeAsker> = Box::new(move |prompt| {
-            let app = app.clone();
-            Box::pin(async move {
-                let options: Vec<String> = prompt.options.iter().map(|(v, l)| format!("{v}\t{l}")).collect();
-                app.ask(Question { kind: "code".into(), title: "Verification code".into(), message: prompt.message,
-                                   options, ..Default::default() })
-                    .await.and_then(|v| v.as_str().map(str::to_string))
-            })
-        });
-        let app = self.clone();
-        let status = move |t: String| app.status(t);
-        let (gs, account) = gsa::login(&email, &password, ask.as_ref(), &status).await.map_err(|e| match e {
-            gsa::LoginError::Cancelled => "Sign-in cancelled.".to_string(),
-            e => e.to_string(),
-        })?;
-        account.save().map_err(|e| format!("Signed in, but the sign-in couldn't be kept: {e}"))?;
-        *lock(&self.typed) = Some((account.email.clone(), password));
-        lock(&self.inner).account.email = account.email.clone();
-        let pair = Arc::new((gs, account));
+        let email = saved.map(|a| a.email).unwrap_or_else(|| lock(&self.only).clone());
+        let pair = self.sign_in(&email).await?;
         *guard = Some(pair.clone());
         Ok(pair)
     }
 
     /// The team that signs: saved, or asked once when Apple lists several.
     async fn team(&self, apple: &Apple) -> Result<portal::Team, String> {
-        if let Some((id, name, Some(free))) = saved_team() {
+        if let Some((id, name, Some(free))) = accounts::team_of("") {
             return Ok(portal::Team { id, name, free, kind: String::new() });
         }
         self.status("Reading your developer teams");
-        let teams = portal::Portal { gs: &apple.0, account: &apple.1 }.teams().await.map_err(|e| e.to_string())?;
+        let teams = identities::teams(apple).await?;
         let team = match teams.len() {
             0 => return Err("This Apple ID has no developer team.".into()),
             1 => teams[0].clone(),
@@ -1275,29 +1343,20 @@ impl App {
         };
         let _ = state::write_private(&state::path("team"), format!("{}\n{}\n{}", team.id, team.name,
                                                                   if team.free { "free" } else { "paid" }).as_bytes());
-        let mut i = lock(&self.inner);
-        i.account.team = team.id.clone();
-        i.account.team_name = team.name.clone();
-        i.account.free = Some(team.free);
+        self.show_account();
         Ok(team)
     }
 
-    /// The password typed for `email` since siboot X opened, when the user
-    /// lets a store have it (Settings).
-    fn store_password(&self, email: &str) -> String {
-        match lock(&self.typed).as_ref() {
-            Some((who, password)) if who == email && state::settings()["store_password"] == true => password.clone(),
-            _ => String::new(),
-        }
-    }
-
     /// What iLoader X, SideStore, AltStore and Madeira take over with a
-    /// sign-in; `opens_signed_in`: a store that carries SignInCourier.
-    async fn sign_in_handoff(&self, apple: &Apple, team: &portal::Team, cert: &portal::DevCert, opens_signed_in: bool)
-                             -> Option<SignIn> {
-        let (identity, server) = {
-            let a = apple.0.anisette.lock().await;
-            (a.identity(), a.server().to_string())
+    /// sign-in; `opens_signed_in`: a store that does, with SignInCourier.
+    /// `given`: what it opens signed in with, or, for Madeira, the sign-in
+    /// it goes on with.
+    async fn sign_in_handoff(&self, apple: &Apple, team: &portal::Team, cert: &portal::DevCert, opens_signed_in: bool,
+                             given: courier::Given) -> Option<SignIn> {
+        let from = given.sign_in.as_deref().unwrap_or(apple);
+        let (identity, server, serial) = {
+            let a = from.0.anisette.lock().await;
+            (a.identity(), a.server().to_string(), a.made_with().unwrap_or("").to_string())
         };
         // An identity made on this iPhone only works with its own engine: what's left is for a store that takes the
         // password.
@@ -1314,18 +1373,18 @@ impl App {
         // The servers that take this identity (iLoader X's sameLibrary).
         let servers = anisette::same_library(&server);
         let p12 = crate::sign::p12::pkcs12(&cert.der, &cert.key, &cert.machine_id, "siboot X").ok()?;
-        let now = apple.0.current(&apple.1);
+        let now = from.0.current(&from.1);
         let (password, team_type, developer) = if opens_signed_in {
             let p = portal::Portal { gs: &apple.0, account: &apple.1 };
-            (self.store_password(&apple.1.email), p.team_type(team).await, p.developer(&team.id).await)
+            (given.password, p.team_type(team).await, p.developer(&team.id).await)
         } else {
             Default::default()
         };
         Some(SignIn {
-            email: apple.1.email.clone(), adsid: apple.1.adsid.clone(), team: team.id.clone(),
+            email: from.1.email.clone(), adsid: from.1.adsid.clone(), team: team.id.clone(),
             token: now.xcode_token, token_expires: now.xcode_expiry_ms / 1000, p12,
             p12_password: cert.machine_id.clone(), anisette_identifier: identifier, anisette_adi_pb: adi_pb,
-            anisette_servers: servers, password, team_name: team.name.clone(), team_type, developer,
+            anisette_servers: servers, anisette_serial: serial, password, team_name: team.name.clone(), team_type, developer,
         })
     }
 
@@ -1373,10 +1432,18 @@ impl App {
         });
     }
 
-    /// Keeps an IPA the page sent (downloads/Custom.ipa) as Custom.
+    /// Keeps an IPA as Custom. One that just came in (downloads/Custom.part)
+    /// is read for what it is first, and takes the last import's place only
+    /// when it's an app: anything else leaves that one where it is.
     pub fn set_custom(&self, path: &std::path::Path) -> Result<Json, String> {
-        let peek = crate::sign::bundle::peek(path)?;
+        let arrived = path.file_name().is_some_and(|n| n == CUSTOM_PART);
+        let peek = crate::sign::bundle::peek(path).inspect_err(|_| if arrived { let _ = std::fs::remove_file(path); })?;
         let names = crate::sign::bundle::names(path).unwrap_or_default();
+        let dest = path.with_file_name("Custom.ipa");
+        if arrived {
+            crate::rootshell::files::replace(path, &dest).map_err(|e| e.to_string())?;
+        }
+        let path = if arrived { &dest } else { path };
         let sidestore_inside = names.iter().any(|n| n.contains("/Frameworks/SideStoreApp.framework/")
                                                    || n.contains("/Frameworks/SideStore.framework/"));
         let (extensions, removable) = crate::sign::bundle::extension_counts(&names);
@@ -1399,20 +1466,14 @@ impl App {
             return Err("Paste the IPA's full https:// link.".into());
         }
         self.require_internet(Need::Download).await?;
-        let dest = catalog::downloads_dir().join("Custom.ipa");
         crate::rootshell::files::make_dirs(&catalog::downloads_dir()).map_err(|e| e.to_string())?;
-        let part = dest.with_extension("part");
-        let app = self.clone();
-        catalog::fetch(url, &part, &move |done, total| {
-            app.progress(format!("Downloading {} of {} MB", done / 1_000_000, total / 1_000_000),
-                         (done * 100).checked_div(total).unwrap_or(0) as u32);
-        }).await?;
+        let part = catalog::downloads_dir().join(CUSTOM_PART);
+        catalog::fetch(url, &part, &self.downloading("")).await?;
         if !catalog::is_zip(&part) {
             let _ = std::fs::remove_file(&part);
             return Err("That link isn't an IPA.".into());
         }
-        crate::rootshell::files::replace(&part, &dest).map_err(|e| e.to_string())?;
-        let custom = self.set_custom(&dest)?;
+        let custom = self.set_custom(&part)?;
         Ok(format!("{} is ready to install.", custom["name"].as_str().unwrap_or("The IPA")))
     }
 
@@ -1431,20 +1492,19 @@ impl App {
         let dir = catalog::downloads_dir();
         crate::rootshell::files::make_dirs(&dir).map_err(|e| e.to_string())?;
         let dest = dir.join("Custom.ipa");
-        let part = dest.with_extension("part");
+        let part = dir.join(CUSTOM_PART);
         let same = match (std::fs::canonicalize(src), std::fs::canonicalize(&dest)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
         if !same {
             self.status(format!("Copying {base}"));
-            if let Err(e) = std::fs::copy(src, &part).map(|_| ())
-                .and_then(|()| crate::rootshell::files::replace(&part, &dest)) {
+            if let Err(e) = std::fs::copy(src, &part) {
                 let _ = std::fs::remove_file(&part);
                 return Err(format!("siboot X can't copy {base}: {e}"));
             }
         }
-        let custom = self.set_custom(&dest).map_err(|e| format!("{base} isn't an IPA siboot X can read: {e}"))?;
+        let custom = self.set_custom(if same { &dest } else { &part }).map_err(|e| format!("{base} isn't an IPA siboot X can read: {e}"))?;
         let name = custom["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("The IPA");
         Ok(format!("{name} is ready to install."))
     }
@@ -1486,7 +1546,8 @@ impl App {
         let handle = rt::spawn(async move {
             let _guard = app.busy.lock().await;
             app.mobile_begin("Install", false, "Install cancelled.");
-            let result = app.install_run(choice, custom).await;
+            let started = std::time::SystemTime::now();
+            let result = app.install_run(choice, custom).await.map_err(|(e, guide)| (with_hold(e, started), guide));
             app.mobile_finish();
             mark_task(None);
             let mut i = lock(&app.inner);
@@ -1541,12 +1602,8 @@ impl App {
             },
         };
         let dest = catalog::kept_path(build, choice.channel, choice.version.as_ref().map(|v| v.version.as_str()));
-        let app = self.clone();
-        let name = build.short();
-        let path = catalog::download(build, choice.channel, &release, &dest, &move |done, total| {
-            app.progress(format!("Downloading {name} · {} of {} MB", done / 1_000_000, total / 1_000_000),
-                         (done * 100).checked_div(total).unwrap_or(0) as u32);
-        }).await?;
+        let what = format!("{} · ", build.short());
+        let path = catalog::download(build, choice.channel, &release, &dest, &self.downloading(&what)).await?;
         Ok((path, Some(release)))
     }
 
@@ -1745,10 +1802,11 @@ impl App {
             (None, Some((apple, team))) => self.apple_signer(apple, team).await.map_err(|e| sign_failure(&e))?,
             (None, None) => unreachable!(),
         };
-        if let Signer::Apple { apple, courier, .. } = &mut signer {
-            *courier = Some(courier::Choice { on: state::settings()["store_sign_in"] == true, token: !anisette::on_device(),
-                                              password: !self.store_password(&apple.1.email).is_empty() });
+        match &mut signer {
+            Signer::Apple { apple, courier, .. } => *courier = Some(self.store_giver(apple.clone())),
+            Signer::Enterprise(ent) => ent.stores_keep_settings = state::settings()["store_sign_in"] == true,
         }
+        lock(&self.store_note).clear();
         let known = custom.as_ref().and_then(|c| c.recognized).or((build != Build::Custom).then_some(build));
         let opts = install_options(&lock(&self.inner).options);
         if let (Build::Custom, Some(c)) = (build, &custom) {
@@ -1767,14 +1825,21 @@ impl App {
                 self.set_step("sign", StepState::Active);
             }
         }
-        let prepared = self.sign_with(&mut signer, &ipa, known, &opts).await.map_err(|e| sign_failure(&e))?;
+        let kept = self.customizer.kept(self, build).map_err(fail)?;
+        let prepared = self.sign_with(&mut signer, &ipa, known, &opts, &kept).await.map_err(|e| sign_failure(&e))?;
+        let madeira = match &signer {
+            Signer::Apple { apple, .. } if prepared.build == Some(Build::Madeira)
+                && prepared.info.contains_key(handoff::MADEIRA_SIGNING_KEY) =>
+                self.store_sign_in(apple, storelogin::Kind::Madeira, "Madeira").await,
+            _ => None,
+        };
         self.set_step("sign", StepState::Done);
 
         // 7 · Install.
         self.set_step("install", StepState::Active);
         self.still_there(away).await.map_err(fail)?;
         let app = self.clone();
-        let (prepared, opts, session) = self.install_or_ask(&mut signer, &ipa, known, prepared, opts, &move |stage, pct| {
+        let (prepared, opts, session) = self.install_or_ask(&mut signer, &ipa, known, &kept, prepared, opts, &move |stage, pct| {
             let what = if stage == "Sending" { "Sending" } else { "Installing" };
             app.progress(format!("{what} {pct}%"), pct);
         }).await.map_err(fail)?;
@@ -1783,13 +1848,17 @@ impl App {
         // 8 · Finish setup.
         self.set_step("finish", StepState::Active);
         self.status("Handing over the pairing");
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = Some(lock(&self.store_note).clone()).filter(|n| !n.is_empty()).into_iter().collect();
         if let (Some(b), Some(record)) = (prepared.build, &record) {
             let sign_in = match &signer {
-                Signer::Apple { apple, team, shared, .. }
+                Signer::Apple { apple, team, shared, courier, .. }
                         if prepared.opens_signed_in
                             || matches!(b, Build::ILoaderX | Build::SideStore | Build::LiveContainer | Build::Madeira) => {
-                    match self.sign_in_handoff(apple, team, &shared.cert, prepared.opens_signed_in).await {
+                    let given = match courier {
+                        Some(c) if prepared.opens_signed_in => c.given(),
+                        _ => courier::Given { sign_in: madeira.clone(), ..Default::default() },
+                    };
+                    match self.sign_in_handoff(apple, team, &shared.cert, prepared.opens_signed_in, given).await {
                         // iLoader X takes only the certificate, which needs no
                         // anisette identity.
                         None if b == Build::ILoaderX => certificate_only(&team.id, &shared.cert),
@@ -1800,7 +1869,8 @@ impl App {
             };
             let signed = handoff::Signed { main_executable: &prepared.executable,
                                            sidestore_executable: prepared.sidestore_executable.as_deref(),
-                                           info: &prepared.info, opens_signed_in: prepared.opens_signed_in,
+                                           info: &prepared.info, carries_library: prepared.carries_library,
+                                           opens_signed_in: prepared.opens_signed_in,
                                            takes_token: prepared.takes_token, ios: &ios };
             match handoff::hand_over(&session, b, &prepared.bundle_id, record, &signed, sign_in.as_ref()).await {
                 Ok(handed) => notes.extend(handed.notes),
@@ -1838,8 +1908,11 @@ impl App {
             expires: prepared.expires, installed_at: install::now(),
             jit_requests: prepared.requests.clone(), jit_read: true,
             source_url: field("url"), origin: field("origin"), store_key: field("key"), options: opts.clone(),
-            ext_ids: prepared.ext_ids.clone(),
+            ext_ids: prepared.ext_ids.clone(), path: String::new(), shown_version: prepared.shown_version.clone(),
         });
+        if let Err(e) = kept.copy_to(&customize::of_installed(&prepared.bundle_id)) {
+            logf!("install: what was customized isn't kept for a refresh: {e}");
+        }
         {
             let mut i = lock(&self.inner);
             i.apps = None;
@@ -1888,6 +1961,7 @@ impl App {
         let profiles: Vec<Dictionary> = services::profiles(&s).await.unwrap_or_default().iter()
             .filter_map(|p| crate::sign::bundle::profile_plist(p).ok()).collect();
         let on_device: Vec<String> = apps.iter().map(|a| text(a, "CFBundleIdentifier")).collect();
+        install::note_places(&apps);
         let mut kept = forget_missing(install::installed(), &on_device);
         let mut list: Vec<Json> = apps.iter().filter(|a| a.get("ProfileValidated").and_then(Value::as_boolean) == Some(true))
             .filter(|a| text(a, "SignerIdentity") != "Apple iPhone OS Application Signing").map(|a| {
@@ -2006,6 +2080,7 @@ impl App {
     /// others, and every app with Quick refresh off, are signed and installed
     /// again from their IPAs, one after another, and the answer says why.
     /// One line for all, with the day the apps last until.
+    /// Each app under the Apple ID whose team signed it (identities.rs).
     pub async fn refresh(&self, only: Option<String>) -> Result<String, String> {
         let started = std::time::Instant::now();
         let list: Vec<Installed> = install::installed().into_iter()
@@ -2016,11 +2091,11 @@ impl App {
         if list.is_empty() {
             return Err("siboot X didn't install this app, so it has no IPA to sign it again from.".into());
         }
-        let mut session = self.device_for_tool().await?;
-        if crate::enterprise::load().is_none() {
+        let session = self.device_for_tool().await?;
+        let enterprise = crate::enterprise::load();
+        if enterprise.is_none() {
             self.require_internet(Need::Refresh).await?;
         }
-        let mut signer = self.signer().await?;
         let listed = match services::installed_apps(&session).await {
             Ok(l) => l,
             Err(e) => {
@@ -2032,9 +2107,7 @@ impl App {
         let entitlements: HashMap<String, Dictionary> = listed.iter().filter_map(|a| {
             a.get("Entitlements").and_then(Value::as_dictionary).map(|e| (text(a, "CFBundleIdentifier"), e.clone()))
         }).collect();
-        let mut done: Vec<(String, u64)> = Vec::new();
-        let (mut failed, mut moved): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-        let mut again: Vec<(String, &str)> = Vec::new();
+        let mut out = Refreshed::default();
         let mut todo = Vec::new();
         for entry in list {
             if !on_device.is_empty() && !on_device.contains(&entry.bundle_id) {
@@ -2042,14 +2115,56 @@ impl App {
                 let mut kept = install::installed();
                 kept.retain(|e| e.bundle_id != entry.bundle_id);
                 install::save(&kept);
+                customize::of_installed(&entry.bundle_id).forget();
                 continue;
             }
-            if let Signer::Enterprise(ent) = &signer {
-                if entry.cert_serial == ent.serial {
-                    continue;       // signed with it already: nothing to renew before the profile ends
-                }
-            }
             todo.push(entry);
+        }
+        let groups = self.by_account(todo);
+        let alone = groups.len() == 1;
+        for (email, group) in groups {
+            let names = group.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(", ");
+            let result = match self.signed_in_as(&email).await {
+                Ok(_back) => self.refresh_group(group, &listed, &entitlements, &mut out).await,
+                Err(e) => Err(e),
+            };
+            match result {
+                Err(e) if alone => return Err(e),
+                // The other Apple IDs' apps are refreshed all the same.
+                Err(e) => out.failed.push(format!("{names}: {e}")),
+                Ok(()) => {}
+            }
+        }
+        // Read again, so the list shows the new days.
+        if self.load_apps().await.is_err() {
+            self.forget_apps();
+        }
+        let Refreshed { done, failed, moved, again } = out;
+        let line = refresh_line(&done, &again, &moved);
+        logf!("refresh: {} ({:.1} s)", if line.is_empty() { "nothing" } else { line.as_str() }, started.elapsed().as_secs_f64());
+        if !failed.is_empty() {
+            return Err(format!("Refreshed {} of {}. {}{}", done.len(), done.len() + failed.len(), failed.join(" "),
+                               if line.is_empty() { String::new() } else { format!(" {line}") }));
+        }
+        if let (Some(ent), true) = (enterprise, done.is_empty()) {
+            return Ok(if ent.until() > 0 { format!("Every app is signed with the enterprise certificate, until {}.", day(ent.until())) }
+                      else { "Every app is signed with the enterprise certificate.".into() });
+        }
+        Ok(if line.is_empty() { "Refreshed nothing.".into() } else { line })
+    }
+
+    /// Refreshes `entries`, which one Apple ID signs (or the enterprise
+    /// certificate); what became of each goes into `out`.
+    async fn refresh_group(&self, entries: Vec<Installed>, listed: &[Dictionary], entitlements: &HashMap<String, Dictionary>,
+                           out: &mut Refreshed) -> Result<(), String> {
+        let started = std::time::Instant::now();
+        // The one open now: it may have been opened again meanwhile.
+        let mut session = self.device_for_tool().await?;
+        let mut signer = self.signer().await?;
+        let Refreshed { done, failed, moved, again } = out;
+        let mut todo = entries;
+        if let Signer::Enterprise(ent) = &signer {
+            todo.retain(|e| e.cert_serial != ent.serial);   // signed with it already: nothing to renew before the profile ends
         }
         let quick = crate::state::settings().get("quick_refresh").and_then(serde_json::Value::as_bool) != Some(false);
         let mut slow: Vec<(Installed, &str)> = Vec::new();
@@ -2067,7 +2182,11 @@ impl App {
                 let ctx = install::Context { portal: portal::Portal { gs: &apple.0, account: &apple.1 }, team, udid,
                                              device_name, ask: ask.as_ref(), status: &status, progress: &progress,
                                              courier: None };
-                let plans = install::quick_plans(shared, todo, &entitlements);
+                let (gone, todo): (Vec<Installed>, Vec<Installed>) = todo.into_iter().partition(|e| {
+                    listed.iter().find(|a| text(a, "CFBundleIdentifier") == e.bundle_id).is_some_and(|a| install::replaced(e, a))
+                });
+                slow.extend(gone.into_iter().map(|e| (e, install::REPLACED)));
+                let plans = install::quick_plans(shared, todo, entitlements);
                 self.status("Getting new profiles");
                 let fetched = install::fetch_quick(&ctx, shared, &plans).await;
                 let results = install::install_quick(&session, &plans, &fetched, &move |t: String| app3.status(t)).await;
@@ -2115,13 +2234,14 @@ impl App {
                 moved.push(entry.name.clone());     // signed with a certificate of another team: the same, back again
             }
             let build = Build::from_key(&entry.build);
-            let result = match self.sign_with(&mut signer, &path, build, &opts).await {
+            let kept = customize::of_installed(&entry.bundle_id);
+            let result = match self.sign_with(&mut signer, &path, build, &opts, &kept).await {
                 Ok(prepared) => {
                     if matches!(signer, Signer::Enterprise(_)) && prepared.bundle_id != entry.bundle_id && !moved.contains(&entry.name) {
                         moved.push(entry.name.clone());     // the same team's, under another profile's prefix
                     }
                     let app = self.clone();
-                    self.install_or_ask(&mut signer, &path, build, prepared, opts, &move |stage, pct| {
+                    self.install_or_ask(&mut signer, &path, build, &kept, prepared, opts, &move |stage, pct| {
                         app.progress(format!("{stage} {pct}%"), pct);
                     }).await.map(|(prepared, opts, now)| {
                         session = now;
@@ -2144,21 +2264,7 @@ impl App {
                 Err(e) => failed.push(e),
             }
         }
-        // Read again, so the list shows the new days.
-        if self.load_apps().await.is_err() {
-            self.forget_apps();
-        }
-        let line = refresh_line(&done, &again, &moved);
-        logf!("refresh: {} ({:.1} s)", if line.is_empty() { "nothing" } else { line.as_str() }, started.elapsed().as_secs_f64());
-        if !failed.is_empty() {
-            return Err(format!("Refreshed {} of {}. {}{}", done.len(), done.len() + failed.len(), failed.join(" "),
-                               if line.is_empty() { String::new() } else { format!(" {line}") }));
-        }
-        if let (Signer::Enterprise(ent), true) = (&signer, done.is_empty()) {
-            return Ok(if ent.until() > 0 { format!("Every app is signed with the enterprise certificate, until {}.", day(ent.until())) }
-                      else { "Every app is signed with the enterprise certificate.".into() });
-        }
-        Ok(if line.is_empty() { "Refreshed nothing.".into() } else { line })
+        Ok(())
     }
 
     pub async fn delete_app(&self, bundle_id: &str) -> Result<String, String> {
@@ -2168,6 +2274,7 @@ impl App {
         let mut kept = install::installed();
         kept.retain(|e| e.bundle_id != bundle_id);
         install::save(&kept);
+        customize::of_installed(bundle_id).forget();
         {
             let mut i = lock(&self.inner);
             i.apps = None;
@@ -2352,6 +2459,12 @@ impl App {
     /// or the file imported, under its own name (as a .plist, which Files
     /// opens and siboot X takes back).
     pub fn export_pairing(&self) -> Result<Json, String> {
+        let udid = lock(&self.inner).device.udid.clone();
+        App::pairing_file(&udid)
+    }
+
+    /// It touches nothing: a command asks for it while siboot X runs.
+    pub fn pairing_file(udid: &str) -> Result<Json, String> {
         let record = flow::load_record().ok_or_else(not_paired)?;
         use base64::Engine;
         let name = match &record.imported {
@@ -2361,7 +2474,7 @@ impl App {
             }
             None => "rp_pairing_file.plist".into(),
         };
-        let udid = lock(&self.inner).device.udid.clone();
+        let udid = if udid.is_empty() { device_at_rest().udid } else { udid.to_string() };
         Ok(json!({"name": name, "type": "application/x-plist",
                   "data": base64::engine::general_purpose::STANDARD.encode(record.handed_over(&udid))}))
     }
@@ -2770,18 +2883,35 @@ impl App {
         jit::enable(s, own, bundle_id, name, script, arguments, &progress).await
     }
 
-    /// The iPhone's services for JIT: the developer disk image on it
-    /// (downloaded once, asked first).
     async fn jit_device(&self) -> Result<Arc<Session>, String> {
+        self.developer_device("JIT").await
+    }
+
+    /// `s` is kept by another from here on (a location that's held): the
+    /// next task opens a tunnel of its own.
+    pub async fn hand_over(&self, s: &Arc<Session>) {
+        let mut mine = self.session.lock().await;
+        if mine.as_ref().is_some_and(|m| Arc::ptr_eq(m, s)) {
+            *mine = None;
+        }
+    }
+
+    pub async fn needs_internet_for_route(&self) -> Result<(), String> {
+        self.require_internet(Need::Route).await
+    }
+
+    /// The iPhone's services with the developer disk image on it, which
+    /// `what` needs (downloaded once, asked first).
+    pub async fn developer_device(&self, what: &str) -> Result<Arc<Session>, String> {
         let s = self.device_for_tool().await?;
         // iOS 26.4 and later take a cryptex; iOS 17 to 26.3 (an imported
         // pairing file) the personalized image (jit::uses_cryptex).
         if !jit::ddi_installed(&s).await.unwrap_or(false) && !jit::ddi_kept(&s) {
             let size = jit::ddi_download_size(&s).await.unwrap_or(0);
             let mb = if size > 0 { format!(" ({} MB)", size / 1_000_000) } else { String::new() };
-            if !self.confirm("Download the Developer Disk Image?", &format!("JIT needs it on this iPhone. siboot X \
+            if !self.confirm("Download the Developer Disk Image?", &format!("{what} needs it on this iPhone. siboot X \
                 downloads it once{mb}."), "Download").await {
-                return Err("JIT cancelled.".into());
+                return Err(format!("{what} cancelled."));
             }
         }
         if !jit::ddi_installed(&s).await.unwrap_or(false) {
@@ -2919,14 +3049,9 @@ impl App {
             (app, v)
         };
         self.require_internet(Need::Download).await?;
-        let dest = catalog::downloads_dir().join("Custom.ipa");
         crate::rootshell::files::make_dirs(&catalog::downloads_dir()).map_err(|e| e.to_string())?;
-        let part = dest.with_extension("part");
-        let me = self.clone();
-        let (_, sha) = catalog::fetch(&v.url, &part, &move |done, total| {
-            me.progress(format!("Downloading {} of {} MB", done / 1_000_000, total / 1_000_000),
-                        (done * 100).checked_div(total).unwrap_or(0) as u32);
-        }).await?;
+        let part = catalog::downloads_dir().join(CUSTOM_PART);
+        let (_, sha) = catalog::fetch(&v.url, &part, &self.downloading("")).await?;
         if !v.sha256.is_empty() && v.sha256.to_lowercase() != sha {
             let _ = std::fs::remove_file(&part);
             return Err(format!("The download doesn't match {}'s checksum.", v.source));
@@ -2935,8 +3060,7 @@ impl App {
             let _ = std::fs::remove_file(&part);
             return Err("That download isn't an IPA.".into());
         }
-        crate::rootshell::files::replace(&part, &dest).map_err(|e| e.to_string())?;
-        self.set_custom(&dest)?;
+        self.set_custom(&part)?;
         // Where it came from: its updates follow this source and track (My Apps › Updates).
         lock(&self.inner).custom_source = Some(json!({"key": key, "url": v.url, "origin": v.source_url, "channel": v.channel}));
         Ok(format!("{} {} is ready to install.", app.name, v.version))
@@ -2944,32 +3068,20 @@ impl App {
 
     // ------------------------------------------------------------ Settings
 
-    pub async fn sign_out(&self) {
-        *self.apple.lock().await = None;
-        *lock(&self.typed) = None;
-        for f in SIGN_IN_FILES {
-            let _ = std::fs::remove_file(state::path(f));
-            let _ = std::fs::remove_file(state::path(&format!("{AWAY}{f}")));
-        }
-        self.show_saved_account();
-    }
-
     /// The account as the saved sign-in has it, and nothing read with another.
     fn show_saved_account(&self) {
+        self.show_account();
         let mut i = lock(&self.inner);
-        i.account = account_at_rest();
         i.certs = None;
         i.certs_xcode = 0;
         i.app_ids = None;
+        i.app_ids_info = None;
         i.portal = None;
     }
 
     pub fn forget_team(&self) {
         let _ = std::fs::remove_file(state::path("team"));
-        let mut i = lock(&self.inner);
-        i.account.team.clear();
-        i.account.team_name.clear();
-        i.account.free = None;
+        self.show_account();
     }
 
     pub async fn forget_pairing(&self) {
@@ -2997,27 +3109,22 @@ impl App {
     // --- Install options and an app's own (BariStore's) ---
 
     /// The Install tab's Install options for the next install: remove
-    /// extensions, Increased Memory Limit, an icon of the user's, an App ID
-    /// typed or reused, a LiveContainer copy.
+    /// extensions, Increased Memory Limit, every device, an App ID to reuse,
+    /// a LiveContainer copy. An icon, a name, a minimum iOS and Documents in
+    /// Files are Customize's.
     pub fn set_install_options(&self, patch: &Json) -> Result<(), String> {
         let Some(patch) = patch.as_object() else { return Ok(()) };
         let mut i = lock(&self.inner);
         let mut o = i.options.as_object().cloned().unwrap_or_default();
-        for k in ["remove_extensions", "increased_memory", "main_profile", "any_device", "file_sharing"] {
+        for k in ["remove_extensions", "increased_memory", "main_profile", "any_device"] {
             if let Some(v) = patch.get(k).filter(|v| v.is_boolean()) {
                 o.insert(k.into(), v.clone());
             }
         }
-        for k in ["icon", "app_id", "copy"] {
+        for k in ["app_id", "copy"] {
             if let Some(v) = patch.get(k).filter(|v| v.is_string()) {
                 o.insert(k.into(), v.clone());
             }
-        }
-        if let Some(name) = patch.get("name").and_then(Json::as_str) {
-            o.insert("name".into(), Json::String(crate::sign::bundle::valid_name(name)?));
-        }
-        if let Some(min_ios) = patch.get("min_ios").and_then(Json::as_str) {
-            o.insert("min_ios".into(), Json::String(crate::sign::bundle::valid_min_ios(min_ios)?));
         }
         if let Some(id) = o.get("app_id").and_then(Json::as_str).filter(|id| !id.is_empty()) {
             if !i.account.team.is_empty() {
@@ -3037,6 +3144,10 @@ impl App {
         if let Some(icon) = icon {
             if !icon.is_empty() && install::custom_icon(&icon).is_none() {
                 return Err("The icon you chose is gone: choose it again.".into());
+            }
+            let its = customize::of_installed(bundle_id);
+            if icon.is_empty() && its.has_icon() {
+                its.set_icon(&HashMap::new())?;        // the one picked in Customize
             }
             e.options.icon = icon;
         }
@@ -3059,6 +3170,7 @@ impl App {
             return Err("siboot X no longer has this app's IPA. The change is kept for its next update.".into());
         }
         let _session = self.device_for_tool().await?;
+        let _as = self.signed_in_for(bundle_id).await?;
         let mut signer = self.signer().await?;
         // Over itself: under the App ID it has, whatever it was installed under; with an enterprise
         // certificate, an app another team signed is installed anew beside it (BariStore 1.3.3).
@@ -3066,10 +3178,11 @@ impl App {
         let mut opts = e.options.clone();
         opts.app_id = if moved { String::new() } else { e.bundle_id.clone() };
         let build = Build::from_key(&e.build);
-        let prepared = self.sign_with(&mut signer, &path, build, &opts).await
+        let kept = customize::of_installed(&e.bundle_id);
+        let prepared = self.sign_with(&mut signer, &path, build, &opts, &kept).await
             .map_err(|err| sign_failure(&err).0)?;
         let app = self.clone();
-        let (prepared, opts, _) = self.install_or_ask(&mut signer, &path, build, prepared, opts,
+        let (prepared, opts, _) = self.install_or_ask(&mut signer, &path, build, &kept, prepared, opts,
             &move |stage, pct| app.progress(format!("{stage} {pct}%"), pct)).await?;
         let moved = moved || (matches!(signer, Signer::Enterprise(_)) && prepared.bundle_id != e.bundle_id);
         let mut e = e;
@@ -3139,17 +3252,7 @@ impl App {
         let _busy = self.busy.try_lock().map_err(|_| BUSY)?;
         let mut apple = self.apple.lock().await;
         *apple = None;
-        for name in SIGN_IN_FILES {
-            let (here, away) = (state::path(name), state::path(&format!("{AWAY}{name}")));
-            let kept = (std::fs::read(&here).ok(), std::fs::read(&away).ok());
-            for (path, had, comes) in [(&here, &kept.0, &kept.1), (&away, &kept.1, &kept.0)] {
-                match (had, comes) {
-                    (_, Some(data)) => state::write_private(path, data).map_err(|e| e.to_string())?,
-                    (Some(_), None) => { let _ = std::fs::remove_file(path); }
-                    (None, None) => {}
-                }
-            }
-        }
+        accounts::swap_engine()?;
         anisette::choose(url)?;
         self.show_saved_account();
         logf!("anisette: made {} from now on", if url == anisette::ON_DEVICE { "on this iPhone" } else { "by a server" });
@@ -3212,13 +3315,17 @@ impl App {
     pub async fn reset_anisette_identity(&self, keep: bool) -> Result<String, String> {
         let _busy = self.busy.try_lock().map_err(|_| BUSY)?;
         let mut apple = self.apple.lock().await;
-        let here = anisette::on_device();
-        for name in SIGN_IN_FILES {
+        let (here, email) = (anisette::on_device(), accounts::in_use());
+        for name in accounts::SIGN_IN {
             let _ = std::fs::remove_file(state::path(name));
+        }
+        for name in storelogin::FILES.iter().filter(|_| !here) {
+            let _ = std::fs::remove_file(state::path(name));        // the servers' too
         }
         *apple = None;
         *lock(&self.typed) = None;
         anisette::forget_identities(here).map_err(|e| format!("The identity couldn't be deleted: {e}"))?;
+        accounts::park(&email)?;        // the copy in its folder had both too
         state::save_settings(&json!({"keep_anisette_client": keep}));
         if !keep {
             clientconfig::save(&clientconfig::Config::new());
@@ -3318,6 +3425,7 @@ impl App {
     pub async fn reset(&self) {
         *self.apple.lock().await = None;
         *lock(&self.typed) = None;
+        lock(&self.crash_logs).clear();
         *self.session.lock().await = None;
         for name in RESET {
             let _ = std::fs::remove_file(state::path(name));
@@ -3328,7 +3436,10 @@ impl App {
             let _ = std::fs::remove_file(state::path(name));
         }
         state::remove_tree(&state::path(devices::DIR));
-        state::remove_tree(&catalog::downloads_dir());
+        for folder in [catalog::downloads_dir(), state::path("customize"), state::path("map")] {
+            state::remove_tree(&folder);
+        }
+        self.location.forget().await;
         forget_extra_files();
         {
             let mut i = lock(&self.inner);
@@ -3387,7 +3498,7 @@ impl App {
 
 /// What Reset (and a switch) forgets, besides the pairing, the downloads
 /// and the anisette identities.
-const RESET: [&str; 20] = ["account.plist", "team", "installed.json", "catalog.json", "sources.json", "settings.json",
+const RESET: [&str; 21] = ["account.plist", "team", "places.json", "installed.json", "catalog.json", "sources.json", "settings.json",
                            "signing-key.der", "signing-key.previous.der", "anisette-server", "anisette-choice",
                            "host-uuid", "device-port", "device-ports", "welcomed", "task-running", "signed.ipa", "host.plist",
                            "pairing.plist", "enterprise.json", lcapps::SAVED];
@@ -3395,9 +3506,10 @@ const RESET: [&str; 20] = ["account.plist", "team", "installed.json", "catalog.j
 /// The anisette identities, the user's icons and the enterprise
 /// certificate: gone with a reset or a switch.
 fn forget_extra_files() {
+    accounts::forget_all();
     if let Ok(dir) = std::fs::read_dir(state::home()) {
         for e in dir.flatten() {
-            if e.file_name().to_string_lossy().starts_with("anisette-") {
+            if ["anisette-", "store-sign-in-"].iter().any(|p| e.file_name().to_string_lossy().starts_with(p)) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -3653,6 +3765,13 @@ fn resigned(mut entry: Installed, prepared: &install::Prepared, team: &str) {
     entry.jit_requests = prepared.requests.clone();
     entry.jit_read = true;
     entry.ext_ids = prepared.ext_ids.clone();
+    entry.path = String::new();
+    entry.shown_version = prepared.shown_version.clone();
+    if entry.bundle_id != old {
+        if let Err(e) = customize::of_installed(&old).copy_to(&customize::of_installed(&entry.bundle_id)) {
+            logf!("install: what was customized isn't kept for a refresh: {e}");
+        }
+    }
     let mut list = install::installed();
     list.retain(|e| e.bundle_id != old && e.bundle_id != entry.bundle_id);
     list.push(entry);
@@ -3692,21 +3811,21 @@ impl App {
     }
 
     /// Signs an IPA for this iPhone with `signer`.
-    async fn sign_with(&self, signer: &mut Signer, path: &std::path::Path, build: Option<Build>, opts: &install::Options)
-                       -> Result<install::Prepared, String> {
+    async fn sign_with(&self, signer: &mut Signer, path: &std::path::Path, build: Option<Build>, opts: &install::Options,
+                       kept: &Kept) -> Result<install::Prepared, String> {
         let (app1, app2) = (self.clone(), self.clone());
         let status = move |t: String| app1.status(t);
         let progress = move |t: String, p: u32| app2.progress(t, p);
         let ios = ios_of(&lock(&self.inner).device);
         match signer {
             Signer::Enterprise(ent) => {
-                rt::block_in_place(|| install::sign_enterprise(ent, path, build, opts, &ios, &status, &progress))
+                rt::block_in_place(|| install::sign_enterprise(ent, path, build, opts, &ios, &status, &progress, Some(kept)))
             }
             Signer::Apple { apple, team, udid, device_name, ask, shared, courier } => {
                 let ctx = install::Context { portal: portal::Portal { gs: &apple.0, account: &apple.1 }, team, udid,
                                              device_name, ask: ask.as_ref(), status: &status, progress: &progress,
-                                             courier: *courier };
-                install::sign(&ctx, shared, path, build, flow::load_record().as_ref(), opts, &ios).await
+                                             courier: courier.as_ref() };
+                install::sign(&ctx, shared, path, build, flow::load_record().as_ref(), opts, &ios, Some(kept)).await
             }
         }
     }
@@ -3763,6 +3882,16 @@ impl App {
 
 // --- Updates (BariStore's My Apps › Updates) and LiveContainer ------------------------------------------
 
+/// What a refresh did: the apps done and until when, what failed, the ones
+/// installed beside an old copy, and the ones signed again, and why.
+#[derive(Default)]
+struct Refreshed {
+    done: Vec<(String, u64)>,
+    failed: Vec<String>,
+    moved: Vec<String>,
+    again: Vec<(String, &'static str)>,
+}
+
 impl App {
     /// Installs the version its source offers over the app, keeping its App
     /// ID, its data and its options.
@@ -3794,14 +3923,18 @@ impl App {
             }
         }
         let session = self.device_for_tool().await?;
-        let mut signer = self.signer().await?;
         let (total, mut done, mut failed, mut last) = (ids.len(), 0, Vec::new(), String::new());
-        for (n, id) in ids.iter().enumerate() {
+        let mut n = 0;
+        for (email, group) in self.by_account(install::installed().into_iter().filter(|e| ids.contains(&e.bundle_id)).collect()) {
+        let _as = self.signed_in_as(&email).await?;
+        let mut signer = self.signer().await?;
+        for id in group.iter().map(|e| &e.bundle_id) {
             if total > 1 {
                 if let Some(t) = lock(&self.inner).task.as_mut() {
                     t.title = format!("Updating {} of {total}", n + 1);
                 }
             }
+            n += 1;
             match self.update_one(&mut signer, &session, id).await {
                 Ok(msg) => {
                     done += 1;
@@ -3814,6 +3947,7 @@ impl App {
                     failed.push(format!("{name}: {e}"));
                 }
             }
+        }
         }
         self.forget_apps();
         if !failed.is_empty() {
@@ -3841,11 +3975,7 @@ impl App {
         crate::rootshell::files::make_dirs(&dir).map_err(|err| err.to_string())?;
         let part = dir.join("Update.part");
         self.status(format!("Downloading {} {}", e.name, v.version));
-        let me = self.clone();
-        let (_, sha) = catalog::fetch(&v.url, &part, &move |done, total| {
-            me.progress(format!("Downloading {} of {} MB", done / 1_000_000, total.max(done) / 1_000_000),
-                        (done * 100).checked_div(total).unwrap_or(0) as u32);
-        }).await?;
+        let (_, sha) = catalog::fetch(&v.url, &part, &self.downloading("")).await?;
         if !v.sha256.is_empty() && v.sha256.to_lowercase() != sha {
             let _ = std::fs::remove_file(&part);
             return Err(format!("The download of {} doesn't match its source's checksum.", e.name));
@@ -3861,10 +3991,11 @@ impl App {
         let mut opts = e.options.clone();
         opts.app_id = if moved { String::new() } else { e.bundle_id.clone() };
         let build = Build::from_key(&e.build);
-        let prepared = self.sign_with(signer, &dest, build, &opts).await
+        let kept = customize::of_installed(&e.bundle_id);
+        let prepared = self.sign_with(signer, &dest, build, &opts, &kept).await
             .map_err(|err| sign_failure(&err).0)?;
         let app = self.clone();
-        let (prepared, opts, _) = self.install_or_ask(signer, &dest, build, prepared, opts,
+        let (prepared, opts, _) = self.install_or_ask(signer, &dest, build, &kept, prepared, opts,
             &move |stage, pct| app.progress(format!("{stage} {pct}%"), pct)).await?;
         let moved = moved || (matches!(signer, Signer::Enterprise(_)) && prepared.bundle_id != e.bundle_id);
         keep_choice(&mut e.options, &opts);
@@ -4056,6 +4187,7 @@ impl App {
 fn fresh_inner() -> Inner {
     let mut i = Inner { device: device_at_rest(), ..Inner::default() };
     i.account = account_at_rest();
+    i.accounts = accounts::saved();
     i.catalog = sources::cached_catalog(); CATALOG_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     i.sources = sources::sources();
     i.enterprise = crate::enterprise::kept().iter().map(|e| e.json()).collect();
@@ -4065,7 +4197,7 @@ fn fresh_inner() -> Inner {
 
 /// What the saved sign-in says of itself.
 fn account_at_rest() -> AccountInfo {
-    let (team, team_name, free) = saved_team().unwrap_or_default();
+    let (team, team_name, free) = accounts::team_of("").unwrap_or_default();
     AccountInfo { email: gsa::Account::load().map(|a| a.email).unwrap_or_default(), team, team_name, free }
 }
 
@@ -4205,20 +4337,6 @@ fn place_pairing_among(record: &PairingRecord, from: Option<std::net::Ipv4Addr>,
     Ok((flow::record_path_for(&key), key))
 }
 
-/// The team saved for the signed-in Apple ID: id, name, free.
-fn saved_team() -> Option<(String, String, Option<bool>)> {
-    let t = std::fs::read_to_string(state::path("team")).ok()?;
-    let mut lines = t.lines().map(str::trim);
-    let id = lines.next().filter(|l| !l.is_empty())?.to_string();
-    let name = lines.next().unwrap_or("").to_string();
-    let free = match lines.next() {
-        Some("free") => Some(true),
-        Some("paid") => Some(false),
-        _ => None,
-    };
-    Some((id, name, free))
-}
-
 /// The selected iPhone's iOS as its tunnel said it, else this one's; "" when
 /// neither can be told.
 fn ios_of(device: &DeviceInfo) -> String {
@@ -4259,6 +4377,18 @@ fn tracks(catalog: &[sources::App], e: &Installed) -> Vec<String> {
         }
     }
     out
+}
+
+/// The bundle IDs and keys `offer` and `tracks` look for in the catalog.
+fn wanted(installed: &[Installed]) -> Vec<String> {
+    installed.iter().flat_map(|e| [&e.original_id, &e.store_key]).filter(|id| !id.is_empty()).cloned().collect()
+}
+
+/// The apps of the catalog that are `wanted`: a big source lists thousands,
+/// and the page asks every second.
+fn about(catalog: &[sources::App], wanted: &[String]) -> Vec<sources::App> {
+    let wanted: std::collections::HashSet<&str> = wanted.iter().map(String::as_str).collect();
+    catalog.iter().filter(|a| wanted.contains(a.bundle_id.as_str()) || wanted.contains(a.key.as_str())).cloned().collect()
 }
 
 /// Apps siboot X installed whose source offers another version (on the
@@ -4421,6 +4551,7 @@ fn forget_missing(entries: Vec<Installed>, on_device: &[String]) -> Vec<Installe
     if !gone.is_empty() {
         for e in &gone {
             logf!("apps: {} ({}) is no longer on the iPhone; siboot X forgets it", e.name, e.bundle_id);
+            customize::of_installed(&e.bundle_id).forget();
         }
         install::save(&kept);
     }
@@ -4431,10 +4562,30 @@ fn forget_missing(entries: Vec<Installed>, on_device: &[String]) -> Vec<Installe
 /// whether siboot X keeps running in the background (iSH's location).
 fn host_info() -> Json {
     #[cfg(feature = "ish")]
-    let background = crate::rootshell::keepalive::working();
+    {
+        use crate::rootshell::keepalive;
+        // iOS stopped iSH in the last ten minutes: the page says so.
+        let stopped = keepalive::last_hold().filter(|h| h.at.elapsed().is_ok_and(|d| d.as_secs() < 600))
+            .filter(|h| h.secs >= 30 || !keepalive::working()) // short, and over: the log has it
+            .map(|h| json!({"number": h.number, "secs": h.secs}));
+        json!({"name": crate::rootshell::HOST, "ish": true, "background": keepalive::working(),
+               "missing": keepalive::missing(), "stopped": stopped})
+    }
     #[cfg(not(feature = "ish"))]
-    let background = true;
-    json!({"name": crate::rootshell::HOST, "ish": cfg!(feature = "ish"), "background": background})
+    json!({"name": crate::rootshell::HOST, "ish": false, "background": true})
+}
+
+/// `error` of a job that began at `started`, and that iOS stopped iSH
+/// meanwhile, when it did.
+fn with_hold(error: String, started: std::time::SystemTime) -> String {
+    #[cfg(feature = "ish")]
+    if !error.ends_with("cancelled.") {
+        if let Some(why) = crate::rootshell::keepalive::cut_short(started) {
+            return format!("{error} {why}");
+        }
+    }
+    let _ = started;
+    error
 }
 
 /// The pairing popup. In rootshell, Settings pairs with siboot X's mDNS
@@ -4579,7 +4730,7 @@ mod tests {
         assert!(!anisette::on_device());
         rt::block_on(app.anisette_on_device(true)).unwrap();
         assert!(team().unwrap().starts_with("IPHONE1234"));
-        rt::block_on(app.sign_out());
+        rt::block_on(app.sign_out("")).unwrap();
         rt::block_on(app.anisette_on_device(false)).unwrap();
         assert!(team().is_none());
         let _ = std::fs::remove_file(state::path("settings.json"));
@@ -4622,7 +4773,7 @@ mod tests {
         assert!(!server.exists() && phone.exists() && state::path("anisette-away-team").exists());
         assert_eq!(app.snapshot()["anisette_client"]["keep"], json!(false));
         let _ = std::fs::remove_file(phone);
-        rt::block_on(app.sign_out());
+        rt::block_on(app.sign_out("")).unwrap();
         let _ = std::fs::remove_file(state::path("settings.json"));
     }
 
@@ -4636,7 +4787,7 @@ mod tests {
         state::save_settings(&json!({"store_password": true}));
         assert_eq!((app.store_password("a@b.c").as_str(), app.store_password("x@y.z").as_str()), ("hunter2-secret", ""));
         assert!(!app.snapshot().to_string().contains("hunter2"));
-        rt::block_on(app.sign_out());
+        rt::block_on(app.sign_out("")).unwrap();
         assert_eq!(app.store_password("a@b.c"), "");
         let _ = std::fs::remove_file(state::path("settings.json"));
     }
@@ -4820,16 +4971,21 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_is_sent_once_per_change() {
+    fn the_state_the_page_asks_for_has_no_catalog() {
         // Not while another test makes an App (each new one counts a new catalog).
         let _home = crate::state::test_home();
         let app = App::new();
         lock(&app.inner).catalog = vec![listed("com.delta", &[("a", "", "1.6")])];
-        let first = app.snapshot_having(None);
-        let rev = first["catalog_rev"].as_u64().unwrap();
-        assert_eq!(first["catalog"].as_array().map(Vec::len), Some(1));
-        assert!(app.snapshot_having(Some(rev))["catalog"].is_null());
-        assert_eq!(app.snapshot_having(Some(rev - 1))["catalog"].as_array().map(Vec::len), Some(1));
+        assert_eq!(app.snapshot()["catalog"].as_array().map(Vec::len), Some(1));
+        let light = app.snapshot_with(false);
+        assert!(light["catalog"].is_null());
+        // It's asked for by itself, whenever its number changed.
+        let whole: Json = serde_json::from_slice(&app.sources_catalog()).unwrap();
+        // (Other tests count catalogs too, meanwhile.)
+        assert!(whole["rev"].as_u64() >= light["catalog_rev"].as_u64());
+        assert_eq!(whole["catalog"], app.snapshot()["catalog"]);
+        CATALOG_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert_ne!(app.snapshot_with(false)["catalog_rev"], light["catalog_rev"]);
     }
 
     /// BariStore's My Apps › Updates: the same source and track the app came

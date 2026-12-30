@@ -972,5 +972,22 @@ class MobileData(unittest.TestCase):
         self.assertEqual(len(tries), 1)
 
 
+class DeviceIp(unittest.TestCase):
+    def test_another_address_for_the_loopback(self):
+        """Settings' Device IP, for a LocalDevVPN whose addresses were changed."""
+        from sibootx import app as app_mod, state
+        app = app_mod.App()
+        self.addCleanup(lambda: state.save_settings({"device_ip": ""}))
+        self.assertEqual(session.loopback_ip(), "10.7.0.1")
+        app.set_loopback_ip(" 10,9,0,1 ")
+        self.assertEqual((session.loopback_ip(), session.lockdown_endpoint().host), ("10.9.0.1", "10.9.0.1"))
+        tunnel = lambda peer: netinfo._is_vpn("utun4", {"addr": "10.9.0.0", "peer": peer})
+        self.assertTrue(tunnel("10.9.0.1"))
+        app.set_loopback_ip("10.7.0.1")
+        self.assertEqual((state.settings()["device_ip"], tunnel("10.9.0.1")), ("", False))
+        for wrong in ("10.7.0", "300.1.1.1", "x"):
+            self.assertRaises(app_mod.Failure, app.set_loopback_ip, wrong)
+
+
 if __name__ == "__main__":
     unittest.main()

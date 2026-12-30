@@ -7,10 +7,16 @@ the store it signs, and leaves a note in the store's container once it's
 installed. The first time the store opens, the library moves the note into the
 store's Keychain, marks the account active in its database and deletes it.
 
-SideStore takes the developer-portal token of this sign-in in place of the
-password. AltStore, and SideStore builds from before it kept tokens, sign in
-with the password only: they get it when the user turned that on and signed in
-while siboot X was open, since siboot X never saves it."""
+SideStore takes a developer-portal token in place of the password, with the
+anisette identity it was issued to: this sign-in's where SideStore can show
+that identity, else one made for it (apple/storelogin.py). AltStore, and
+SideStore builds from before it kept tokens, sign in with the password only:
+siboot X asks whether it may hand it over, and never saves it.
+
+A SideStore that asks for the Apple ID itself may still carry the library.
+SideStore 0.7.0 cleans up at its first launch, and with it goes what
+handoff.sidestore_anisette has just set for its sign-in. The note then holds no
+account, only that those settings are to be put back (`settings_note`)."""
 
 import base64
 import datetime
@@ -22,9 +28,13 @@ from .device import services
 from .log import line as log
 
 LIBRARY = "SignInCourier.dylib"
-LOAD_PATH = "@executable_path/Frameworks/" + LIBRARY
+# From the store's own binary: LiveContainer has dyld take SideStore's for the app's executable before it opens it, so
+# @executable_path isn't the app's folder there.
+LOAD_PATH = "@loader_path/Frameworks/" + LIBRARY
 # In every SideStore build that signs in with a token: the Keychain name it keeps it under.
 TOKEN_MARKER = b"appleIDXcodeToken"
+# In every SideStore build that resets its anisette settings at its first launch: the file that says it has.
+RESET_MARKER = b".maintenance_counter"
 # How long a store that isn't opened keeps its note: the library throws away an older one unread.
 LIFETIME = 7 * 86400
 BUILDS = (catalog.SIDESTORE, catalog.LIVECONTAINER, catalog.ALTSTORE)
@@ -37,6 +47,11 @@ SERVICES = {catalog.SIDESTORE: ["com.SideStore.SideStore"],
 
 def library():
     return pkgutil.get_data(__package__, "assets/SignInCourier.bin")
+
+
+def library_path(store_dir):
+    """Where LOAD_PATH looks for it, for the store whose binary is in `store_dir`."""
+    return "%s/Frameworks/%s" % (store_dir, LIBRARY)
 
 
 def note_path(build):
@@ -93,19 +108,36 @@ def note(build, takes_token, sign_in, udid, ios, now):
                      "type": sign_in.team_type}}
 
 
+def settings_note(now):
+    """The note for a store that isn't handed a sign-in: its settings are kept,
+    and it asks for the Apple ID. It holds nothing secret, so it may wait for
+    long."""
+    return {"format": 1, "keeps": True,
+            "until": datetime.datetime.fromtimestamp(now + 365 * 86400, datetime.timezone.utc).replace(tzinfo=None)}
+
+
 class Choice:
-    """What an install may do to a store: add the library (`on`), rely on a
-    token (`token`: not one made with this iPhone's own anisette, which no
-    other app can use) or on the password (`password`: it may be handed over
-    and is at hand)."""
+    """What a store being signed is given to open signed in. `on`: Settings
+    has it so. `token()` gets the sign-in its token comes from and
+    `password(name)` the password, each asking the user where it has to; None
+    or "" when the store is to ask for the Apple ID itself. Each is asked
+    once, though an app may be signed again."""
 
     def __init__(self, on, token, password):
-        self.on, self.token, self.password = on, token, password
+        self.on, self._token, self._password = on, token, password
+        self.asked = False
+        self.sign_in, self.password = None, ""
 
     def takes(self, build, binary_has_token):
-        """(add the library, the store takes the token)."""
-        takes_token = self.token and build != catalog.ALTSTORE and binary_has_token
-        return self.on and (takes_token or self.password), takes_token
+        """(it opens signed in, the store takes the token)."""
+        takes_token = build != catalog.ALTSTORE and binary_has_token
+        if self.on and not self.asked:
+            self.asked = True
+            if takes_token:
+                self.sign_in = self._token()
+            else:
+                self.password = self._password("AltStore" if build == catalog.ALTSTORE else "This SideStore")
+        return self.on and bool(self.sign_in if takes_token else self.password), takes_token
 
 
 def leave(write, name, build, takes_token, sign_in, udid, ios, now):
@@ -120,3 +152,12 @@ def leave(write, name, build, takes_token, sign_in, udid, ios, now):
         return "Couldn't give %s the sign-in (%s). It asks for the Apple ID when it opens." % (name, e)
     log("handoff: %s opens signed in, with %s" % (name, "a developer-portal token" if takes_token else "the password"))
     return ""
+
+
+def leave_settings(write, name, build, now):
+    """Leaves the note that has the store's first launch keep the settings it was just given. Failures only log."""
+    try:
+        write(note_path(build), settings_note(now))
+        log("handoff: %s keeps these settings through its first launch, which would reset them" % name)
+    except services.ServiceError as e:
+        log("handoff: %s may reset its anisette settings at its first launch (%s)" % (name, e))

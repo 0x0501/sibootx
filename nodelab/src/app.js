@@ -7,18 +7,19 @@
 //
 // Each install or tool task is an async job. Cancel ends the run on the page
 // at once and the job stops at its next status line, question or download
-// piece: its Cancel (a util.Event) travels with it in an AsyncLocalStorage, as
+// piece: its Cancel (a util.Event) travels with it in an AsyncLocalStorage (util.job), as
 // the Python build keeps it in a thread-local.
 
 const fs = require('fs');
 const path = require('path');
 const nodeCrypto = require('crypto');
-const { AsyncLocalStorage } = require('async_hooks');
 
 const { VERSION } = require('./index');
 const host = require('./host');
 const catalog = require('./catalog');
 const courier = require('./courier');
+const crashes = require('./crashes');
+const customize = require('./customize');
 const devices = require('./devices');
 const enterprise = require('./enterprise');
 const expiry = require('./expiry');
@@ -26,16 +27,23 @@ const handoff = require('./handoff');
 const held = require('./held');
 const install = require('./install');
 const lcapps = require('./lcapps');
+const location = require('./location');
 const loopback = require('./loopback');
+const maps = require('./maps');
 const mobiledata = require('./mobiledata');
+const planner = require('./planner');
+const routes = require('./routes');
 const sources = require('./sources');
 const state = require('./state');
 const switchMod = require('./switch');
+const accounts = require('./apple/accounts');
 const anisette = require('./apple/anisette');
 const clientconfig = require('./apple/clientconfig');
 const gsa = require('./apple/gsa');
 const portalMod = require('./apple/portal');
+const storelogin = require('./apple/storelogin');
 const direct = require('./device/direct');
+const dvt = require('./device/dvt');
 const jit = require('./device/jit');
 const lockdown = require('./device/lockdown');
 const services = require('./device/services');
@@ -52,7 +60,7 @@ const bundle = require('./sign/bundle');
 const codesign = require('./sign/codesign');
 const p12 = require('./sign/p12');
 const plist = require('./plist');
-const { Event, Lock, sleep, withTimeout, TimeoutError } = require('./util');
+const { Event, Lock, sleep, withTimeout, TimeoutError, job } = require('./util');
 const { line: log } = require('./log');
 
 // iLoader X's eight steps, as its Install tab names them.
@@ -172,7 +180,8 @@ async function bounded(f, secs, why) {
 const KNOWN = [Failure, NotPairedYet, gsa.LoginError, portalMod.PortalError, install.InstallError, catalog.CatalogError,
   sessionMod.OpenError, bundle.BundleError, p12.P12Error, jit.JitError, services.ServiceError, tcp.TcpError,
   xpc.XpcError, tlsPsk.TlsError, TimeoutError, http.HttpError, codesign.SignError, enterprise.EnterpriseError,
-  switchMod.SwitchError, flow.Failed, plist.PlistError];
+  switchMod.SwitchError, flow.Failed, plist.PlistError, location.LocationError, dvt.DvtError, routes.RouteError,
+  planner.PlanError, maps.MapError];
 const BUGS = [TypeError, ReferenceError, RangeError, SyntaxError];
 
 /** An error in words for the page; one siboot X didn't expect is logged with where it happened. */
@@ -261,12 +270,7 @@ function refreshLine(done, again, moved) {
 }
 
 /** The team saved for the signed-in Apple ID: [id, name, free or null]. */
-function savedTeam() {
-  const lines = state.readText('team').split(/\r?\n/).map(l => l.trim());
-  if (!lines.length || !lines[0]) return null;
-  const kind = lines.length > 2 ? lines[2] : '';
-  return [lines[0], lines.length > 1 ? lines[1] : '', kind === 'free' ? true : kind === 'paid' ? false : null];
-}
+const savedTeam = () => accounts.teamOf();
 
 /** The sources' offer for an app siboot X installed (BariStore's): the same app
  *  from the same source and track; for an app installed before siboot X kept
@@ -304,6 +308,13 @@ function compareNumbers(a, b) {
 }
 
 /** Apps siboot X installed whose source offers another version (on the app's track). */
+/** The apps of the sources that `offer` and `tracks` can pick for the apps installed: a big source lists thousands, and
+ *  the page asks every second. */
+function about(listed, entries) {
+  const wanted = new Set(entries.flatMap(e => (e.store_key ? [e.original_id, e.store_key] : [e.original_id])));
+  return listed.filter(a => wanted.has(a.bundle_id) || wanted.has(a.key));
+}
+
 function sourcesUpdates(listed, entries, ios = '') {
   const out = [];
   for (const e of entries) {
@@ -337,14 +348,14 @@ const livecontainerCertificateUrl = (data, password) =>
   `livecontainer://certificate?cert=${percentEncode(Buffer.from(data).toString('base64'))}&password=${percentEncode(password)}`;
 
 // The Apple ID's saved sign-in, and what the other anisette engine's is called while it waits.
-const SIGN_IN_FILES = ['account.plist', 'team', 'anisette-server'], AWAY = 'anisette-away-';
+const CUSTOM_PART = 'Custom.part';      // an IPA on its way into downloads/Custom.ipa
 
 const isFile = p => { try { return !!p && fs.statSync(p).isFile(); } catch (e) { return false; } };
 const remove = p => { try { fs.unlinkSync(p); return true; } catch (e) { return false; } };
 
 class App {
   constructor() {
-    this.local = new AsyncLocalStorage();
+    this.local = job;
     this.sessionLock = new Lock();
     this.appleLock = new Lock();
     this.working = false;       // an install or task runs (Python's busy_lock)
@@ -352,7 +363,10 @@ class App {
     this.session = null;
     this.facts = null;          // the iPhone's model and iOS (RSD's ProductType, OSVersion), once connected
     this.applePair = null;      // [GrandSlam, Account]
-    this.typed = null;          // [Apple ID, password] typed since siboot X opened: only store_password reads it
+    this.typed = null;          // [Apple ID, password] typed since siboot X opened: only a store's sign-in reads it
+    this.storeNote = '';        // why the store being installed has no sign-in
+    this.only = '';             // the Apple ID that has to sign now, whatever else is typed (`signedInAs`)
+    this.crashLogs = [];        // what findCrashes read (crashes.kept)
     this.answers = new Map();   // question id -> {ev, value}
     this.job = 0;               // which install or task runs: a cancelled one ends without a word
     this.current = null;        // its Cancel
@@ -361,7 +375,10 @@ class App {
     this.headless = false;      // `sibootx refresh` / `openjit` with no page to answer on (main)
     this.mobile = new mobiledata.Mode(this, Cancelled);
     this.opens = 0;
+    try { accounts.recover(); } catch (e) { log('accounts: ' + e.message); }
     this.i = this.freshInner();
+    this.customizer = new customize.Editor(this);
+    this.location = new location.Location(this);
     remove(install.signedPath());
     const stopped = stoppedTask();
     if (stopped !== null) {
@@ -385,13 +402,14 @@ class App {
       enterprise: [], self_update: null,
       run: App.run(catalog.ILOADERX), task: null,
       question: null, next_id: 0, pairing: null, open: null, versions: null, madeira_stable: null,
-      apps: null, profiles: null, certs: null, certs_xcode: 0, targets: null, app_ids: null, app_ids_info: null, portal: null, jit_apps: null, jit_txm: false, lc_apps: null,
+      apps: null, profiles: null, certs: null, certs_xcode: 0, targets: null, app_ids: null, app_ids_info: null, portal: null, crashes: null, jit_apps: null, jit_txm: false, lc_apps: null,
       discovered: null,
       catalog: sources.cachedCatalog(), sources: sources.sources(), refreshing: false,
     };
     Object.assign(i.device, App.deviceAtRest());
     i.enterprise = enterprise.kept().map(e => e.json());
     i.account = App.accountAtRest();
+    i.accounts = accounts.saved();
     return i;
   }
 
@@ -438,7 +456,18 @@ class App {
 
   // ------------------------------------------------------------ the page
 
-  snapshot() {
+  /** Changes with every new catalog, and with every start. */
+  catalogRev() {
+    if (!this.catalogSeen) this.catalogSeen = { list: null, rev: Date.now() };
+    if (this.catalogSeen.list !== this.i.catalog) this.catalogSeen = { list: this.i.catalog, rev: this.catalogSeen.rev + 1 };
+    return this.catalogSeen.rev;
+  }
+
+  /** The sources' apps, for the page: asked for when `catalog_rev` changed (a source can list thousands). */
+  sourcesCatalog() { return { rev: this.catalogRev(), catalog: this.i.catalog }; }
+
+  /** The state. The page's own, asked for every second, comes without the sources' apps (not `whole`). */
+  snapshot(whole = true) {
     const entries = install.installed();
     const downloads = catalog.allKept().map(([p, k]) => ({ file: path.basename(p), name: k.name || catalog.NAMES[k.build],
       channel: k.channel, version: k.version, size: k.size }));
@@ -451,16 +480,17 @@ class App {
       const [key, listed] = i.versions;
       versions = Array.isArray(listed) ? { key, list: listed.map(r => r.json()) } : { key, error: listed };
     }
-    const trackOf = {};
-    for (const e of entries) trackOf[e.bundle_id] = tracks(i.catalog, e);
+    const trackOf = {}, near = about(i.catalog, entries);
+    for (const e of entries) trackOf[e.bundle_id] = tracks(near, e);
     return {
-      version: VERSION, app_name: host.appName(), boot: bootId(), device: { ...i.device }, account: { ...i.account },
+      version: VERSION, app_name: host.appName(), boot: bootId(), device: { ...i.device }, account: { ...i.account }, accounts: i.accounts,
       choice: { ...choice, version: choice.version ? choice.version.json() : null },
-      builds, custom: i.custom, run: i.run, task: i.task, question: i.question, pairing: i.pairing, open: i.open,
+      builds, custom: i.custom, customized: this.customizer.changed(), location: this.location.shown(), crashes: i.crashes, sounds: false, run: i.run, task: i.task, question: i.question, pairing: i.pairing, open: i.open,
       versions, apps: i.apps, profiles: i.profiles, devices: this.devicesView(), discovered: i.discovered, certs: i.certs, certs_xcode: i.certs_xcode, targets: i.targets, app_ids: i.app_ids, app_ids_info: i.app_ids_info, portal: i.portal,
       jit_apps: i.jit_apps, jit_txm: i.jit_txm, lc_apps: i.lc_apps, sources: i.sources, suggested: sources.suggested(i.sources),
-      catalog: i.catalog, refreshing: i.refreshing, updates: sourcesUpdates(i.catalog, entries, this.ios()), tracks: trackOf,
-      installed: entries.map(e => e.json()), downloads, settings: state.settings(), options: this.installOptions().json(),
+      catalog: whole ? i.catalog : null, catalog_rev: this.catalogRev(), refreshing: i.refreshing,
+      updates: sourcesUpdates(near, entries, this.ios()), tracks: trackOf,
+      installed: entries.map(e => ({ ...e.json(), own_icon: customize.ofInstalled(e.bundle_id).hasIcon() })), downloads, settings: state.settings(), options: this.installOptions().json(),
       anisette: anisette.chosen() || '', anisette_servers: anisette.LIST.map(([name, url]) => ({ name, url, library: anisette.library(url) })),
       anisette_client: App.anisetteClient(), anisette_added: anisette.added(),
       enterprise: i.enterprise, self_update: i.self_update, keep_awake: require('./awake').held(),
@@ -542,10 +572,13 @@ class App {
 
   /** A tool's failure that came without a task to show it in (SideStore's
    *  answer while siboot X was busy): shown unless a task is running. */
-  noteFailure(tool, title, error) {
-    log(`${tool}: ${error}`);
+  noteFailure(tool, title, error) { this.note(tool, title, { error }); }
+
+  /** What a tool has to say with no task to show it in (a route's end). */
+  note(tool, title, { error = '', result = '' }) {
+    log(`${tool}: ${error || result}`);
     if (!(this.i.task && this.i.task.running)) {
-      this.i.task = { tool, title, status: '', progress: null, running: false, error, result: '' };
+      this.i.task = { tool, title, status: '', progress: null, running: false, error, result };
     }
   }
 
@@ -566,11 +599,18 @@ class App {
   /** The status line; a cancelled run's or task's job stops here. */
   status(textLine) { this.checkCancel(); this.show(textLine); }
 
+  /** `pct` null: how much there is isn't known. */
   progress(textLine, pct) {
     this.checkCancel();
-    const p = Math.min(Math.trunc(pct), 100);
+    const p = pct === null ? null : Math.min(Math.trunc(pct), 100);
     if (this.i.run.running) Object.assign(this.i.run, { status: textLine, progress: p });
     else if (this.i.task !== null) Object.assign(this.i.task, { status: textLine, progress: p });
+  }
+
+  /** A `progress` for catalog.fetch: a percentage, or only how much has arrived when the server doesn't say how much
+   *  there is. */
+  downloading(what = '') {
+    return (done, total) => this.progress(`Downloading ${what}${catalog.amount(done, total)}`, total ? Math.floor(done * 100 / total) : null);
   }
 
   /** Takes siboot X for a new install or task: [its number, its Cancel], or null while another runs. */
@@ -844,6 +884,16 @@ class App {
   async checkRoute() {
     const why = this.noteRoute(await sessionMod.route());
     if (why) throw new sessionMod.NoRoute(why);
+  }
+
+  /** Settings' Device IP, for a LocalDevVPN whose addresses were changed; empty, or the default, for
+   *  `session.LOOPBACK`. */
+  async setLoopbackIp(typed) {
+    const ip = state.ipv4(typed);
+    if (typed.trim() && !ip) throw new Failure(`That isn't an IP address. Loopback's is ${sessionMod.LOOPBACK}.`);
+    if (ip && (await sessionMod.ownAddresses()).has(ip)) throw new Failure(`${ip} is this iPhone's own address. Type the one the loopback hands back to it.`);
+    state.saveSettings({ device_ip: ip === sessionMod.LOOPBACK ? '' : ip });
+    Object.assign(this.i.device, { vpn: null, via: null });
   }
 
   /** Turn on Loopback's Check again: one quick try, then the whole route
@@ -1330,30 +1380,46 @@ class App {
           log(`apple: the saved sign-in didn't work (${e.message}); asking for the password`);
         }
       }
-      const answer = await this.ask('signin', 'Sign in with your Apple ID', {
-        message: 'Your password goes only to Apple and is never saved.', email: saved ? saved.email : '' });
-      if (!answer || typeof answer !== 'object') throw new Cancelled('Sign-in cancelled.');
-      const email = String(answer.email || '').trim().toLowerCase();
-      const password = String(answer.password || '');
-      if (!email || !password) throw new Cancelled('Sign-in cancelled.');
-      const askCode = async prompt => {
-        const v = await this.ask('code', 'Verification code', { message: prompt.message,
-          options: prompt.options.map(([value, label]) => `${value}\t${label}`) });
-        return typeof v === 'string' ? v : null;
-      };
-      let pair;
+      return this.signIn(saved ? saved.email : this.only);
+    });
+  }
+
+  async askCode(prompt) {
+    const v = await this.ask('code', 'Verification code', { message: prompt.message,
+      options: prompt.options.map(([value, label]) => `${value}\t${label}`) });
+    return typeof v === 'string' ? v : null;
+  }
+
+  /** Asks for a password and signs in as whichever Apple ID is typed, which is the one in use from then on (as `only`,
+   *  where that one has to sign its apps). Another one's sign-in waits in its folder, and is back when this one fails.
+   *  With `appleLock`. */
+  async signIn(shown) {
+    const answer = await this.ask('signin', this.only ? 'Sign in again' : 'Sign in with your Apple ID', {
+      message: 'Your password goes only to Apple and is never saved.', email: shown, only: !!this.only });
+    if (!answer || typeof answer !== 'object') throw new Cancelled('Sign-in cancelled.');
+    const email = this.only || String(answer.email || '').trim().toLowerCase();
+    const password = String(answer.password || '');
+    if (!email || !password) throw new Cancelled('Sign-in cancelled.');
+    const before = accounts.inUse(), other = email !== before && Boolean(before || accounts.known(email));
+    if (other) accounts.changeTo(email);
+    let pair;
+    try {
       try {
-        pair = await gsa.login(email, password, askCode, t => this.status(t), sources.client());
+        pair = await gsa.login(email, password, p => this.askCode(p), t => this.status(t), sources.client());
       } catch (e) {
         if (e instanceof gsa.Cancelled) throw new Cancelled('Sign-in cancelled.');
         throw e;
       }
       this.typed = [pair[1].email, password];
       try { pair[1].save(); } catch (e) { throw new Failure(`Signed in, but the sign-in couldn't be kept: ${e.message}`); }
-      this.i.account.email = pair[1].email;
-      this.applePair = pair;
-      return pair;
-    });
+    } catch (e) {
+      if (other && before) accounts.changeTo(before, false);
+      throw e;
+    }
+    if (other) this.forgetAccountView();
+    this.showAccount();
+    this.applePair = pair;
+    return pair;
   }
 
   portal(apple) { return new portalMod.Portal(apple[0], apple[1]); }
@@ -1373,15 +1439,17 @@ class App {
       team = teams[labels.indexOf(pick)];
     }
     try { state.writePrivate(state.path('team'), `${team.id}\n${team.name}\n${team.free ? 'free' : 'paid'}`); } catch (e) { /* asked again */ }
-    Object.assign(this.i.account, { team: team.id, team_name: team.name, free: team.free });
+    this.showAccount();
     return team;
   }
 
-  /** What iLoader X, SideStore, AltStore and Madeira take over with a sign-in; `opensSignedIn`: a store that carries
-   *  SignInCourier. */
-  async signInHandoff(apple, team, cert, opensSignedIn = false) {
-    const [gs, account] = apple;
-    let [identifier, adiPb, server] = await gs.lock.run(async () => [gs.anisette.keychainId, gs.anisette.adiPb, gs.anisette.server]);
+  /** What iLoader X, SideStore, AltStore and Madeira take over with a sign-in; `opensSignedIn`: a store that does, with
+   *  SignInCourier. `given`: what it opens signed in with (`courier.Choice`), or, for Madeira, the sign-in it goes on
+   *  with. */
+  async signInHandoff(apple, team, cert, opensSignedIn = false, given = null) {
+    const [gs, account] = (given instanceof courier.Choice ? given.signIn : given) || apple;
+    let [identifier, adiPb, server, serial] = await gs.lock.run(async () => [gs.anisette.keychainId, gs.anisette.adiPb, gs.anisette.server,
+      gs.anisette.madeWith || '']);
     if (server === anisette.ON_DEVICE) {
       // Its identity only works with this iPhone's own engine: what's left is for a store that takes the password.
       log('handoff: the token stays in siboot X, its anisette is made on this iPhone');
@@ -1397,29 +1465,95 @@ class App {
     }
     const s = new handoff.SignIn(account.email, account.adsid, team.id, account.xcodeToken, Math.floor(account.xcodeExpiryMs / 1000),
       data, cert.machineId, identifier, adiPb || Buffer.alloc(0), servers);
+    s.anisetteSerial = serial;
     if (opensSignedIn) {
       const p = this.portal(apple);
-      s.password = this.storePassword(account);
+      s.password = (given && given.password) || '';
       s.teamName = team.name; s.teamType = await p.teamType(team); s.developer = await p.developer(team.id);
     }
     return s;
   }
 
-  /** The password typed for `account` since siboot X opened, when the user lets a store have it (Settings); it's
+  /** The password typed for `account` since siboot X opened, when a store may have it without asking (Settings); it's
    *  nowhere but in memory. */
-  storePassword(account) {
-    return this.typed && this.typed[0] === account.email && state.settings().store_password ? this.typed[1] : '';
+  storePassword(account) { return state.settings().store_password ? this.typedPassword(account) : ''; }
+
+  typedPassword(account) { return this.typed && this.typed[0] === account.email ? this.typed[1] : ''; }
+
+  /** The password of `account`, typed; '' when it's cancelled. */
+  async askPassword(account, title, message) {
+    const answer = await this.ask('signin', title, { message, email: account.email, only: true });
+    return answer && typeof answer === 'object' ? String(answer.password || '') : '';
   }
 
-  /** How apps are signed now: [sign(ipa, build, opts) → Prepared, the team,
+  /** The password for a store that signs in with nothing else, checked with Apple; '' when it's to ask for it itself. */
+  async passwordFor(apple, name) {
+    const [gs, account] = apple;
+    let password = this.storePassword(account);
+    if (password) return password;
+    if ((await this.ask('confirm', 'Open it signed in?', { message: `${name} signs in only with your Apple ID's password. siboot X can `
+      + `put it in its Keychain, where ${name} would keep it anyway. siboot X doesn't save it.`, button: 'Hand it over',
+      cancel: 'It asks for it itself' })) !== true) return '';
+    password = this.typedPassword(account);
+    let message = "It goes to Apple, to check it, and to the store you're installing.";
+    for (let i = 0; i < 3; i++) {
+      password = password || await this.askPassword(account, `Your password, for ${name.replace('This', 'this')}`, message);
+      if (!password) return '';
+      this.status('Checking the password with Apple');
+      try { await gsa.srpLogin(gs, account.email, password); } catch (e) {
+        if (e instanceof gsa.WrongPassword) {
+          log('store sign-in: ' + e.message);
+          password = ''; message = e.message;
+          continue;
+        }
+        log("store sign-in: the password couldn't be checked: " + e.message);
+      }
+      this.typed = [account.email, password];
+      return password;
+    }
+    return '';
+  }
+
+  /** The sign-in `name` goes on with by itself (storelogin.js): siboot X's own where it fits, the one made for it
+   *  before, or one made now; null when it's to ask for the Apple ID itself. */
+  async storeSignIn(apple, kind, name) {
+    const account = apple[1];
+    this.status(`Looking for a sign-in ${name} can use`);
+    if (await storelogin.fits(apple[0], kind, sources.client())) return apple;
+    const kept = await storelogin.resume(account.email, kind);
+    if (kept !== null) return kept;
+    let password = this.typedPassword(account), message = 'Your password goes only to Apple and is never saved.';
+    if ((await this.ask('confirm', `Sign in for ${name}?`, { message: `${name} can't use siboot X's own sign-in, so it needs one of its `
+      + `own to open signed in. ${password ? '' : message + ' '}Apple sends a code, and it's asked for only this once. Without it, the `
+      + 'app is installed all the same and asks for your Apple ID when it opens.', button: `Sign in for ${name}`, cancel: 'Not now' })) !== true) return null;
+    for (let i = 0; i < 3; i++) {
+      password = password || await this.askPassword(account, `Sign in for ${name}`, message);
+      if (!password) return null;
+      try {
+        const made = await storelogin.login(account.email, password, p => this.askCode(p), t => this.status(t), sources.client(), kind);
+        this.typed = [account.email, password];
+        return made;
+      } catch (e) {
+        if (e instanceof gsa.Cancelled) return null;
+        log('store sign-in: ' + e.message);
+        if (e instanceof gsa.WrongPassword) { this.typed = null; password = ''; message = e.message; continue; }
+        this.storeNote = `Couldn't sign in for ${name} (${e.message}), so it asks for your Apple ID when it opens. Install it again to `
+          + 'try once more.';
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /** How apps are signed now: [sign(ipa, build, opts, kept) → Prepared, the team,
    *  the enterprise certificate or null]. With an enterprise certificate
    *  nothing is asked of Apple; else the Apple ID signs in and what Apple has
    *  for it is read once, for every app the task signs. */
   async signer() {
     const ent = enterprise.load();
     if (ent !== null) {
-      const sign = async (ipa, build, opts) => {
-        try { return await enterprise.sign(ent, ipa, build, opts, t => this.status(t), (t, p) => this.progress(t, p), this.ios()); } catch (e) {
+      const sign = async (ipa, build, opts, kept = null) => {
+        try { return await enterprise.sign(ent, ipa, build, opts, t => this.status(t), (t, p) => this.progress(t, p), this.ios(), kept); } catch (e) {
           throw signingError(e) ? signFailure(e) : e;
         }
       };
@@ -1432,8 +1566,8 @@ class App {
     let sh;
     try { sh = await install.shared(ctx); } catch (e) { throw signingError(e) ? signFailure(e) : e; }
     const record = flow.loadRecord();
-    const sign = async (ipa, build, opts) => {
-      try { return await install.sign(ctx, sh, ipa, build, record, opts, this.ios()); } catch (e) {
+    const sign = async (ipa, build, opts, kept = null) => {
+      try { return await install.sign(ctx, sh, ipa, build, record, opts, this.ios(), kept); } catch (e) {
         throw signingError(e) ? signFailure(e) : e;
       }
     };
@@ -1480,10 +1614,20 @@ class App {
       .then(listed => { this.i.versions = [key, listed]; });
   }
 
-  /** Keeps an IPA the page sent (downloads/Custom.ipa) as Custom. */
+  /** Keeps an IPA as Custom. One that just came in (downloads/Custom.part) is read for what it is first, and takes the
+   *  last import's place only when it's an app: anything else leaves that one where it is. */
   setCustom(p) {
-    const peek = bundle.peek(p);
-    const names = bundle.names(p);
+    const arrived = path.basename(p) === CUSTOM_PART;
+    let peek, names;
+    try { peek = bundle.peek(p); names = bundle.names(p); } catch (e) {
+      if (arrived) remove(p);
+      throw e;
+    }
+    if (arrived) {
+      const dest = path.join(path.dirname(p), 'Custom.ipa');
+      fs.renameSync(p, dest);
+      p = dest;
+    }
     const sidestoreInside = names.some(n => n.includes('/Frameworks/SideStoreApp.framework/') || n.includes('/Frameworks/SideStore.framework/'));
     const [extensions, removable] = bundle.extensionCounts(names);
     const custom = { path: p, name: peek.name, bundle_id: peek.id, version: peek.version, size: fs.statSync(p).size,
@@ -1500,9 +1644,8 @@ class App {
     await this.mobile.requireInternet('download');
     const d = catalog.downloadsDir();
     fs.mkdirSync(d, { recursive: true });
-    const dest = path.join(d, 'Custom.ipa'), part = path.join(d, 'Custom.part');
-    const [, sha] = await catalog.fetch(url, part, (done, total) => this.progress(
-      `Downloading ${MB(done)} of ${MB(total)} MB`, Math.floor(done * 100 / Math.max(total, 1))));
+    const part = path.join(d, CUSTOM_PART);
+    const [, sha] = await catalog.fetch(url, part, this.downloading());
     if (sha256 && sha256.toLowerCase() !== sha) {
       remove(part);
       throw new Failure("The download doesn't match its source's checksum.");
@@ -1511,8 +1654,7 @@ class App {
       remove(part);
       throw new Failure("That link isn't an IPA.");
     }
-    fs.renameSync(part, dest);
-    return this.setCustom(dest);
+    return this.setCustom(part);
   }
 
   async customFromLink(url) {
@@ -1528,19 +1670,16 @@ class App {
     if (!catalog.isZip(p)) throw new Failure(`${path.basename(p)} isn't an IPA.`);
     const d = catalog.downloadsDir();
     fs.mkdirSync(d, { recursive: true });
-    const dest = path.join(d, 'Custom.ipa'), part = path.join(d, 'Custom.part');
-    if (path.resolve(p) !== path.resolve(dest)) {
+    const dest = path.join(d, 'Custom.ipa'), part = path.join(d, CUSTOM_PART), came = path.resolve(p) !== path.resolve(dest);
+    if (came) {
       this.status(`Copying ${path.basename(p)}`);
-      try {
-        fs.copyFileSync(p, part);
-        fs.renameSync(part, dest);
-      } catch (e) {
+      try { fs.copyFileSync(p, part); } catch (e) {
         remove(part);
         throw new Failure(`siboot X can't copy ${path.basename(p)}: ${e.message}`);
       }
     }
     let custom;
-    try { custom = this.setCustom(dest); } catch (e) {
+    try { custom = this.setCustom(came ? part : dest); } catch (e) {
       throw new Failure(`${path.basename(p)} isn't an IPA siboot X can read: ${words(e)}`);
     }
     return `${custom.name || 'The IPA'} is ready to install.`;
@@ -1647,8 +1786,7 @@ class App {
     }
     const dest = catalog.keptPath(build, c.channel, c.version ? c.version.version : null);
     const name = catalog.SHORT[build];
-    const p = await catalog.download(build, c.channel, release, dest, (done, total) => this.progress(
-      `Downloading ${name} · ${MB(done)} of ${MB(total)} MB`, Math.floor(done * 100 / Math.max(total, 1))));
+    const p = await catalog.download(build, c.channel, release, dest, this.downloading(name + ' · '));
     return [p, release];
   }
 
@@ -1838,10 +1976,12 @@ class App {
     this.setStep('sign', ACTIVE);
     const record = flow.loadRecord();
     const known = build === catalog.CUSTOM ? (custom || {}).recognized || null : build;
-    let ctx = null;
+    let ctx = null, given = null;
+    this.storeNote = '';
     if (ent === null) {
       ctx = this.context(apple, team);
-      ctx.courier = new courier.Choice(state.settings().store_sign_in, !anisette.onDevice(), Boolean(this.storePassword(apple[1])));
+      given = ctx.courier = new courier.Choice(state.settings().store_sign_in,
+        () => this.storeSignIn(apple, storelogin.SIDESTORE, 'SideStore'), name => this.passwordFor(apple, name));
       try { sh = await install.shared(ctx); } catch (e) { throw signingError(e) ? signFailure(e) : e; }
     }
     if (build === catalog.CUSTOM && ent === null) {
@@ -1857,13 +1997,19 @@ class App {
       }
     }
     let opts = this.installOptions();
+    const kept = this.customizer.kept(build);
     const signed = async o => {
       try {
-        return ent ? await enterprise.sign(ent, ipa, known, o, t => this.status(t), (t, p) => this.progress(t, p), this.ios())
-          : await install.sign(ctx, sh, ipa, known, record, o, this.ios());
+        return ent ? await enterprise.sign(ent, ipa, known, o, t => this.status(t), (t, p) => this.progress(t, p), this.ios(), kept,
+          // With no Apple ID there's no sign-in to give a store, but it keeps its settings.
+          new courier.Choice(state.settings().store_sign_in, () => null, () => ''))
+          : await install.sign(ctx, sh, ipa, known, record, o, this.ios(), kept);
       } catch (e) { throw signingError(e) ? signFailure(e) : e; }
     };
     let prepared = await signed(opts);
+    if (prepared.build === catalog.MADEIRA && ent === null && handoff.MADEIRA_SIGNING_KEY in prepared.info) {
+      given = await this.storeSignIn(apple, storelogin.MADEIRA, 'Madeira');
+    }
     this.setStep('sign', DONE);
 
     // 7 · Install.
@@ -1882,19 +2028,19 @@ class App {
     // 8 · Finish setup.
     this.setStep('finish', ACTIVE);
     this.status('Handing over the pairing');
-    const notes = [];
+    const notes = this.storeNote ? [this.storeNote] : [];
     if (prepared.build && record !== null) {
       let signIn = null;
       if (!ent && (prepared.opensSignedIn
           || [catalog.ILOADERX, catalog.SIDESTORE, catalog.LIVECONTAINER, catalog.MADEIRA].includes(prepared.build))) {
-        signIn = await this.signInHandoff(apple, team, sh.cert, prepared.opensSignedIn);
+        signIn = await this.signInHandoff(apple, team, sh.cert, prepared.opensSignedIn, given);
       }
       if (signIn === null && prepared.build === catalog.ILOADERX && ent === null) {
         // iLoader X takes only the certificate, which needs no anisette identity.
         signIn = certificateOnly(team.id, sh.cert);
       }
       const what = new handoff.Signed(prepared.info, prepared.source, prepared.sidestoreExecutable || prepared.executable,
-        prepared.opensSignedIn, prepared.takesToken, this.ios());
+        prepared.opensSignedIn, prepared.takesToken, this.ios(), prepared.carriesLibrary);
       try {
         notes.push(...(await handoff.handOver(session, prepared.build, prepared.bundleId, record, what, signIn)).notes);
       } catch (e) {
@@ -1912,7 +2058,10 @@ class App {
       version: prepared.version, build: prepared.build || '', channel: source.channel !== undefined ? source.channel : c.channel,
       ipa, team: team.id, cert_serial: prepared.certSerial, expires: prepared.expires, installed_at: install.now(),
       source_url: source.url || '', origin: source.origin || '', store_key: source.key || '', options: opts,
-      jit_requests: prepared.requests, jit_read: true, ext_ids: prepared.extIds }));
+      jit_requests: prepared.requests, jit_read: true, ext_ids: prepared.extIds, shown_version: prepared.shownVersion }));
+    try { kept.copyTo(customize.ofInstalled(prepared.bundleId)); } catch (e) {
+      log("install: what was customized isn't kept for a refresh: " + e.message);
+    }
     if (opts.increasedMemory && !prepared.increasedMemory && prepared.build !== catalog.MADEIRA && !install.STORES.includes(prepared.special)) {
       notes.push(memoryNote(prepared));
     }
@@ -1955,6 +2104,7 @@ class App {
       log(`apps: no profiles (${e.message})`);
       profiles = [];
     }
+    install.notePlaces(apps);
     const kept = forgetMissing(install.installed(), apps.map(a => text(a, 'CFBundleIdentifier')));
     const listed = [];
     for (const a of apps) {
@@ -2037,21 +2187,51 @@ class App {
       throw new Failure(only ? "siboot X didn't install this app, so it has no IPA to sign it again from."
         : "siboot X hasn't installed an app yet: there's nothing to refresh.");
     }
-    let session = await this.deviceForTool();
-    if (enterprise.load() === null) await this.mobile.requireInternet('refresh');
-    const [sign, team, ent] = await this.signer();
+    const session = await this.deviceForTool();
+    const ent = enterprise.load();
+    if (ent === null) await this.mobile.requireInternet('refresh');
     let listed = [];
     try { listed = await services.installedApps(session); } catch (e) { log(`refresh: the iPhone's apps weren't listed (${words(e)})`); }
     const onDevice = listed.map(a => text(a, 'CFBundleIdentifier'));
     const entitlements = {};
     for (const a of listed) entitlements[text(a, 'CFBundleIdentifier')] = a.Entitlements;
-    const done = [], failed = [], moved = [], again = [], todo = [];
+    const done = [], failed = [], moved = [], again = [], there = [];
     for (const entry of entries) {
       if (onDevice.length && !onDevice.includes(entry.bundle_id)) {
         log(`refresh: ${entry.bundle_id} is gone from the iPhone; forgetting it`);
         install.save(install.installed().filter(e => e.bundle_id !== entry.bundle_id));
-        continue;
+        customize.ofInstalled(entry.bundle_id).forget();
+      } else there.push(entry);
+    }
+    const groups = this.byAccount(there);
+    for (const [email, group] of groups) {
+      try {
+        await this.signedInAs(email, () => this.refreshOf(session, group, listed, entitlements, { done, failed, moved, again }));
+      } catch (e) {
+        if (e instanceof Cancelled || groups.length === 1) throw e;
+        failed.push(`${group.map(x => x.name).join(', ')}: ${words(e)}`);
       }
+    }
+    // Read again, so the list shows the new days.
+    try { await this.loadApps(); } catch (e) { this.i.apps = this.i.profiles = null; }
+    const line = refreshLine(done, again, moved);
+    log(`refresh: ${line || 'nothing'} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+    if (!failed.length) {
+      if (ent !== null && !done.length) {
+        return ent.until() ? `Every app is signed with the enterprise certificate, until ${day(ent.until())}.`
+          : 'Every app is signed with the enterprise certificate.';
+      }
+      return line || 'Refreshed nothing.';
+    }
+    throw new Failure(`Refreshed ${done.length} of ${done.length + failed.length}. ${failed.join(' ')}${line ? ' ' + line : ''}`);
+  }
+
+  /** Refreshes `entries`, which one Apple ID signs (or the enterprise certificate); what became of each goes into the
+   *  lists. */
+  async refreshOf(session, entries, listed, entitlements, { done, failed, moved, again }) {
+    session = this.session || session;        // opened again meanwhile
+    const [sign, team, ent] = await this.signer(), todo = [];
+    for (const entry of entries) {
       if (ent !== null && entry.cert_serial === ent.serial) continue;   // signed with it already
       todo.push(entry);
     }
@@ -2061,8 +2241,10 @@ class App {
       log('refresh: Quick refresh is off: every app is signed again');
       slow = todo.map(e => [e, '']);
     } else {
-      slow = [];
-      const plans = install.quickPlans(sign.sh, todo, entitlements);
+      const there = new Map(listed.map(a => [text(a, 'CFBundleIdentifier'), a]));
+      const gone = new Set(todo.filter(e => install.replaced(e, there.get(e.bundle_id) || {})));
+      slow = [...gone].map(e => [e, install.REPLACED]);
+      const plans = install.quickPlans(sign.sh, todo.filter(e => !gone.has(e)), entitlements);
       this.status('Getting new profiles');
       const fetched = await install.fetchQuick(sign.ctx, sign.sh, plans.filter(p => !p.why));
       const results = await install.installQuick(session, plans, fetched, t => this.status(t));
@@ -2078,7 +2260,7 @@ class App {
           slow.push([e, r[2]]);
         }
       });
-      if (done.length) log(`refresh: ${done.length} app(s) by new profiles in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      if (done.length) log(`refresh: ${done.length} app(s) by new profiles`);
     }
     for (const [n, [entry, why]] of slow.entries()) {
       this.status(slow.length > 1 ? `Signing again: ${n + 1} of ${slow.length}` : 'Refreshing ' + entry.name);
@@ -2091,12 +2273,13 @@ class App {
           // application-identifier, so it's installed anew beside that copy (BariStore 1.3.3).
           moved.push(entry.name);
         } else if (otherTeam(entry, team)) moved.push(entry.name); // signed with a certificate of another team: the same, back again
-        let prepared = await sign(entry.ipa, catalog.fromKey(entry.build), opts);
+        const kept = customize.ofInstalled(entry.bundle_id);
+        let prepared = await sign(entry.ipa, catalog.fromKey(entry.build), opts, kept);
         // The same team's, under another profile's prefix.
         if (ent !== null && prepared.bundleId !== entry.bundle_id && !moved.includes(entry.name)) moved.push(entry.name);
         // Opened again after a lost answer, or to be.
         if (this.session !== session) session = this.session || await this.deviceForTool();
-        [prepared, opts] = await this.installOrAsk(session, prepared, opts, ent, o => sign(entry.ipa, catalog.fromKey(entry.build), o));
+        [prepared, opts] = await this.installOrAsk(session, prepared, opts, ent, o => sign(entry.ipa, catalog.fromKey(entry.build), o, kept));
         entry.options = opts;
         resigned(entry, prepared, team);
         entry.expires = prepared.expires;
@@ -2108,18 +2291,73 @@ class App {
         failed.push(`${entry.name}: ${words(e)}`);
       }
     }
-    // Read again, so the list shows the new days.
-    try { await this.loadApps(); } catch (e) { this.i.apps = this.i.profiles = null; }
-    const line = refreshLine(done, again, moved);
-    log(`refresh: ${line || 'nothing'} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
-    if (!failed.length) {
-      if (ent !== null && !done.length) {
-        return ent.until() ? `Every app is signed with the enterprise certificate, until ${day(ent.until())}.`
-          : 'Every app is signed with the enterprise certificate.';
-      }
-      return line || 'Refreshed nothing.';
+  }
+
+  // --- Several Apple IDs (iLoader X's Settings › Account) ------------------------------------------
+
+  /** `entries` by the Apple ID that signs them, [[its address, entries]]: the one whose team signed the app, the one in
+   *  use first; '' for that one, which also signs what no team here signed. */
+  byAccount(entries) {
+    const now = accounts.inUse(), teams = new Map(), groups = new Map([['', []]]);
+    if (enterprise.load() === null) {
+      for (const a of accounts.saved()) if (a.team && (!teams.has(a.team) || a.email === now)) teams.set(a.team, a.email === now ? '' : a.email);
     }
-    throw new Failure(`Refreshed ${done.length} of ${done.length + failed.length}. ${failed.join(' ')}${line ? ' ' + line : ''}`);
+    for (const e of entries) {
+      const its = teams.get(e.team) || '';
+      if (!groups.has(its)) groups.set(its, []);
+      groups.get(its).push(e);
+    }
+    const some = [...groups].filter(([, v]) => v.length);
+    return some.length ? some : [['', []]];
+  }
+
+  /** `f()` with another saved Apple ID in use meanwhile ('': the same one). */
+  async signedInAs(email, f) {
+    const now = accounts.inUse();
+    if (!email || email === now) return f();
+    log('accounts: the Apple ID whose team signed it goes on with these apps');
+    accounts.goBack(now);
+    await this.changeAccount(email);
+    this.only = email;
+    try { return await f(); } finally {
+      this.only = '';
+      await this.changeAccount(now);
+      accounts.goBack('');
+    }
+  }
+
+  async changeAccount(email) {
+    await this.appleLock.run(async () => { this.applePair = null; accounts.changeTo(email); });
+    this.showAccount();
+  }
+
+  showAccount() { this.i.account = App.accountAtRest(); this.i.accounts = accounts.saved(); }
+
+  /** Settings › Apple ID › Add an Apple ID. Its team is asked for now: a refresh finds the Apple ID an app was signed
+   *  with by it. */
+  async addAccount() {
+    await this.mobile.requireInternet('apple');
+    const pair = await this.appleLock.run(() => this.signIn(''));
+    await this.team(pair);
+    return `Signed in as ${pair[1].email}.`;
+  }
+
+  /** `f()` while no install or task runs. */
+  async alone(f) {
+    if (this.working) throw new Failure(BUSY);
+    this.working = true;
+    try { return await f(); } finally { this.working = false; }
+  }
+
+  /** Settings › Apple ID: what installs and the tools sign in with. */
+  useAccount(email) {
+    email = email.trim().toLowerCase();
+    return this.alone(async () => {
+      if (!accounts.saved().some(a => a.email === email)) throw new Failure('That Apple ID is signed out.');
+      if (email === accounts.inUse()) return;
+      this.forgetAccountView();
+      await this.changeAccount(email);
+    });
   }
 
   // --- Install to LiveContainer (BariStore's) ------------------------------------------------------
@@ -2253,7 +2491,8 @@ class App {
    *  its data and its options. */
   async updateApp(bundleId) {
     const session = await this.deviceForTool();
-    return this.updateOne(session, (await this.signer())[0], bundleId);
+    const entry = install.installed().filter(e => e.bundle_id === bundleId);
+    return this.signedInAs(this.byAccount(entry)[0][0], async () => this.updateOne(session, (await this.signer())[0], bundleId));
   }
 
   /** Every update in one task: the iPhone, the Apple ID and what Apple says
@@ -2262,19 +2501,25 @@ class App {
     const listed = this.updates();
     if (!listed.length) return 'No updates.';
     let session = await this.deviceForTool();
-    const sign = (await this.signer())[0];
-    const failed = [];
-    for (const [n, u] of listed.entries()) {
-      if (this.i.task) this.i.task.title = `Updating ${n + 1} of ${listed.length}`;
-      try {
-        // Opened again after a lost answer, or to be.
-        if (this.session !== session) session = this.session || await this.deviceForTool();
-        await this.updateOne(session, sign, u.bundle_id);
-      } catch (e) {
-        if (e instanceof Cancelled) throw e;
-        log(`update: ${u.name}: ${e.message}`);
-        failed.push(`${u.name}: ${words(e)}`);
-      }
+    const wanted = new Set(listed.map(u => u.bundle_id)), failed = [];
+    let n = 0;
+    for (const [email, group] of this.byAccount(install.installed().filter(e => wanted.has(e.bundle_id)))) {
+      await this.signedInAs(email, async () => {
+        const sign = (await this.signer())[0];
+        for (const e of group) {
+          n += 1;
+          if (this.i.task) this.i.task.title = `Updating ${n} of ${listed.length}`;
+          try {
+            // Opened again after a lost answer, or to be.
+            if (this.session !== session) session = this.session || await this.deviceForTool();
+            await this.updateOne(session, sign, e.bundle_id);
+          } catch (err) {
+            if (err instanceof Cancelled) throw err;
+            log(`update: ${e.name}: ${err.message}`);
+            failed.push(`${e.name}: ${words(err)}`);
+          }
+        }
+      });
     }
     if (failed.length) throw new Failure(`Updated ${listed.length - failed.length} of ${listed.length}. ${failed.join(' ')}`);
     return `${listed.length} app${listed.length === 1 ? '' : 's'} updated.`;
@@ -2292,8 +2537,7 @@ class App {
     const dest = path.join(d, `Custom (${e.original_id.replace(/\//g, '-')}).ipa`);
     const part = dest.slice(0, -'.ipa'.length) + '.part';
     this.status(`Downloading ${e.name} ${v.version}`);
-    const [, sha] = await catalog.fetch(v.url, part, (done, total) => this.progress(
-      `Downloading ${MB(done)} of ${MB(Math.max(total, done))} MB`, Math.floor(done * 100 / Math.max(total, 1))));
+    const [, sha] = await catalog.fetch(v.url, part, this.downloading());
     if (v.sha256 && v.sha256.toLowerCase() !== sha) {
       remove(part);
       throw new Failure(`The download of ${e.name} doesn't match its source's checksum.`);
@@ -2310,8 +2554,9 @@ class App {
     // Over itself: its App ID and data stay (with an enterprise certificate, beside the copy another team signed).
     let moved = sign.enterprise ? e.team !== sign.team : otherTeam(e, sign.team);
     opts.appId = moved ? '' : e.bundle_id;
-    let prepared = await sign(dest, catalog.fromKey(e.build), opts);
-    [prepared, opts] = await this.installOrAsk(session, prepared, opts, sign.enterprise || null, o2 => sign(dest, catalog.fromKey(e.build), o2));
+    const kept = customize.ofInstalled(e.bundle_id);
+    let prepared = await sign(dest, catalog.fromKey(e.build), opts, kept);
+    [prepared, opts] = await this.installOrAsk(session, prepared, opts, sign.enterprise || null, o2 => sign(dest, catalog.fromKey(e.build), o2, kept));
     moved = moved || (!!sign.enterprise && prepared.bundleId !== e.bundle_id);
     e.options = opts;
     e.ipa = dest; e.version = prepared.version || v.version; e.source_url = v.url;
@@ -2347,6 +2592,14 @@ class App {
   /** Installs `prepared`. When iOS refuses an app whose extensions were signed
    *  with its profile (Use main profile), the user picks another way
    *  (BariStore 1.3.4). [what was installed, the options it was signed with] */
+  /** A new tunnel for an upload whose connection went. */
+  async reopen(tries) {
+    this.checkCancel();
+    this.status(`Connecting to the iPhone again (${tries}/${services.LOST_TRIES})`);
+    await this.dropSession();
+    return this.device();
+  }
+
   async installOrAsk(session, prepared, opts, ent, again) {
     for (;;) {
       let before = null, size = 0;
@@ -2355,7 +2608,8 @@ class App {
         size = fs.statSync(prepared.ipa).size;
       } catch (e) { log(`install: no list of the apps before it: ${e.message}`); }
       try {
-        await install.install(session, prepared, (stage, pct) => this.progress(`${stage} ${pct}%`, pct));
+        await install.install(session, prepared, (stage, pct) => this.progress(`${stage} ${pct}%`, pct),
+          n => this.reopen(n));
         return [prepared, opts];
       } catch (e) {
         if (e instanceof install.Unconfirmed) {
@@ -2419,21 +2673,15 @@ class App {
    *  Settings › Install options (the defaults). */
   installOptions() { return install.Options.of({ ...(this.i.options || {}) }, state.settings()); }
 
-  /** The Install tab's Install options for the next install. */
+  /** The Install tab's Install options for the next install. An icon, a name, a minimum iOS and Documents in Files
+   *  are Customize's. */
   setInstallOptions(patch) {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
     const o = { ...(this.i.options || {}) };
-    for (const k of ['remove_extensions', 'increased_memory', 'main_profile', 'any_device', 'file_sharing']) {
+    for (const k of ['remove_extensions', 'increased_memory', 'main_profile', 'any_device']) {
       if (typeof patch[k] === 'boolean') o[k] = patch[k];
     }
-    for (const k of ['icon', 'app_id', 'copy']) if (typeof patch[k] === 'string') o[k] = patch[k];
-    try {
-      if (typeof patch.name === 'string') o.name = bundle.validName(patch.name);
-      if (typeof patch.min_ios === 'string') o.min_ios = bundle.validMinIos(patch.min_ios);
-    } catch (e) {
-      if (e instanceof bundle.BundleError) throw new Failure(e.message);
-      throw e;
-    }
+    for (const k of ['app_id', 'copy']) if (typeof patch[k] === 'string') o[k] = patch[k];
     if (o.app_id) {
       const team = this.i.account.team;
       if (team) {
@@ -2456,6 +2704,8 @@ class App {
     if (icon !== null && icon !== undefined) {
       if (icon && icons.customIcon(icon) === null) throw new Failure('The icon you chose is gone: choose it again.');
       e.options.icon = icon;
+      const its = customize.ofInstalled(bundleId);
+      if (!icon && its.hasIcon()) its.setIcon({});        // the one picked in Customize
     }
     if (memory !== null && memory !== undefined) e.options.increasedMemory = memory;
     install.save(entries);
@@ -2468,13 +2718,18 @@ class App {
     const e = install.installed().find(x => x.bundle_id === bundleId);
     if (!e) throw new Failure("siboot X didn't install this app.");
     if (!isFile(e.ipa)) throw new Failure('siboot X no longer has this app\'s IPA. The change is kept for its next update.');
+    return this.signedInAs(this.byAccount([e])[0][0], () => this.signEntryAgain(e));
+  }
+
+  async signEntryAgain(e) {
     const session = await this.deviceForTool();
     const [sign, team, ent] = await this.signer();
     let opts = install.Options.of(e.options.json());
     let moved = ent !== null ? e.team !== ent.team : otherTeam(e, team);
     opts.appId = moved ? '' : e.bundle_id;
-    let prepared = await sign(e.ipa, catalog.fromKey(e.build), opts);
-    [prepared, opts] = await this.installOrAsk(session, prepared, opts, ent, o => sign(e.ipa, catalog.fromKey(e.build), o));
+    const kept = customize.ofInstalled(e.bundle_id);
+    let prepared = await sign(e.ipa, catalog.fromKey(e.build), opts, kept);
+    [prepared, opts] = await this.installOrAsk(session, prepared, opts, ent, o => sign(e.ipa, catalog.fromKey(e.build), o, kept));
     moved = moved || (ent !== null && prepared.bundleId !== e.bundle_id);
     e.options = opts;
     resigned(e, prepared, sign.team);
@@ -2497,6 +2752,7 @@ class App {
     this.status('Deleting the app');
     await services.uninstall(s, bundleId);
     install.save(install.installed().filter(e => e.bundle_id !== bundleId));
+    customize.ofInstalled(bundleId).forget();
     this.i.apps = this.i.profiles = this.i.app_ids = null;
     return 'Deleted.';
   }
@@ -2661,7 +2917,10 @@ class App {
 
   /** The pairing file as apps get it: siboot X's own RemotePairing record, or the file imported, under its own
    *  name (as a .plist, which Files opens and siboot X saves). */
-  exportPairing() {
+  exportPairing() { return App.pairingFile(this.i.device.udid); }
+
+  /** It touches nothing: a command asks for it while siboot X runs. */
+  static pairingFile(udid = '') {
     const record = flow.loadRecord();
     if (record === null) throw new Failure(notPaired());
     let name = 'rp_pairing_file.plist';
@@ -2670,7 +2929,7 @@ class App {
       const dot = base.lastIndexOf('.');
       name = ((dot > 0 ? base.slice(0, dot) : base) || 'pairing_file') + '.plist';
     }
-    return { name, type: 'application/x-plist', data: Buffer.from(record.handedOver(this.i.device.udid)).toString('base64') };
+    return { name, type: 'application/x-plist', data: Buffer.from(record.handedOver(udid || App.deviceAtRest().udid || '')).toString('base64') };
   }
 
   /** Tools › Pairing › Pair again: with Settings, or a pairing file picked in its popup, which needs no network
@@ -2979,9 +3238,10 @@ class App {
     }
   }
 
-  /** The iPhone's services for JIT: the developer disk image on it
-   *  (downloaded once, asked first). */
-  async jitDevice() {
+  jitDevice() { return this.developerDevice('JIT'); }
+
+  /** The iPhone's services with the developer disk image on it, which `what` needs (downloaded once, asked first). */
+  async developerDevice(what) {
     let s = await this.deviceForTool();
     if (!(await jit.ddiInstalled(s))) {
       // iOS 26.4 and later take a cryptex; iOS 17 to 26.3 (an imported pairing file) the personalized image
@@ -2990,8 +3250,8 @@ class App {
         let size = 0;
         try { size = await jit.ddiDownloadSize(sources.client(), s); } catch (e) { size = 0; }
         const mb = size > 0 ? ` (${MB(size)} MB)` : '';
-        if (!(await this.confirm('Download the Developer Disk Image?', `JIT needs it on this iPhone. siboot X downloads it once${mb}.`, 'Download'))) {
-          throw new Cancelled('JIT cancelled.');
+        if (!(await this.confirm('Download the Developer Disk Image?', `${what} needs it on this iPhone. siboot X downloads it once${mb}.`, 'Download'))) {
+          throw new Cancelled(what + ' cancelled.');
         }
       }
       // Downloaded or not, Apple signs it for this iPhone (siboot 2.2.0).
@@ -3003,6 +3263,9 @@ class App {
     }
     return s;
   }
+
+  /** `s` is kept by another from here on (a location that's held): the next task opens a tunnel of its own. */
+  handOver(s) { if (this.session === s) this.session = null; }
 
   /** LiveContainer's identifier on the iPhone (the first one: its copies
    *  share its apps), else the one siboot X installed. */
@@ -3117,10 +3380,17 @@ class App {
 
   // ------------------------------------------------------------ Settings
 
-  signOut() {
-    this.applePair = this.typed = null;
-    for (const f of SIGN_IN_FILES) { remove(state.path(f)); remove(state.path(AWAY + f)); }
-    this.forgetAccountView();
+  /** Signs `email` out (the one in use when it isn't said). Another one signed in here is in use then. */
+  signOut(email = '') {
+    return this.alone(async () => {
+      const its = email.trim().toLowerCase() || accounts.inUse();
+      await this.appleLock.run(async () => {
+        if (its === accounts.inUse()) this.applePair = this.typed = null;
+        accounts.forget(its);
+      });
+      this.forgetAccountView();
+      this.showAccount();
+    });
   }
 
   forgetAccountView() {
@@ -3168,18 +3438,22 @@ class App {
   /** Settings › Reset siboot X: forgets the Apple ID session, the pairing,
    *  sources, settings, downloads and its app list. Apps stay on the iPhone. */
   async reset() {
+    this.crashLogs = [];
+    await this.location.shut();
     await this.appleLock.run(async () => { this.applePair = this.typed = null; });
     await this.dropSession();
-    for (const name of ['account.plist', 'team', 'pairing.plist', 'installed.json', 'catalog.json', 'sources.json',
-      'settings.json', 'signing-key.der', 'signing-key.previous.der', 'anisette-server', 'anisette-choice', 'host-uuid',
-      'device-port', 'welcomed', 'live.json', 'task-running', 'signed.ipa', 'host.plist', lcapps.SAVED]) remove(state.path(name));
+    for (const name of ['account.plist', 'team', 'pairing.plist', 'places.json', 'installed.json', 'catalog.json',
+      'sources.json', 'settings.json', 'signing-key.der', 'signing-key.previous.der', 'anisette-server', 'anisette-choice', 'host-uuid',
+      'device-port', 'welcomed', 'live.json', 'task-running', 'signed.ipa', 'host.plist', lcapps.SAVED, ...storelogin.FILES]) remove(state.path(name));
     flow.forget();      // a file imported for it too, and Direct Connection's
     // Other iPhones too (Tools › Devices): their pairings, lists and the selection.
     for (const name of [devices.TARGET, devices.REGISTRY]) remove(state.path(name));
     state.removeTree(state.path(devices.DIR));
+    accounts.forgetAll();
     state.removeTree(catalog.downloadsDir());
     enterprise.forget();
-    state.removeTree(require('./icons').customDir());
+    for (const folder of [require('./icons').customDir(), state.path('customize'), state.path('map')]) state.removeTree(folder);
+    this.location = new location.Location(this);
     try {
       for (const name of fs.readdirSync(state.home())) if (name.startsWith('anisette-')) remove(state.path(name));
     } catch (e) { /* none */ }
@@ -3309,15 +3583,17 @@ class App {
   async resetAnisetteIdentity(keep) {
     if (this.working) throw new Failure(BUSY);
     this.working = true;
-    const here = anisette.onDevice();
+    const here = anisette.onDevice(), email = accounts.inUse();
     try {
       await this.appleLock.run(async () => {
         this.applePair = this.typed = null;
-        for (const name of SIGN_IN_FILES) remove(state.path(name));
+        for (const name of [...accounts.SIGN_IN, ...(here ? [] : storelogin.FILES)]) remove(state.path(name));        // those are the servers' too
         try { anisette.forgetIdentities(here); } catch (e) { throw new Failure("The identity couldn't be deleted: " + e.message); }
+        accounts.park(email);          // the copy in its folder had both too
         state.saveSettings(keep ? { keep_anisette_client: true } : { keep_anisette_client: false, anisette_client: {} });
       });
       this.forgetAccountView();
+      this.showAccount();
     } finally { this.working = false; }
     log(`anisette: ${here ? "this iPhone's" : "the servers'"} adi.pb was reset` + (keep ? '' : ', and the client configuration'));
     return 'Cleared adi.pb! Signed out of your Apple ID: the next sign-in starts fresh'
@@ -3350,16 +3626,11 @@ class App {
     try {
       await this.appleLock.run(async () => {
         this.applePair = null;
-        const read = p => { try { return fs.readFileSync(p); } catch (e) { return null; } };
-        for (const name of SIGN_IN_FILES) {
-          const here = state.path(name), away = state.path(AWAY + name);
-          const now = read(here), waiting = read(away);
-          for (const [p, data] of [[here, waiting], [away, now]]) if (data !== null) state.writePrivate(p, data); else remove(p);
-        }
+        accounts.swapEngine();
         anisette.choose(url);
       });
       this.forgetAccountView();
-      this.i.account = App.accountAtRest();
+      this.showAccount();
     } finally { this.working = false; }
     log('anisette: made ' + (url === anisette.ON_DEVICE ? 'on this iPhone' : 'by a server') + ' from now on');
   }
@@ -3375,7 +3646,7 @@ class App {
 
   forgetTeam() {
     remove(state.path('team'));
-    Object.assign(this.i.account, { team: '', team_name: '', free: null });
+    this.showAccount();
   }
 
   async forgetPairing() {
@@ -3440,13 +3711,32 @@ class App {
     return `Updated to ${version}. siboot X starts again; this page reloads by itself.`;
   }
 
+  /** Settings › Crash logs: the newest ones of the apps siboot X installs, and of the app it runs in. */
+  async findCrashes() {
+    const s = await this.deviceForTool();
+    this.status('Looking for crash logs');
+    const installed = install.installed().map(e => e.name);
+    this.crashLogs = (await services.crashReports(s, paths => crashes.pick(paths, installed), crashes.MOST))
+      .map(([p, data]) => crashes.kept(p, data, installed));
+    log(`crashes: ${this.crashLogs.length} on this iPhone from the last ${crashes.DAYS} days`);
+    this.i.crashes = this.crashLogs.map(({ name, app, date, why }) => ({ name, app, date, why }));
+    return this.crashLogs.length ? '' : `No crash logs from the last ${crashes.DAYS} days.`;
+  }
+
+  /** One of those found, to read and to save. */
+  crashLog(name) {
+    const c = this.crashLogs.find(x => x.name === name);
+    if (!c) throw new Failure("That crash log isn't here any more. Look again.");
+    return { brief: c.brief, file: { name: c.name + '.txt', type: 'text/plain', data: Buffer.from(c.text, 'utf8').toString('base64') } };
+  }
+
   /** Settings › Help › Report a problem or Request or suggestion: a new GitHub
    *  issue with it, opened from the page. Node.js Lab's page copies the whole
    *  report itself when the address holds less, or when GitHub didn't open
    *  (`copy`: the text to put on the clipboard). */
-  async reportIssue(kind, title, body, logs) {
+  async reportIssue(kind, title, body, logs, withCrashes = false) {
     if (!(title.trim() || body.trim())) throw new Failure(kind === 'bug' ? 'Write what happened first.' : 'Write your request first.');
-    const [url, whole, cut] = await require('./doctor').issue(this, kind, title, body, logs);
+    const [url, whole, cut] = await require('./doctor').issue(this, kind, title, body, logs, withCrashes ? this.crashLogs : []);
     const opened = await this.openApp(url, 'Open GitHub');
     const copy = cut || !opened ? whole : '';
     const message = !opened
@@ -3613,6 +3903,7 @@ function forgetMissing(entries, onDevice) {
   const kept = entries.filter(e => onDevice.includes(e.bundle_id));
   if (kept.length !== entries.length) {
     for (const e of entries) if (!onDevice.includes(e.bundle_id)) log(`apps: ${e.name} (${e.bundle_id}) is no longer on the iPhone; siboot X forgets it`);
+    for (const e of entries) if (!onDevice.includes(e.bundle_id)) customize.ofInstalled(e.bundle_id).forget();
     install.save(kept);
   }
   return kept;
@@ -3633,6 +3924,8 @@ function resigned(entry, prepared, team) {
   entry.bundle_id = prepared.bundleId; entry.team = team;
   entry.jit_requests = [...prepared.requests]; entry.jit_read = true;
   entry.ext_ids = [...(prepared.extIds || [])];
+  entry.path = ''; entry.shown_version = prepared.shownVersion || '';
+  if (entry.bundle_id !== old) customize.ofInstalled(old).copyTo(customize.ofInstalled(entry.bundle_id));
   install.save(install.installed().filter(e => e.bundle_id !== old && e.bundle_id !== entry.bundle_id).concat([entry]));
 }
 
@@ -3728,7 +4021,7 @@ function labelAppIds(ids, apps, entries) {
   return out;
 }
 
-module.exports = { CONFIRM, memoryNote, STEPS, PENDING, ACTIVE, WAITING, DONE, FAILED, DEVMODE_OFF, NO_DEVICE, NEEDS_PAIRING_FILE,
+module.exports = { CUSTOM_PART, CONFIRM, memoryNote, STEPS, PENDING, ACTIVE, WAITING, DONE, FAILED, DEVMODE_OFF, NO_DEVICE, NEEDS_PAIRING_FILE,
   IMPORTED_REFUSED, IMPORT_STEPS, IMPORT_GUIDE, LOCKDOWN_THIS_IPHONE, unpairedDevice, notPaired, BUSY, PAIRING_NEEDS_WIFI,
   WAITING_LOOPBACK, routeGuide, Failure, Cancelled,
   NotPairedYet, bounded, words, bootId, displayName, stepsFor, signFailure, day, savedTeam, offer, tracks, sourcesUpdates,
